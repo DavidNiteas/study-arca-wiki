@@ -61,4 +61,6 @@
 | **P13-8** | 一致性指纹**不含目录 mtime**，只用「文件 (相对路径, mtime, size)」+「目录成员清单」 | NTFS 目录时间戳延迟更新：实测同一棵静止的树连读两遍，`.wiki` 等目录的 mtime 自己变了 → 会把「无变化」误判成「窗口内有改动」，反把 `observed` 变 `mixed`（保守方向没错，但会让等级永远掉到 `mixed`）。成员增减已由文件条目与目录清单覆盖 | 已采纳（P1.3）；P1.4 换成受管写变更计数后可再收紧 |
 | **P13-9** | 既有目录名不符合 §4.1 slug 形态时只报 `slug_not_conforming`，**不自动改名**；`assign_page_paths(existing=...)` 优先保留既有目录名 | 契约 §4.1「修改 slug 时登记旧别名」隐含「改 slug 是显式动作」；扫描期改名等于替用户做决定，还会打断外部链接 | 已采纳（P1.3） |
 | **P13-10** | 适配器拒绝的错误码：物理层用 tech-deep-dive §3.3.6 的 `E_*` 码（`E_PATH_ESCAPE` 等，`PathGuardError.code`）；结构错误用 `StructureError`（回执码 `invalid_tree` + 更具体的 `detail_code`） | forge 词表里没有 `E_PATH_*` 这一类细节码；两层码让 P1.6 既能映射退出码又不丢诊断 | 已采纳（P1.3）；P1.6 做映射时确认是否需要把 `E_*` 收进词表 |
+| **P13-11** | `SaveResult.consistency` 用独立标签 `per-file-atomic`（`consistency.WRITE_PER_FILE_ATOMIC`），**不复用** §12.3 的 `atomic/observed/mixed` | 写入侧能证明的只是「每个文件 `os.replace` 原子 + 发布后回读校验整组后像」；整树原子切换需要卷快照，若借用 `atomic` 就是撒谎，若借用 `mixed` 又丢掉了「逐文件原子」这条真话 | 已采纳（P1.3）；读取等级词表保持三值不被污染 |
+| **P13-12** | 后像校验失败时抛 `AdapterRejected("invalid_tree")`，但提示词明确写成「应冻结为 indeterminate」 | 本批没有 `operation_id` / 恢复日志（§12.2 的完整协议在 P1.4），拿不到「同号记录」；此时唯一诚实的说法是「证据不足 = indeterminate 语义」，让调用方重新 load 判定，而不是假装 committed 或 rejected | 已采纳（P1.3）；P1.4 用 operation_id 把这条落到正式回执 |
 

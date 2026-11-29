@@ -808,6 +808,16 @@ def save_space(
     try:
         staged = _stage_all(space_ref, window.stage_dir, outputs)
         published = _publish_all(space_ref, staged, outputs)
+        failures = _verify_postimages(space_ref, outputs)
+        if failures:
+            raise AdapterRejected(
+                "invalid_tree",
+                f"后像校验失败（{len(failures)} 项）：{failures[:3]}",
+                hints=(
+                    "按 §12.2：证据不足时该次操作应冻结为 indeterminate，保留人工修改，不要按日志强制覆盖",
+                    "本批没有 operation_id/恢复日志，调用方须重新 load 判定实际状态",
+                ),
+            )
         if prune:
             removed = _prune(space_ref, outputs, notices)
         else:
@@ -821,7 +831,7 @@ def save_space(
         published=tuple(published),
         removed=tuple(removed),
         notices=tuple(notices),
-        consistency=consistency.LEVEL_OBSERVED,
+        consistency=consistency.WRITE_PER_FILE_ATOMIC,
         stage_dir=window.stage_dir,
         blob_source=tuple(sorted(resolved)),
     )
@@ -886,6 +896,25 @@ def _publish_key(relative: str) -> tuple[int, str]:
     name = relative.rsplit("/", 1)[-1]
     priority = _PUBLISH_ORDER.get(name, 1)
     return priority, relative
+
+
+def _verify_postimages(space_ref: str, outputs: Mapping[str, bytes]) -> list[str]:
+    """发布后回读校验整组后像（契约 §12.2「最后校验整组后像」）。
+
+    返回不符项（空 = 全部一致）。**只回读自己刚写的那些路径**，不做全量重扫——
+    全量一致性要靠 `load_space` + 一致性等级，不是这里的事。
+    """
+
+    failures: list[str] = []
+    for relative, expected in sorted(outputs.items(), key=lambda item: _publish_key(item[0])):
+        try:
+            actual = paths.read_guarded(space_ref, relative).data
+        except paths.PathGuardError as exc:
+            failures.append(f"{relative}: {exc.code}")
+            continue
+        if actual != expected:
+            failures.append(f"{relative}: 字节不符（应为 {len(expected)}B，实际 {len(actual)}B）")
+    return failures
 
 
 def _publish_all(space_ref: str, staged: Mapping[str, str], outputs: Mapping[str, bytes]) -> list[str]:

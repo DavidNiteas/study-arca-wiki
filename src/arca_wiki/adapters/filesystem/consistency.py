@@ -34,6 +34,11 @@ LEVEL_MIXED = "mixed"
 
 LEVELS = (LEVEL_ATOMIC, LEVEL_OBSERVED, LEVEL_MIXED)
 
+#: **写入侧**的诚实标签（不是 §12.3 的读取等级，故意用另一个词表）：逐文件 `os.replace`
+#: 是原子的，整树不是——外部文件浏览器能看见中间态（契约 §12.2 原文）。整树原子切换需要
+#: 卷快照，本后端不声明。
+WRITE_PER_FILE_ATOMIC = "per-file-atomic"
+
 #: 一致性等级的能力声明（`inspect` 直接用这张表，不另外编）
 CONSISTENCY_CAPABILITY: dict[str, object] = {
     "atomic": False,

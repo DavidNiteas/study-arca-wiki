@@ -300,6 +300,41 @@ def test_save_refuses_structurally_invalid_model(tmp_path):
     assert "duplicate_sibling_order" in str(excinfo.value)
 
 
+def test_save_reports_per_file_atomic_not_tree_atomic(tmp_path):
+    """写入侧只声明「逐文件原子替换」；§12.3 的读取等级仍是三值，不被写入污染。"""
+
+    root = _space(tmp_path)
+    result = B.load_space(str(root))
+    save = B.save_space(result.model, str(root), page_paths=result.page_paths)
+    from arca_wiki.adapters.filesystem import consistency as C
+
+    assert save.consistency == C.WRITE_PER_FILE_ATOMIC
+    assert save.consistency not in C.LEVELS
+
+
+def test_save_verifies_post_images(tmp_path):
+    root = _space(tmp_path)
+    result = B.load_space(str(root))
+    save = B.save_space(result.model, str(root), page_paths=result.page_paths)
+    failures = B._verify_postimages(str(root), {relative: fsfix.read_bytes(root, relative) for relative in save.published})
+    assert failures == []
+
+
+def test_postimage_mismatch_is_reported(tmp_path):
+    root = _space(tmp_path)
+    result = B.load_space(str(root))
+    failures = B._verify_postimages(str(root), {"alpha/index.md": b"not what is on disk\n"})
+    assert len(failures) == 1
+    assert "字节不符" in failures[0]
+
+
+def test_postimage_missing_file_is_reported(tmp_path):
+    root = _space(tmp_path)
+    failures = B._verify_postimages(str(root), {"alpha/nope.md": b"x"})
+    assert len(failures) == 1
+    assert "E_PATH_MISSING" in failures[0]
+
+
 def test_save_without_prune_reports_stale_and_keeps_file(tmp_path):
     root = _space(tmp_path)
     result = B.load_space(str(root))
