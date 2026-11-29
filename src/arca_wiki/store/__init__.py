@@ -135,6 +135,7 @@ from .pins import (
     Pins,
     PinsInvalid,
 )
+from .sqlite_impl import SqliteCas, SqliteLedger, SqlitePins, SqliteStore
 
 __all__ = [
     # cas
@@ -234,4 +235,9 @@ __all__ = [
     "PinTarget",
     "Pins",
     "PinsInvalid",
+    # sqlite_impl
+    "SqliteCas",
+    "SqliteLedger",
+    "SqlitePins",
+    "SqliteStore",
 ]

@@ -6,9 +6,9 @@
 - adapters **不得** import `store`（链基座）、`interop`（飞书旁挂）、`arca_forge`（协议回执封在 cli 层）。
 - adapters 只把物理事实翻译成 core 记录；不复制 core 的语义判断（不变量仍由 core 判）。
 
-当前成员：`filesystem`（本地目录后端）。
+当前成员：`filesystem`（本地目录后端）、`sqlite`（P1.9 SQLite 后端）。
 """
 
 from __future__ import annotations
 
-__all__ = ["filesystem"]
+__all__ = ["filesystem", "sqlite"]
