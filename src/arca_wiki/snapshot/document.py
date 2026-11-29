@@ -50,7 +50,7 @@ from ..core.content.file import FileRecord
 from ..core.content.page import PROFILE_PLAIN, PROFILE_RICH, PageRecord
 from ..core.content.relation import RelationRecord
 from ..core.space.model import SpaceModel, build_space
-from .canonical import loads_checked, semantic_bytes, semantic_hash, sha256_hex, tree_hash
+from .canonical import loads_checked, semantic_bytes, sha256_hex, tree_hash
 from .errors import (
     E_SNAPSHOT_HASH,
     E_SNAPSHOT_MISSING_FIELD,
