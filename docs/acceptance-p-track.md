@@ -1,8 +1,8 @@
-# P1.7 · P 轨验收报告（目录站）
+# P1.7 · P 轨验收报告（目录站 + SQLite 站）
 
-- 生成时间：2026-11-29T16:51:47.593503+00:00
+- 生成时间：2026-11-29T17:38:24.729288+00:00
 - 运行目录：`C:\Users\15067\AppData\Local\Temp\p17-acceptance`
-- 结论：pass 25 / fail 0 / aux 1 / skipped 0 / not_covered 2
+- 结论：pass 26 / fail 0 / aux 1 / skipped 0 / not_covered 1
 
 ## 判据 Space 构造核对（§1）
 
@@ -39,8 +39,18 @@
 - overall = `equal`，equivalent = `True`
 - dimensions = `{"shelf": "equal", "content_files": "equal", "metadata": "equal"}`
 
+### p1_source_sqlite
 
-## P1 三站（目录站）
+- overall = `equal`，equivalent = `True`
+- dimensions = `{"shelf": "equal", "content_files": "equal", "metadata": "equal"}`
+
+### p1_sqlite_restore
+
+- overall = `equal`，equivalent = `True`
+- dimensions = `{"shelf": "equal", "content_files": "equal", "metadata": "equal"}`
+
+
+## P1 站（目录站 + SQLite 站）
 
 | 判据 | 结论 | 说明 |
 |---|---|---|
@@ -53,7 +63,7 @@
 | P1-07 | pass | 独立抽取：目标站与还原站的父链/FileId 字节/展示/引用/入口/旧名/字面文本逐项相符 |
 | P1-08 | aux | 每站产物落盘（快照文档 / 差异报告 / 还原树 / 导入包）——辅助证据，不计 pass |
 | P1-11 | pass | 三站 semantic_hash 显式相等（源 = 权威包目标 = 还原；diff equal 之外的独立判据） |
-| P1-09 | not_covered | SQLite 站往返 |
+| P1-09 | pass | SQLite 站往返：判据 Space → SQLite 库 → 目录站；三维等价且 semantic_hash 相等 |
 | P1-10 | not_covered | MongoDB 站往返 |
 
 ## P2 反例
@@ -85,7 +95,11 @@
 
 ## 未覆盖 / 偏离
 
-- SQLite 站未覆盖：adapters/sqlite 排期 P1.9（本批报告显式标注「SQLite 站待 P1.9」）。
+- SQLite 站已补（P1-09）：adapters/sqlite 最小读写 + 目录→SQLite→目录往返；P3 故障注入仍只跑目录站（SQLite 事务边界由 P1.9 单测覆盖）。
+- SQLite 一致性诚实声明：单库事务 = 结构写原子（transaction-atomic）；读取等级 atomic 恒 False，observed 需调用方声明无外部写者（验收用 trusted_window=True），默认 mixed。
+- SQLite 别名物理住址归一：页别名落 aliases 表，读回统一为 AliasRecord（语义合表相等；与目录站「.wiki/aliases.json vs page.json」的同款归一）。
+- SQLite 不落派生索引（P14-14）；CAS/账本/pins 的库内实现在 store/sqlite_impl.py（adapters 与 store 互不 import；共享 DDL 在 arca_wiki/sqlite_schema.py）。
+- SQLite BLOB 上限 100 MiB：超限输入拒绝（object_write_failed），不截断、不写半份；journal_mode=DELETE 保单文件可移植。
 - MongoDB 站未覆盖：无声明支持的部署与预算，未排期。
 - 库未实现 import_snapshot（契约 Adapter §3）：导入用公开 API 组合（语义包 / 权威载荷包），验收侧组装包；两条路径分开登记，语义包路径含 plain→rich 预期升级。
 - 目录后端未实现 operation_id / 恢复日志（契约 Adapter §2）：P3 的「操作号/同号异请求/同号续作」判例无法执行，只能以面包屑 + 状态判定作为弱证据。

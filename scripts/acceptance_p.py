@@ -8,11 +8,12 @@
 
 执行边界（本批）：
 
-* 本批只跑 **目录站**（`adapters/filesystem` + `store`）；SQLite 站待 P1.9、
-  MongoDB 站未排期——报告中显式登记为 `not_covered`。
+* P1 站：**目录站 + SQLite 站**（`adapters/filesystem`、`adapters/sqlite` + `store`）；
+  P2/P3 反例与故障注入仍只跑目录站；MongoDB 站未排期——报告中显式登记为 `not_covered`。
 * T 轨（飞书互操作）不在本批。
 * 站点等价只在 **observed**（声明独占读窗口 + 指纹未变 + 无受管写入）或 `atomic`
-  上报告；`mixed` 一律只作诊断。
+  上报告；`mixed` 一律只作诊断。SQLite 站同理：声明无外部写者 + 事务内
+  `PRAGMA data_version` 未变才是 observed。
 * 库当前**没有** `import_snapshot` 入口（契约 Adapter §3 的接口，P1.3/P1.4 未落地）。
   因此导入用「公开 API 组合」实现，并在报告中把该缺口显式登记：
   1. 语义包路径（标准证明路径的近似）：`snapshot semantics` + CAS 字节 →
@@ -66,12 +67,20 @@ SRC = REPO / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+# 报告含中文/↔ 等字符；Windows 控制台默认 GBK 会在 print 阶段炸掉（报告已落盘）。
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (OSError, ValueError):  # pragma: no cover - 老终端
+        pass
+
 from arca_wiki import fsops  # noqa: E402
 from arca_wiki import store as S  # noqa: E402
 from arca_wiki.actions import materialize_blobs  # noqa: E402
 from arca_wiki.adapters.filesystem import backend as B  # noqa: E402
 from arca_wiki.adapters.filesystem import consistency, layout  # noqa: E402
 from arca_wiki.adapters.filesystem.errors import AdapterRejected  # noqa: E402
+from arca_wiki.adapters.sqlite import backend as SB  # noqa: E402
 from arca_wiki.core.content import ast  # noqa: E402
 from arca_wiki.core.content.alias import AliasRecord  # noqa: E402
 from arca_wiki.core.content.file import FileRecord  # noqa: E402
@@ -1128,18 +1137,105 @@ def run_p1(work: Path, audit: Audit, artifacts: dict[str, Any]) -> dict[str, Any
     )
     section["hash_chain"] = {"equal": hash_ok, **hashes}
 
-    # --- P1-09 / P1-10 未覆盖站 ------------------------------------------------
-    audit.not_covered(
-        "P1-09",
-        "SQLite 站往返",
-        "adapters/sqlite 尚未落地（排期 P1.9）；本批报告显式标注「SQLite 站待 P1.9」",
+    # --- P1-09 SQLite 站往返（P1.9 补测：目录 → SQLite → 目录） ----------------
+    sqlite_dir = station / "sqlite"
+    sqlite_db = sqlite_dir / "space.db"
+    sqlite_blobs = {F_ID: F_BYTES, G_ID: F_BYTES}
+    SB.save_space(model, str(sqlite_db), blobs=sqlite_blobs)
+    sqlite_load = SB.load_space(str(sqlite_db), trusted_window=True)
+    doc_db = snapshot_document(
+        sqlite_load.model,
+        trigger=json.dumps({"kind": "acceptance", "label": "p1-sqlite"}, ensure_ascii=False),
+        created_at=CREATED_AT,
+        consistency=sqlite_load.consistency,
     )
+    sqlite_store = S.SqliteStore.create(str(sqlite_db))
+    sqlite_store.cas.put(doc_db.document_bytes)
+    for data in SB.read_blob_map(str(sqlite_db)).values():
+        sqlite_store.cas.put(data)
+    record_db = sqlite_store.ledger.append_snapshot(
+        snap_id=doc_db.snap_id,
+        label="p1-sqlite",
+        trigger=doc_db.document["trigger"],
+        semantic_hash=doc_db.semantic_hash,
+        recovery_payload=S.RecoveryPayload(**doc_db.payload()),
+    )
+    write_json(station / "snapshots" / "sqlite.json", doc_db.to_dict())
+    diff_s_db = diff(doc_s, doc_db)
+    write_json(station / "diffs" / "source-sqlite.json", diff_s_db.to_dict())
+
+    sqlite_restore = station / "sqlite-restore"
+    B.save_space(sqlite_load.model, str(sqlite_restore), blobs=SB.read_blob_map(str(sqlite_db)))
+    doc_sr, record_sr, result_sr, ev_sr = export_observed(sqlite_restore, sqlite_restore, "p1-sqlite-restore")
+    write_json(station / "snapshots" / "sqlite-restore.json", doc_sr.to_dict())
+    diff_db_r = diff(doc_db, doc_sr)
+    diff_s_r = diff(doc_s, doc_sr)
+    write_json(station / "diffs" / "sqlite-restore.json", diff_db_r.to_dict())
+    write_json(station / "diffs" / "source-sqlite-restore.json", diff_s_r.to_dict())
+    sqlite_hashes = {
+        "source": record_s.semantic_hash,
+        "sqlite": record_db.semantic_hash,
+        "sqlite_restore": record_sr.semantic_hash,
+    }
+    sqlite_dims_ok = all(
+        dict(item.dimensions) == {"shelf": "equal", "content_files": "equal", "metadata": "equal"}
+        for item in (diff_s_db, diff_db_r, diff_s_r)
+    )
+    sqlite_roundtrip_ok = (
+        sqlite_load.usable
+        and sqlite_load.consistency == "observed"
+        and diff_s_db.equivalent
+        and diff_db_r.equivalent
+        and diff_s_r.equivalent
+        and sqlite_dims_ok
+        and not diff_s_db.expected_degradations
+        and not diff_db_r.expected_degradations
+        and not diff_s_r.expected_degradations
+        and not diff_s_db.unexpected_degradations
+        and not diff_db_r.unexpected_degradations
+        and not diff_s_r.unexpected_degradations
+        and len(set(sqlite_hashes.values())) == 1
+        and [path.name for path in sqlite_dir.iterdir()] == ["space.db"]
+    )
+    audit.check(
+        "P1-09",
+        "SQLite 站往返：判据 Space → SQLite 库 → 目录站；三维等价且 semantic_hash 相等",
+        sqlite_roundtrip_ok,
+        {
+            "dimensions": {"shelf": "equal", "content_files": "equal", "metadata": "equal"},
+            "semantic_hash": "source == sqlite == restore",
+            "consistency": "observed",
+            "files": "单文件 space.db（无 -wal/-shm 旁文件）",
+        },
+        {
+            "source_sqlite": {"equivalent": diff_s_db.equivalent, "dimensions": dict(diff_s_db.dimensions)},
+            "sqlite_restore": {"equivalent": diff_db_r.equivalent, "dimensions": dict(diff_db_r.dimensions)},
+            "source_restore": {"equivalent": diff_s_r.equivalent, "dimensions": dict(diff_s_r.dimensions)},
+            "hashes": sqlite_hashes,
+            "consistency": sqlite_load.consistency,
+            "files": [path.name for path in sqlite_dir.iterdir()],
+            "snap_id": record_db.snap_id,
+            "seq": record_db.seq,
+        },
+        evidence=str(station / "diffs" / "source-sqlite.json"),
+    )
+    section["stations"]["sqlite"] = {
+        "status": "completed",
+        "snap_id": record_db.snap_id,
+        "semantic_hash": record_db.semantic_hash,
+        "consistency": sqlite_load.consistency,
+        "restore_snap_id": record_sr.snap_id,
+        "single_file": str(sqlite_db.relative_to(work)),
+    }
+    section["diff_samples"]["source-sqlite"] = diff_s_db.to_dict()
+    section["diff_samples"]["sqlite-restore"] = diff_db_r.to_dict()
+
+    # --- P1-10 未覆盖站 --------------------------------------------------------
     audit.not_covered(
         "P1-10",
         "MongoDB 站往返",
         "无声明支持的 MongoDB 部署与预算；未排期（§2 要求「在声明支持的部署上」建立材料）",
     )
-    section["stations"]["sqlite"] = {"status": "not_covered", "reason": "P1.9 后补"}
     section["stations"]["mongodb"] = {"status": "not_covered", "reason": "未排期"}
 
     # --- 发现：CLI snapshot create 无「声明独占读窗口」入口 --------------------
@@ -2096,7 +2192,7 @@ def summarize(p1: dict[str, Any], p2: dict[str, Any], p3: dict[str, Any], audit:
 def render_markdown(report: Mapping[str, Any]) -> str:
     summary = report["summary"]
     lines = [
-        "# P1.7 · P 轨验收报告（目录站）",
+        "# P1.7 · P 轨验收报告（目录站 + SQLite 站）",
         "",
         f"- 生成时间：{report['generated_at']}",
         f"- 运行目录：`{report['environment']['workdir']}`",
@@ -2134,7 +2230,7 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         lines.append("")
     lines += [
         "",
-        "## P1 三站（目录站）",
+        "## P1 站（目录站 + SQLite 站）",
         "",
         "| 判据 | 结论 | 说明 |",
         "|---|---|---|",
@@ -2173,7 +2269,7 @@ def render_markdown(report: Mapping[str, Any]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="P1.7 P 轨验收（目录站）")
+    parser = argparse.ArgumentParser(description="P1.7 P 轨验收（目录站 + SQLite 站）")
     parser.add_argument(
         "--workdir",
         default=str(Path(os.environ.get("TEMP", ".")) / "p17-acceptance"),
@@ -2215,7 +2311,7 @@ def main(argv: list[str] | None = None) -> int:
         "schema": "arca-wiki/acceptance-p-track/1",
         "batch": "P1.7",
         "track": "P",
-        "station_scope": ["local-directory"],
+        "station_scope": ["local-directory", "sqlite"],
         "generated_at": _utc_now(),
         "environment": {
             "workdir": str(work),
@@ -2243,12 +2339,18 @@ def main(argv: list[str] | None = None) -> int:
             "p1_source_target": p1_section.get("diff_samples", {}).get("source-target"),
             "p1_source_target_semantic": p1_section.get("diff_samples", {}).get("source-target-semantic"),
             "p1_target_restore": p1_section.get("diff_samples", {}).get("target-restore"),
+            "p1_source_sqlite": p1_section.get("diff_samples", {}).get("source-sqlite"),
+            "p1_sqlite_restore": p1_section.get("diff_samples", {}).get("sqlite-restore"),
             "p2": p2_section.get("diff_samples", {}),
         },
         "checks": audit.items,
         "summary": {},
         "deviations": [
-            "SQLite 站未覆盖：adapters/sqlite 排期 P1.9（本批报告显式标注「SQLite 站待 P1.9」）。",
+            "SQLite 站已补（P1-09）：adapters/sqlite 最小读写 + 目录→SQLite→目录往返；P3 故障注入仍只跑目录站（SQLite 事务边界由 P1.9 单测覆盖）。",
+            "SQLite 一致性诚实声明：单库事务 = 结构写原子（transaction-atomic）；读取等级 atomic 恒 False，observed 需调用方声明无外部写者（验收用 trusted_window=True），默认 mixed。",
+            "SQLite 别名物理住址归一：页别名落 aliases 表，读回统一为 AliasRecord（语义合表相等；与目录站「.wiki/aliases.json vs page.json」的同款归一）。",
+            "SQLite 不落派生索引（P14-14）；CAS/账本/pins 的库内实现在 store/sqlite_impl.py（adapters 与 store 互不 import；共享 DDL 在 arca_wiki/sqlite_schema.py）。",
+            "SQLite BLOB 上限 100 MiB：超限输入拒绝（object_write_failed），不截断、不写半份；journal_mode=DELETE 保单文件可移植。",
             "MongoDB 站未覆盖：无声明支持的部署与预算，未排期。",
             "库未实现 import_snapshot（契约 Adapter §3）：导入用公开 API 组合（语义包 / 权威载荷包），验收侧组装包；两条路径分开登记，语义包路径含 plain→rich 预期升级。",
             "目录后端未实现 operation_id / 恢复日志（契约 Adapter §2）：P3 的「操作号/同号异请求/同号续作」判例无法执行，只能以面包屑 + 状态判定作为弱证据。",
@@ -2260,7 +2362,7 @@ def main(argv: list[str] | None = None) -> int:
         ],
         "uncovered_p3_judgments": [
             "operation_id 同号同请求返回原回执 / 同号异请求拒绝 / 同号续作（后端无该接口）",
-            "数据库事务边界类故障（无 SQLite 站）",
+            "SQLite 站事务边界故障注入（P1.9 单测已覆盖回滚/条件写/外键；P 轨 P3 仍只覆盖目录站）",
             "并发外部写者在读窗口内改动 → mixed（本批目录隔离，未构造外部写者）",
             "OS 级中断注入（本批中断为进程内函数级注入；OS 级故障注入登记为后续强化项）",
         ],

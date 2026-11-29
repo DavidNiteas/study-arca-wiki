@@ -3,9 +3,10 @@
   "batch": "P1.7",
   "track": "P",
   "station_scope": [
-    "local-directory"
+    "local-directory",
+    "sqlite"
   ],
-  "generated_at": "2026-11-29T16:51:47.593503+00:00",
+  "generated_at": "2026-11-29T17:38:24.729288+00:00",
   "environment": {
     "workdir": "C:\\Users\\15067\\AppData\\Local\\Temp\\p17-acceptance",
     "repo": "F:\\working\\study-arca-dev\\study-arca-wiki",
@@ -14,7 +15,7 @@
     "isolated_directory": true,
     "external_writers": "none (acceptance owns the whole tree)",
     "trusted_window_declared": true,
-    "elapsed_s": 6.093
+    "elapsed_s": 6.45
   },
   "criteria_space": {
     "space_id": "space_p17",
@@ -399,8 +400,12 @@
         "consistency": "observed"
       },
       "sqlite": {
-        "status": "not_covered",
-        "reason": "P1.9 后补"
+        "status": "completed",
+        "snap_id": "snap_30099c4e1344c30c",
+        "semantic_hash": "aee3693108c32fe919cb5dde275b4824dc8eb077722ebae86e059dd02a327b20",
+        "consistency": "observed",
+        "restore_snap_id": "snap_842c455df1628394",
+        "single_file": "station\\sqlite\\space.db"
       },
       "mongodb": {
         "status": "not_covered",
@@ -480,6 +485,42 @@
         "consistency_warnings": []
       },
       "source-restore": {
+        "schema": "wiki-diff/v1",
+        "equivalent": true,
+        "overall": "equal",
+        "dimensions": {
+          "shelf": "equal",
+          "content_files": "equal",
+          "metadata": "equal"
+        },
+        "structure_diff": [],
+        "metadata_diff": [],
+        "content_diff": [],
+        "file_diff": [],
+        "relation_diff": [],
+        "unexpected_degradations": [],
+        "expected_degradations": [],
+        "consistency_warnings": []
+      },
+      "source-sqlite": {
+        "schema": "wiki-diff/v1",
+        "equivalent": true,
+        "overall": "equal",
+        "dimensions": {
+          "shelf": "equal",
+          "content_files": "equal",
+          "metadata": "equal"
+        },
+        "structure_diff": [],
+        "metadata_diff": [],
+        "content_diff": [],
+        "file_diff": [],
+        "relation_diff": [],
+        "unexpected_degradations": [],
+        "expected_degradations": [],
+        "consistency_warnings": []
+      },
+      "sqlite-restore": {
         "schema": "wiki-diff/v1",
         "equivalent": true,
         "overall": "equal",
@@ -2028,6 +2069,42 @@
       "expected_degradations": [],
       "consistency_warnings": []
     },
+    "p1_source_sqlite": {
+      "schema": "wiki-diff/v1",
+      "equivalent": true,
+      "overall": "equal",
+      "dimensions": {
+        "shelf": "equal",
+        "content_files": "equal",
+        "metadata": "equal"
+      },
+      "structure_diff": [],
+      "metadata_diff": [],
+      "content_diff": [],
+      "file_diff": [],
+      "relation_diff": [],
+      "unexpected_degradations": [],
+      "expected_degradations": [],
+      "consistency_warnings": []
+    },
+    "p1_sqlite_restore": {
+      "schema": "wiki-diff/v1",
+      "equivalent": true,
+      "overall": "equal",
+      "dimensions": {
+        "shelf": "equal",
+        "content_files": "equal",
+        "metadata": "equal"
+      },
+      "structure_diff": [],
+      "metadata_diff": [],
+      "content_diff": [],
+      "file_diff": [],
+      "relation_diff": [],
+      "unexpected_degradations": [],
+      "expected_degradations": [],
+      "consistency_warnings": []
+    },
     "p2": {
       "P2-01": {
         "schema": "wiki-diff/v1",
@@ -3010,9 +3087,56 @@
     },
     {
       "id": "P1-09",
-      "title": "SQLite 站往返",
-      "status": "not_covered",
-      "reason": "adapters/sqlite 尚未落地（排期 P1.9）；本批报告显式标注「SQLite 站待 P1.9」"
+      "title": "SQLite 站往返：判据 Space → SQLite 库 → 目录站；三维等价且 semantic_hash 相等",
+      "status": "pass",
+      "expected": {
+        "dimensions": {
+          "shelf": "equal",
+          "content_files": "equal",
+          "metadata": "equal"
+        },
+        "semantic_hash": "source == sqlite == restore",
+        "consistency": "observed",
+        "files": "单文件 space.db（无 -wal/-shm 旁文件）"
+      },
+      "actual": {
+        "source_sqlite": {
+          "equivalent": true,
+          "dimensions": {
+            "shelf": "equal",
+            "content_files": "equal",
+            "metadata": "equal"
+          }
+        },
+        "sqlite_restore": {
+          "equivalent": true,
+          "dimensions": {
+            "shelf": "equal",
+            "content_files": "equal",
+            "metadata": "equal"
+          }
+        },
+        "source_restore": {
+          "equivalent": true,
+          "dimensions": {
+            "shelf": "equal",
+            "content_files": "equal",
+            "metadata": "equal"
+          }
+        },
+        "hashes": {
+          "source": "aee3693108c32fe919cb5dde275b4824dc8eb077722ebae86e059dd02a327b20",
+          "sqlite": "aee3693108c32fe919cb5dde275b4824dc8eb077722ebae86e059dd02a327b20",
+          "sqlite_restore": "aee3693108c32fe919cb5dde275b4824dc8eb077722ebae86e059dd02a327b20"
+        },
+        "consistency": "observed",
+        "files": [
+          "space.db"
+        ],
+        "snap_id": "snap_30099c4e1344c30c",
+        "seq": 1
+      },
+      "evidence": "C:\\Users\\15067\\AppData\\Local\\Temp\\p17-acceptance\\station\\diffs\\source-sqlite.json"
     },
     {
       "id": "P1-10",
@@ -3580,17 +3704,17 @@
   ],
   "summary": {
     "checks": 28,
-    "pass": 25,
+    "pass": 26,
     "fail": 0,
     "skipped": 0,
     "aux": 1,
-    "not_covered": 2,
+    "not_covered": 1,
     "p1_stations": {
       "source": "completed",
       "target_semantic": "completed",
       "target": "completed",
       "restore": "completed",
-      "sqlite": "not_covered",
+      "sqlite": "completed",
       "mongodb": "not_covered"
     },
     "p2_cases": {
@@ -3616,7 +3740,11 @@
     }
   },
   "deviations": [
-    "SQLite 站未覆盖：adapters/sqlite 排期 P1.9（本批报告显式标注「SQLite 站待 P1.9」）。",
+    "SQLite 站已补（P1-09）：adapters/sqlite 最小读写 + 目录→SQLite→目录往返；P3 故障注入仍只跑目录站（SQLite 事务边界由 P1.9 单测覆盖）。",
+    "SQLite 一致性诚实声明：单库事务 = 结构写原子（transaction-atomic）；读取等级 atomic 恒 False，observed 需调用方声明无外部写者（验收用 trusted_window=True），默认 mixed。",
+    "SQLite 别名物理住址归一：页别名落 aliases 表，读回统一为 AliasRecord（语义合表相等；与目录站「.wiki/aliases.json vs page.json」的同款归一）。",
+    "SQLite 不落派生索引（P14-14）；CAS/账本/pins 的库内实现在 store/sqlite_impl.py（adapters 与 store 互不 import；共享 DDL 在 arca_wiki/sqlite_schema.py）。",
+    "SQLite BLOB 上限 100 MiB：超限输入拒绝（object_write_failed），不截断、不写半份；journal_mode=DELETE 保单文件可移植。",
     "MongoDB 站未覆盖：无声明支持的部署与预算，未排期。",
     "库未实现 import_snapshot（契约 Adapter §3）：导入用公开 API 组合（语义包 / 权威载荷包），验收侧组装包；两条路径分开登记，语义包路径含 plain→rich 预期升级。",
     "目录后端未实现 operation_id / 恢复日志（契约 Adapter §2）：P3 的「操作号/同号异请求/同号续作」判例无法执行，只能以面包屑 + 状态判定作为弱证据。",
@@ -3628,7 +3756,7 @@
   ],
   "uncovered_p3_judgments": [
     "operation_id 同号同请求返回原回执 / 同号异请求拒绝 / 同号续作（后端无该接口）",
-    "数据库事务边界类故障（无 SQLite 站）",
+    "SQLite 站事务边界故障注入（P1.9 单测已覆盖回滚/条件写/外键；P 轨 P3 仍只覆盖目录站）",
     "并发外部写者在读窗口内改动 → mixed（本批目录隔离，未构造外部写者）",
     "OS 级中断注入（本批中断为进程内函数级注入；OS 级故障注入登记为后续强化项）"
   ]

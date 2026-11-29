@@ -320,3 +320,24 @@ D-11 需要 warning 档，而 core 原先把 severity 域钉死为 `error|unreso
 | **P18-5** | `aw skill render --check` 是**独立构建闸门**，未接进 `build.py` | wiki 仓没有自己的构建入口（`build.py` 在联邦根，属 P5.3 发布链）；本批的构建期防守由 `test_skill_render.py` 承担（`python build.py test` 已覆盖）。render 命令先做出来，接线留发布链批次 | 已采纳（P1.8）；P5.3 接 `build.py` 时在 verify 阶段加一次 `aw skill render --check` |
 | **P18-6** | `research-cycle` skill 的 v1 接手协议改写**不在本仓施工**：该 skill 属 `study-arca`（业务层），wiki 仓只提供基建 | 01 §6 承接表把「research-cycle → B5 独立代理接手验收」登记进 P1.8 的**技能基建**，但修订那份协议要碰 arca 仓的 skill 内容 | **移交 P6.2**（arca 侧），本批只交基建与格式 v1 兼容性 |
 | **P18-7** | 本轮 skill 无 `skill-index.json`（单入口文件，navigation 写在 SKILL.md 的「先读哪一节」表） | 格式 v1 §4 明确「没有索引清单是合法的 v1 skill」；单文件 skill 加清单只是把同一份导航写第二遍。`validate_skill_index` 已在 verify 里接好，将来拆 topic 树即可用 | 已采纳（P1.8） |
+
+
+---
+
+# P1.9 · SQLite 后端偏离与施工口径登记
+
+> 权威映射：\物理映射-数据库.md\ §1；契约：\契约-Adapter.md\ §1 + §12.3。
+> 编号沿用 \P19-n\；DDL 全文与能力表见 \docs/sqlite-backend.md\。
+
+| 编号 | 内容 | 理由 | 裁决 |
+|---|---|---|---|
+| **P19-1** | DDL 落共享内核 \rca_wiki/sqlite_schema.py\；store 实现落 \store/sqlite_impl.py\（任务字面为 \dapters/sqlite/store_impl.py\） | adapters 与 store 互不 import 是 P1.4 铁律；两侧都需要同一份表形状，按 fsops 先例提升为共享内核。架构闸门只登记 \sqlite3\ 与 \rca_wiki.sqlite_schema\，不放宽层禁 | 已采纳（等价落位） |
+| **P19-2** | 父引用：复合 FK + 每连接 \PRAGMA foreign_keys=ON\；写事务内 \defer_foreign_keys=ON\ + 先整体删后整体插 + 插入父先序 | 自引用外键对「先删父」敏感；defer 让全量替换不受删序阻碍，父先序让环/悬空父尽早暴露 | 已采纳 |
+| **P19-3** | BLOB 上限 \MAX_BLOB_BYTES = 100 MiB\，超限拒绝（\object_write_failed\ / \invalid_tree\），不截断不写半份 | 契约「BLOB 超过后端大小上限时拒绝」；上限是后端口径，变更改共享内核常量 | 已采纳 |
+| **P19-4** | 修订内容派生：Page = canonical JSON 摘要前 16 位 / File = sha256 前 16 位 / Space = 页+关系+规范别名行摘要；保存时写、读取时复算并 notice 不一致 | 与 P13-4 同口径；复算不静默相信可被外部改写的列，load→save→load 稳定 | 已采纳 |
+| **P19-5** | 一致性诚实声明：写入 \	ransaction-atomic\；读取 \tomic=False\ / \observed\ 需声明无外部写者且 \data_version\ 未变 / 默认 \mixed\；条件写 \supported\（事务内比较 spaces.revision） | 契约 §12.3；SQLite 事务只保证库内一致读，不覆盖库文件外部字节写者 | 已采纳 |
+| **P19-6** | 别名物理住址归一：页别名入库 \liases\ 表（Space scope），读回统一 \AliasRecord\ | 语义合表与目录站的「page.json vs aliases.json」同款归一；三维 diff 仍等价 | 已采纳 |
+| **P19-7** | \FileRecord.locations\ 由库内位置派生；原始宿主路径不进库 | 语义投影不保存宿主路径/修订；字节权威在 \ile_blobs\ | 已采纳 |
+| **P19-8** | 一个库文件只承载一个 Space（\spaces\ 多行 → \multiple_spaces_in_file\） | P1.9 最小读写；跨 Space 命名空间不在本批引入 | 已采纳 |
+| **P19-9** | 账本 \line_bytes\ 为权威（ead_ledger\ 重放），展开列仅供查询；CAS 整块 BLOB；pins 整表替换写 | 两种后端共用同一读口径；BLOB 后端无目录结构可流式读 | 已采纳 |
+| **P19-10** | 不落派生索引（沿用 P14-14）；两套修订词表继续并存（P13-16：core ev-<数字>\ vs 物理层 ev-<hex>\） | P1.6 命令层统一未做；P1.9 只补物理后端，不擅自动命令面 | 已采纳（保持两套并登记） |
