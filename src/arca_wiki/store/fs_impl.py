@@ -212,14 +212,20 @@ class FilesystemCas(CasStore):
 
     # -- 契约面 ------------------------------------------------------------
 
-    def put(self, data: bytes) -> str:
+    def put(self, data: bytes, *, verify_existing: bool = False) -> str:
         if not isinstance(data, (bytes, bytearray)):
             raise CasError("put 只接受 bytes", code=E_OBJECT_WRITE)
         payload = bytes(data)
         digest = digest_of(payload)
         self.layout.ensure()
         if self.exists(digest):
-            return digest  # 幂等：同内容已存在即 no-op，绝不改写
+            if not verify_existing:
+                return digest  # 幂等：同内容已存在即 no-op，绝不改写
+            try:
+                self.verify(digest)
+                return digest
+            except CasError:
+                pass  # 损坏 → 落到下面的覆盖写入（显式自愈）
         target = self._target_for_write(digest)
         staging = fsops.stage_bytes(target, payload)
         try:
@@ -538,6 +544,12 @@ class FilesystemPins(PinStore):
         reason: str = "",
         added_at: str | None = None,
     ) -> Pins:
+        """先写主表（权威），再补账本轨迹（审计冗余）。
+
+        顺序有意如此：pins.json 是权威，账本是「变更轨迹」。若轨迹追加失败（崩溃/磁盘满），
+        主表仍然有效，只是账本少一条痕迹——这比「轨迹记了但 pin 没生效」好得多。
+        """
+
         pins = self.load().add(target, reason=reason, added_at=added_at)
         self.save(pins)
         if self.ledger is not None:

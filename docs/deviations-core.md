@@ -117,7 +117,7 @@
 | **P14-10** | 新增诊断「被引用但池中缺失」：`GcPlan.missing` + `problems: missing_object:<sha256>` | 证据链断口必须可见——否则「对象被外部删了」会被误报成「没有孤儿，一切正常」。GC 不修不删，只报 | 已采纳 |
 | **P14-11** | `.wiki/objects/.staging/*` 与其它非规整条目计入 `inventory().residue`，**只报告不自动删**；GC apply 只搬对象 | 崩溃残留要可见；但 GC 只对对象域，顺手清别人的文件会破坏「GC 只回收孤儿对象」这条边界 | 已采纳；清理归调用方（`doctor`/手工） |
 | **P14-12** | trash 目录名用 **UTC 日期**；30 天保留期只提供 `expired_dates()` 计算，`purge` 必须显式调用 | 与 federation pin 的 `verified_at` 时区口径（UTC）一致，跨机器建 trash 不会隔天对不上；「不自动清 trash」是 01 §2.4 显式版本法的一部分 | 已采纳 |
-| **P14-13** | `CasStore.get(digest, verify=True)` **默认校验**；`verify=False` 是显式逃生口。新增 `put_stream`（1 MiB+ 流式，接口扩展）与 `digest_stream` | CAS 的立身之本是「读到的一定是那个摘要的字节」；大对象取证/性能场景需要能显式关掉重算。02 只要求 `put/get/verify`，流式是 01 §2.5「大对象不整块进内存」的落地 | 已采纳 |
+| **P14-13** | `CasStore.get(digest, verify=True)` **默认校验**；`verify=False` 是显式逃生口。`put(data, verify_existing=False)` 默认幂等 no-op、`verify_existing=True` 时损坏则覆盖（**显式自愈**）。新增 `put_stream`（1 MiB+ 流式，接口扩展）与 `digest_stream` | CAS 的立身之本是「读到的一定是那个摘要的字节」；大对象取证/性能场景需要能显式关掉重算。自愈必须显式：`put` 在热路径上逐个重算等于把 CAS 变成全量校验器，且会掩盖「同一摘要两次不同字节」的真实故障。02 只要求 `put/get/verify`，流式是 01 §2.5「大对象不整块进内存」的落地 | 已采纳 |
 | **P14-14** | 新增 `MemoryCas` / `MemoryLedger` / `MemoryTrash`（接口参考实现，非测试替身）与 `FilesystemStore.rebuild_index() -> DerivedIndex`；**不落** SQLite 派生索引 | 02 P1.4 允许索引降级为可选。把「索引可重建」做成 `DerivedIndex.digest()` 可断言性质（同样三件套 → 同一指纹），P1.9 再换 SQLite 且复用同一组契约用例 | 已采纳（降级实现） |
 | **P14-15** | wiki 仓根 `.gitignore` 增 `.wiki/objects/`、`.wiki/trash/`、`.wiki/.stage-*`；`ledger.jsonl` / `pins.json` **不**忽略 | 01 §2.4 三级体系：文本域进 git（账本/pins），字节域不进（对象/trash），暂存文件两边都不该进。写成测试防漂移（含 `git check-ignore` 实检） | 已采纳；测试 `test_store_fs.py::test_gitignore_*` |
 | **P14-16** | 错误码双层：CAS（`object_missing`/`object_corrupt`/`object_unreadable`/`object_write_failed`）、账本（`ledger_half_line`/`ledger_invalid_json`/`ledger_compress_audit_mismatch`/`ledger_parent_mismatch`…）、pins（`pin_conflict`/`pin_not_found`/`pins_invalid`）、GC（`gc_plan_stale`/`gc_apply_incomplete`） | 沿用 P13-10 的双层码做法：域内细节码 + P1.6 映射 forge 词表；P1.6 冻结词表时再决定是否收编 | 已采纳；P1.6 映射项 |
@@ -130,6 +130,7 @@
 | 项 | 内容 | 归属 |
 |---|---|---|
 | **P3-16**（P1.3 遗留） | manifest 每页读 3 次 / stamp 全树扫两次——性能优化不是 P1.4 范围，本批**不动** | 保留在 P3 backlog |
+| `git_commit` 捷径字段 | 01 §2.5 的「FS 后端额外记 `git_commit` 作恢复捷径」**未在 P1.4 落**：它是快照动作的 FS 特化（P1.5 生成器/P1.6 命令层）。账本当前是严格读（未知字段即拒，P14-2），届时加字段须同步改读侧并在 P14-2 补一行 | P1.5 / P1.6 |
 | 暂存残留清理 | `.staging/*` 与 `.wiki/.stage-*` 目前只报告不清理（P14-11）；需要一个显式入口（`doctor` 或 `aw store clean`） | P1.6 / P1.8 |
 | trash 自动清理入口 | `expired_dates()` 只算日期，何时 `purge` 由调用方决定；`sa gc` 命令面在 P1.6 | P1.6 |
 | `Ledger.view()` 每次全量解析 | 单写者 + 显式动作下可接受；若 `sa log` 需要大账本，P1.9 用 SQLite 索引或增量游标 | P1.9 |

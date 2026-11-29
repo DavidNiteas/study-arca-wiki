@@ -408,6 +408,15 @@ def test_log_returns_records_with_limit(ledger):
     assert [record.snap_id for record in ledger.view().log(limit=2)] == ["s2", "s3"]
 
 
+def test_records_between_reads_inclusive_range(ledger):
+    for name in ("s1", "s2", "s3", "s4"):
+        append(ledger, name)
+    read = ledger.read()
+    assert [record.snap_id for record in read.records_between(2, 3)] == ["s2", "s3"]
+    assert [record.snap_id for record in read.records_between(3, 9)] == ["s3", "s4"]
+    assert read.records_between(9, 9) == ()
+
+
 def test_ledger_schema_constant():
     assert S.LEDGER_SCHEMA == "wiki-ledger/v1"
     assert S.KINDS == ("snapshot", "compress", "pin")

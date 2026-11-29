@@ -415,6 +415,16 @@ class LedgerRead:
     def snapshots(self) -> tuple[SnapshotRecord, ...]:
         return tuple(item for item in self.records if isinstance(item, SnapshotRecord))
 
+    def records_between(self, from_seq: int, to_seq: int) -> tuple[Record, ...]:
+        """读区间（含端点；`seq` 不存在的空洞直接跳过，由诊断面报告）。
+
+        区间读是 `compress` 的对账入口：`audit_hashes_for` 与 `chain_view` 都按区间取原行。
+        """
+
+        return tuple(
+            record for record in self.records if from_seq <= record.seq <= to_seq
+        )
+
     def issues_of(self, code: str) -> tuple[LedgerIssue, ...]:
         return tuple(item for item in self.issues if item.code == code)
 

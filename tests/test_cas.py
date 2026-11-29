@@ -73,6 +73,24 @@ def test_put_is_idempotent(cas):
     assert len(cas.inventory()) == 1
 
 
+def test_put_without_verify_does_not_heal_corruption(cas):
+    """默认 no-op：`put` 不偷偷重算（热路径），损坏必须显式修。"""
+
+    digest = cas.put(b"original")
+    _corrupt(cas, digest, b"tampered!")
+    cas.put(b"original")  # 幂等 no-op
+    with pytest.raises(S.CasError):
+        cas.verify(digest)
+
+
+def test_put_with_verify_existing_heals_corruption(cas):
+    digest = cas.put(b"original")
+    _corrupt(cas, digest, b"tampered!")
+    assert cas.put(b"original", verify_existing=True) == digest
+    assert cas.verify(digest) == digest
+    assert cas.get(digest) == b"original"
+
+
 def test_put_accepts_bytearray(cas):
     assert cas.put(bytearray(b"buf")) == S.digest_of(b"buf")
 

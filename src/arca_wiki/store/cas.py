@@ -160,8 +160,12 @@ class CasStore(abc.ABC):
     """内容寻址对象池接口。实现方只承诺本文件顶部表格里的语义。"""
 
     @abc.abstractmethod
-    def put(self, data: bytes) -> str:
-        """写入字节，返回摘要；同内容已存在即 no-op（幂等）。"""
+    def put(self, data: bytes, *, verify_existing: bool = False) -> str:
+        """写入字节，返回摘要；同内容已存在即 **no-op**（幂等）。
+
+        `verify_existing=True`：已存在时先重算比对，**损坏则覆盖修复**（显式自愈入口）。
+        默认 False 是有意的——`put` 是热路径，逐个重算摘要等于把 CAS 变成全量校验器。
+        """
 
     @abc.abstractmethod
     def put_stream(self, stream: BinaryIO, *, chunk_size: int = 1 << 20) -> str:
@@ -211,14 +215,17 @@ class MemoryCas(CasStore):
 
     # -- 契约面 ------------------------------------------------------------
 
-    def put(self, data: bytes) -> str:
+    def put(self, data: bytes, *, verify_existing: bool = False) -> str:
         if not isinstance(data, (bytes, bytearray)):
             raise CasError("put 只接受 bytes", code=E_OBJECT_WRITE)
         payload = bytes(data)
         digest = digest_of(payload)
-        if digest not in self._objects:
-            self._objects[digest] = payload
-            self.write_count += 1
+        if digest in self._objects:
+            if verify_existing and digest_of(self._objects[digest]) != digest:
+                self._objects[digest] = payload  # 显式自愈
+            return digest
+        self._objects[digest] = payload
+        self.write_count += 1
         return digest
 
     def put_stream(self, stream: BinaryIO, *, chunk_size: int = 1 << 20) -> str:

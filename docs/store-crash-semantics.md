@@ -30,7 +30,7 @@
 | 账本写一半 | 前 N 条有效 + `trailing_partial_bytes > 0` + `ledger_half_line` | 读 → 半行不算记录；追加会自动截掉它 |
 | 账本写完整但未回执 | 该行**已生效**（`seq` 已占用） | 重放同 `snap_id` 会得到 `ledger_duplicate_snapshot`——说明「上次其实成了」 |
 | 对象发布前崩 | 对象不存在、`inventory` 里没有、`get` = `object_missing` | 重新 `put` 即可（幂等） |
-| 对象半文件（非原子写入者造成） | `size` 偏小、`verify` = `object_corrupt`、`verify_all` 把它列进 bad | 重新 `put` 正确字节覆盖（同摘要写入即自愈） |
+| 对象半文件（非原子写入者造成） | `size` 偏小、`verify` = `object_corrupt`、`verify_all` 把它列进 bad | `put(正确字节, verify_existing=True)` 覆盖自愈（默认 `put` 是幂等 no-op，不会偷偷重算） |
 | pins 替换中崩 | `pins.json` 仍是旧版；`load()` 正常 | 重新 `add` 即可（若旧版已含该目标则按冲突处理） |
 | GC 中途崩 | 已移动的在 trash、未移动的仍在池中 | 重跑 `scan`：旧 plan-hash 失效（`gc_plan_stale`），按新计划继续 |
 

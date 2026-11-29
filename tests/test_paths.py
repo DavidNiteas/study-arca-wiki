@@ -1,4 +1,4 @@
-"""`adapters/filesystem/paths.py`：四段式路径防护。
+"""`arca_wiki/fsops.py`（P1.4 前为 `adapters/filesystem/paths.py`）：四段式路径防护。
 
 用例编号与 `_dev/ark-refoundation/research/tech-deep-dive.md` §3.4 的 F1–F18 **一一对应**
 （F1–F18 = 17 条实测用例 + F18 的「不抄 POSIX」约束），另加 slug 规则与辅助原语。

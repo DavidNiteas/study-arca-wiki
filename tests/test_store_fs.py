@@ -328,6 +328,26 @@ def test_rebuild_index_from_copied_tree(tmp_path):
     assert copied.rebuild_index().digest() == store.rebuild_index().digest()
 
 
+def test_rebuild_index_ignores_byte_domain_junk(tmp_path):
+    """派生索引只依赖「账本 + pins + 对象清单」：trash / 暂存残留的增删不改变它。"""
+
+    import shutil
+
+    store = make_store(tmp_path)
+    add_snapshot(store, "s1")
+    before = store.rebuild_index().digest()
+    os.makedirs(store.layout.staging_dir, exist_ok=True)
+    with open(os.path.join(store.layout.staging_dir, ".stage-junk"), "wb") as handle:
+        handle.write(b"junk")
+    os.makedirs(os.path.join(store.layout.trash_dir, "2026-01-01"), exist_ok=True)
+    with open(os.path.join(store.layout.trash_dir, "2026-01-01", "x"), "wb") as handle:
+        handle.write(b"trash")
+    after_junk = store.rebuild_index().digest()
+    shutil.rmtree(os.path.join(store.layout.trash_dir, "2026-01-01"))
+    os.unlink(os.path.join(store.layout.staging_dir, ".stage-junk"))
+    assert store.rebuild_index().digest() == before == after_junk
+
+
 def test_rebuild_index_reflects_full_logical_state(tmp_path):
     store = make_store(tmp_path)
     add_snapshot(store, "s1")
