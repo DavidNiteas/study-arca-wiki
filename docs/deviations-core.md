@@ -297,8 +297,26 @@ D-11 需要 warning 档，而 core 原先把 severity 域钉死为 `error|unreso
 | 编号 | 内容 | 归属 |
 |---|---|---|
 | **P17-1** | 注入层级透明性：P3-01 中断与 P3-05 不可读为**进程内函数级注入**（替换 `fsops.publish_staged` / `fsops.read_guarded`），非 OS 级故障；P3-04 成环为 OS 级（`mklink /J`）。**OS 级中断未覆盖**；OS 级不可读已由初审 `attrib +O` 探针证明可行 | 后续强化项（OS 级故障注入） |
-| **P17-2** | `aw snapshot create` 帮助文案与 mixed 行为不一致：开放目录下 CLI 无法声明独占读窗口，快照恒为 `mixed`（实测回执 `consistency=mixed`），帮助未说明该限制 | P1.8 前修（库侧 backlog） |
+| **P17-2** | `aw snapshot create` 帮助文案与 mixed 行为不一致：开放目录下 CLI 无法声明独占读窗口，快照恒为 `mixed`（实测回执 `consistency=mixed`），帮助未说明该限制 | ✅ 已修（P1.8）：帮助改为「严格入口只拒坏树/未闭合发布；开放目录下 consistency=mixed 仍提交，无损证明需声明独占读窗口」；`test_cli.py::test_snapshot_create_help_documents_mixed_consistency` + `test_snapshot_create_on_open_directory_commits_mixed` 钉住 |
 | **P17-3** | 验收判据 P1-08（产物落盘存在性）降为**辅助证据**（`status=aux`，不计 pass）；P1-02 目标站 CLI 读面推后（`test_cli` 已覆盖 CLI 面） | 已采纳（初审建议） |
 | **P17-4** | 站点覆盖：目录站通过；**SQLite 站待 P1.9**；MongoDB 站未排期。库未实现 `import_snapshot`（验收以公开 API 组合导入，语义包/权威包分列）；目录后端无 `operation_id`/恢复日志（P3 弱证据） | P1.8 / P1.9 |
 
 > 验收证据：`scripts/acceptance_p.py`、`docs/acceptance-p-track.{json,md}`；本轮新增 P1-11「三站 `semantic_hash` 显式相等」与 P2-03/P2-04 正文权威回读断言。
+
+---
+
+# P1.8 · skill 同源偏离与施工口径登记
+
+> 契约基准：`01-目标与设计.md` §2.1（五功能三投影）与 §2.7（发布模式）+ `02-施工路线图.md` P1.8
+> + forge `docs/skill-format-v1.md`（格式 v1）+ `docs/skill-same-source.md`（本批设计）。
+> 编号沿用 `P18-n`。**零改 forge 仓**（原语够用性见 P18-2）。
+
+| 编号 | 内容 | 理由 | 裁决 |
+|---|---|---|---|
+| **P18-1** | 模板文件用 `SKILL.md.tmpl` + stdlib `string.Template`（`$tool_version` 式占位），**不是**路线图字面的 `SKILL.md.j2` | 路线图写「SKILL.md.j2 模板」，同句要求「stdlib 或手写占位，不引 jinja2 新依赖」；叫 `.j2` 却不用 jinja 会让后来者误以为有 jinja 语义（尤其是 `{}` 与 `$` 的区别）。改名 `.tmpl` 让占位语法自解释 | 已采纳（等价机制，路线图「或等价模板机制」允许） |
+| **P18-2** | forge `skills.inject` / `verify` **绑死自身包**（`PACKAGE = "arca_forge"`，无 source 参数），无法直接注入成员包的 skill。wiki 侧因此自建**注入流程**（渲染 → 写盘 → 元数据 → 判定），但**复用 forge 的定义**：`content_sha256_of` / `collect_target_entries` / `validate_skill_name` / `validate_skill_index` / `SKILL_META_FILENAME` / `SKILL_META_SCHEMA` | 任务要求「复用 forge 原语，不重造」；实测 forge 原语无 `source` 入口。**不越仓改 forge**（本批只动 wiki）；取证：`test_skill_inject.py::test_forge_verify_reads_our_injection` 证明 forge 自己的 `verify()` 能读我们写的元数据（同 schema、同哈希口径） | 已采纳（wiki 侧）；forge 侧建议后续给 `inject/verify` 加 `source_entries=` 参数，届时 wiki 改调（登记为 forge 待办，不在本仓施工） |
+| **P18-3** | `commands_sha256` 的覆盖范围 = 命令名 + 参数（名字/位置或旗标/类型/必需/默认/多值/标志）+ **帮助文案**；摘要是 RFC 8785 JCS 规范化 JSON 的 SHA-256 | 只覆盖参数形状会漏掉「说明改了、skill 该更新」这类漂移；帮助文案正是代理可读面的一部分（命令表就渲染它）。代价是改帮助必须重渲染——由 `test_skill_render.py` 强制，成本可忽略 | 已采纳（P1.8） |
+| **P18-4** | 注入目标布局名 = `project`（`<cwd>/.agents/skills`）与 `user`（`~/.agents/skills`）；`--target` 收布局名**或**显式目录，布局名优先 | forge 规范只写「多目标布局属 P1.8」，未规定目录。`.agents/` 是家族跨工具约定（不绑单一宿主），`project` 相对 cwd 使「按仓库注入」成为默认 | 已采纳（P1.8）；若 1.0 前需要绑定宿主私有目录（如 `~/.claude/skills`），在 `LAYOUTS` 增一行即可，不改渲染与校验 |
+| **P18-5** | `aw skill render --check` 是**独立构建闸门**，未接进 `build.py` | wiki 仓没有自己的构建入口（`build.py` 在联邦根，属 P5.3 发布链）；本批的构建期防守由 `test_skill_render.py` 承担（`python build.py test` 已覆盖）。render 命令先做出来，接线留发布链批次 | 已采纳（P1.8）；P5.3 接 `build.py` 时在 verify 阶段加一次 `aw skill render --check` |
+| **P18-6** | `research-cycle` skill 的 v1 接手协议改写**不在本仓施工**：该 skill 属 `study-arca`（业务层），wiki 仓只提供基建 | 01 §6 承接表把「research-cycle → B5 独立代理接手验收」登记进 P1.8 的**技能基建**，但修订那份协议要碰 arca 仓的 skill 内容 | **移交 P6.2**（arca 侧），本批只交基建与格式 v1 兼容性 |
+| **P18-7** | 本轮 skill 无 `skill-index.json`（单入口文件，navigation 写在 SKILL.md 的「先读哪一节」表） | 格式 v1 §4 明确「没有索引清单是合法的 v1 skill」；单文件 skill 加清单只是把同一份导航写第二遍。`validate_skill_index` 已在 verify 里接好，将来拆 topic 树即可用 | 已采纳（P1.8） |

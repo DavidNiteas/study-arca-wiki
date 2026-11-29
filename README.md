@@ -8,11 +8,13 @@ core/      Space / Page / File / Relation / AST / Snapshot 语义与不变量（
 adapters/  本地目录（默认）· SQLite（P1.9）—— 依赖 core + fsops
 store/     CAS 内容池 + 追加式快照账本 + pins + GC（链基座，后端无关接口）
 snapshot/  规范化语义投影（RFC 8785 JCS）+ 三维对账 diff
+skillpack.py skill 同源：模板渲染 + 命令面摘要 + 注入 / 校验（三道防漂移）
 cli.py     arca-wiki / aw —— 全部命令产出 forge.cli-receipt/1 回执
 ```
 
 - 版本体系：git = 文本域（Space 级各仓）；CAS + 显式快照链 = 附件域（01 §2.4/§2.5）
 - 语义投影与对账：`docs/snapshot-semantics.md`（哪些字段进哈希 / order→排名 / 三维结论）
+- agent skill：`docs/skill-same-source.md`（单源 / 三道防漂移 / `aw skill render|inject|verify`）
 - 证据红线：被活跃账本引用 / pin 引用的对象不可回收（四类根，显式枚举）
 - 崩溃语义：`docs/store-crash-semantics.md`（承诺什么、不承诺什么、怎么判定）
 - 本库不认识业务（claim/cycle/WorkPackage 是上层 `study-arca` 的事）
