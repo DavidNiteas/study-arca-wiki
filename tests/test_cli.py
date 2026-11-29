@@ -16,8 +16,9 @@ import io
 import json
 
 import fsfix
+import typer
 from arca_wiki import store as S
-from arca_wiki.cli import main
+from arca_wiki.cli import app, main
 
 
 def _receipt(stdout: str) -> dict:
@@ -600,6 +601,45 @@ def test_snapshot_create_on_broken_tree_is_rejected(tmp_path):
     assert code == 1
     assert receipt["status"] == "rejected"
     assert receipt["error"]["code"] == "invalid_tree"
+
+
+# ---------------------------------------------------------------------------
+# P17-2（P1.8 顺手修）：帮助文案必须与 mixed 行为一致
+# ---------------------------------------------------------------------------
+
+
+def _snapshot_create_help() -> str:
+    """从 typer 命令树取 `snapshot create` 的帮助文本（代理/用户看到的那份）。"""
+
+    command = typer.main.get_command(app)
+    return command.commands["snapshot"].commands["create"].help or ""
+
+
+def test_snapshot_create_help_documents_mixed_consistency():
+    """P17-2：帮助说「混合态即拒」与实测不符（开放目录恒 mixed 且照常提交）。"""
+
+    help_text = _snapshot_create_help()
+
+    assert "混合态即拒" not in help_text
+    assert "mixed" in help_text
+    assert "独占读窗口" in help_text
+    # 「严格入口」仍存在，但只覆盖坏树/未闭合发布这两类真拒绝
+    assert "未闭合" in help_text
+
+
+def test_snapshot_create_on_open_directory_commits_mixed(tmp_path):
+    """文案修正的事实依据：开放目录（无独占窗口声明）下快照恒 committed + mixed。"""
+
+    root = _space(tmp_path)
+
+    code, receipt = _run("snapshot", "create", str(root), "--label", "one")
+
+    assert code == 0
+    assert receipt["status"] == "committed"
+    assert receipt["result"]["consistency"] == "mixed"
+    # 文档里也必须是 mixed（一致性等级进语义投影，不进语义哈希）
+    _, shown = _run("snapshot", "show", str(root), "--snap", "head")
+    assert shown["result"]["document"]["semantics"]["consistency"]["kind"] == "mixed"
 
 
 # ---------------------------------------------------------------------------
