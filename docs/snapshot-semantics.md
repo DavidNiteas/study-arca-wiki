@@ -37,7 +37,7 @@
 | 对象 | 字段 |
 |---|---|
 | 空间 | `space_id`、`root_page_id` |
-| Page | `page_id`、`parent_id`、`order_rank`（组内排名）、`title`、`content_profile`、`content`（`wiki-content/v1` 规范化 AST）、`file_ids`（**有序**） |
+| Page | `page_id`、`parent_id`、`order_rank`（组内排名）、`title`、`content_profile`、`content`（`wiki-content/v1` 规范化 AST，**已剥除 Native Extension 块**）、`file_ids`（**有序**） |
 | File | `file_id`、`owner_page_id`、`filename`、`media_type`、`size`、`sha256` |
 | Relation | `relation_id`、`source`、`target`、`type`、`anchor` |
 | Alias | `scope`、`alias`、`target` |
@@ -48,18 +48,34 @@
 |---|---|
 | `revision`（Page/File，P13-4 的 `rev-<hex>`） | 派生修订，物理事实；进哈希会让「内容没变但重算一次」都改语义 |
 | `locations` / `locations_note` | 宿主物理位置 |
-| `source_page_id` / `source_revision` / `projected` | 生成元数据与产物标记（D5/D14） |
+| `source_page_id` / `source_revision` / `projected` | 生成元数据与产物标记（D5/D14）；`projected` 见 P15-14（快照不携带 provenance） |
 | 物理 token / 路径 / mtime / 显示 URL | 契约 §3 明文 |
 | `order` 字面值 | 只作诊断；哈希用组内排名（见 §4） |
 | `created_at` / `parent` / `trigger` | 链上位置，不是语义 |
 | `consistency` | 观测证据；跨宿主**分别报告**（契约 §1） |
 | `coverage` / `degradations` / `unresolved` | 观测覆盖与诊断，不是语义 |
-| Native Extension 的 `payload` / `fallback` | 单列 `extension_hash`（`diff` 内），不混进 Portable Core |
+| **`extensions`（Native Extension）** | 契约 §3「单独形成 extension_hash，不能悄悄混入 Portable Core」——见 §3.3 |
 
 跨对象同值不复制：File 的成员由 `File.owner_page_id` 派生、排列由 `Page.file_ids` 维护，
 两边都进投影（归属进书架维、排列进内容维），但不复制第三份。
 
-### 3.3 排序（契约 §1：数组顺序是语义）
+### 3.3 Native Extension：单列 `extensions` + `extension_hash`（P15-15）
+
+`native_extension` 块**从 Portable Core 剥出**，按块路径单列进 `semantics.extensions`：
+
+```json
+{"page_id": "page_a", "path": "/blocks/1", "extension_type": "feishu:unknown-block",
+ "native_version": "1", "payload": "{\"v\":{\"a\":[1,2.5]}}",
+ "extension_hash": "<64 hex>"}
+```
+
+- `path` = 块在页 AST 里的 JSON-pointer 位置（保留块序信息，可原位插回）；
+- `payload` = 宿主数据的 **JCS 文本**：语义投影禁浮点，而宿主 payload 可能含浮点——存文本
+  既保真又不把浮点带进文档数值空间；`fallback` 是展示替身（BlockAST §4），随块剥离不存；
+- `extension_hash = SHA256(JCS({extension_type, native_version, payload}))`，是扩展比较的键；
+- `extensions` **不进** `tree_hash`：扩展差异不改变 `semantic_hash`，只影响扩展比对（§8）。
+
+### 3.4 排序（契约 §1：数组顺序是语义）
 
 - `pages` 按 `page_id` 字典序；`files` 按 `file_id`；`relations` 按 `relation_id`；
   `aliases` 按 `(scope, alias, target)`。
@@ -83,8 +99,15 @@
 派生解析的 `degradations` / `unresolved_references` 进 `semantics.degradations`（带
 `object_id=page_id`）与 `semantics.unresolved`——降级不静默丢弃（BlockAST §5/§7）。
 
-快照只保存**派生 AST**，所以从语义还原 Plain 页时以 rich 承载同一 AST（能力升级，内容不丢），
-`diff` 会在 metadata 维报 `content_profile_changed`（P15-6）。
+快照只保存**派生 AST**，所以从语义还原 Plain 页时以 rich 承载同一 AST（能力升级，内容不丢）。
+`diff` 把 **plain→rich** 视作**预期能力升级**：记入 `expected_degradations`，不算元信息差异、
+不阻断等价（P15-16）；**rich→plain** 丢锚点能力，仍报 `content_profile_changed`。
+因此契约 §5 往返的证明范围是：*profile 不变的空间两段都必须 equivalent；plain→rich 升级空间在
+预期声明下 equivalent*（`test_snapshot_judgments.py::test_section5_roundtrip_*`）。
+
+还原产物的 `revision` 用哨兵 `rev-snapshot`（记录层要求非空，不进任何哈希）；`locations` 置空并
+写明「字节按 sha256 从 CAS 物化」；`projected` 一律 `False`——**快照不携带 provenance，回收判定
+不得从快照继承**（P15-14，P1.6/P1.7 前置约束）。
 
 ## 6. 别名：一张表
 
@@ -111,20 +134,27 @@ recovery_payload = {snapshot_document: <信封在 CAS 的摘要>, objects: [<blo
 |---|---|---|
 | `shelf` | space/root、PageId、parent、同级**排名**、**文件归属**、独立导航关系 | `structure_diff` + `relation_diff` |
 | `content_files` | Portable Core AST、有序 `file_ids`、文件名/类型/长度/字节哈希 | `content_diff` + `file_diff` |
-| `metadata` | 标题、`content_profile`、别名（scope + 解析目标） | `metadata_diff`（P15-4 新增） |
+| `metadata` | 标题、`content_profile`、别名（scope + 解析目标） | `metadata_diff`（P15-4 / 契约 §4 已修订） |
 
-外加三条「不得报等价」：
+外加四条「不得报等价」：
 
 1. 任一维度 `unproven`（`coverage.unobserved` 声明未观察，或旧样本没有 coverage 声明）；
 2. 两个快照有一个是 `mixed`（或未声明 consistency）——`consistency_warnings` 分别报告；
-3. 有未预期降级（`unexpected_degradations`）或未解析核心引用。
+3. 有未预期降级（`unexpected_degradations`）或未解析核心引用；
+4. 两侧 `spec_version` 不同 → `spec_version_mismatch` + `unproven`（P15-18）。
 
-`overall = different`（任一维实测不同）→ 否则有 unproven/mixed/降级/未解析则 `unproven` → 否则 `equal`。
+`overall = different`（任一维实测不同）→ 否则有 unproven/mixed/降级/未解析/版本不符则 `unproven` → 否则 `equal`。
 `equivalent = (overall == "equal")`。每行判例都断言三维分项，而不是只看一个 `tree_hash`。
 
-Native Extension：Portable Core 里剥掉 `native_extension` 块后比较；扩展清单单列摘要。
-两侧都在 `degradations` 里逐项声明「本页扩展能力不同」才算预期损失（kind 以
-`native_extension` 开头，`object_id` 或 `detail` 命中该页 id），否则进 `unexpected_degradations`。
+**Native Extension**：Portable Core 已剥除扩展块（§3.3），`diff` 另比 `semantics.extensions`
+的 `(path, extension_hash)` 集合。差异一律记进 `DiffResult.extensions_diff`（不序列化）；
+两侧都在 `degradations` 里**逐项**声明过该页扩展差异（`kind` 以 `native_extension` 开头且
+`object_id == page_id`，或结构化 `pages: [page_id, …]` 命中——**不做 detail 子串匹配**，P15-12）
+才算预期损失（进 `expected_degradations`，不影响任何维度结论与 `semantic_hash`），否则进
+`unexpected_degradations` 并使 `overall=unproven`。
+
+`expected_degradations` / `extensions_diff` 是**进程内**审计信息（不序列化）：它们记录预期内的损失
+（双方已声明的扩展差异、plain→rich 升级），契约 §4 的字段表没有它们的位置（P15-10 / P15-13）。
 
 ## 9. 本批边界
 
@@ -132,3 +162,5 @@ Native Extension：Portable Core 里剥掉 `native_extension` 块后比较；扩
 - **不采** `consistency.source_revisions`（恒 `{}`，等于「未声明」）；适配器给什么就记什么。
 - **不裁定**异构翻译保真（契约 §7 末段：判据只服务同一逻辑 Space 的自有实现）。
 - **不换** store 的 `gc.canonical_json`（P14-9 已注明等价，P1.9 再统一）。
+- **前置校验**：结构错误的空间不签发快照（`invalid_tree`）；悬空引用只登记不拒收（P15-17）。
+- **provenance 不继承**：`projected` 等生成元数据不进快照，回收判定不得据快照继承（P15-14）。
