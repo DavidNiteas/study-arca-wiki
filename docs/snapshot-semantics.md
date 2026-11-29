@@ -59,21 +59,25 @@
 跨对象同值不复制：File 的成员由 `File.owner_page_id` 派生、排列由 `Page.file_ids` 维护，
 两边都进投影（归属进书架维、排列进内容维），但不复制第三份。
 
-### 3.3 Native Extension：单列 `extensions` + `extension_hash`（P15-15）
+### 3.3 Native Extension：单列 `extensions` + `extension_hash`（P15-15 / 契约 §1 已修订）
 
 `native_extension` 块**从 Portable Core 剥出**，按块路径单列进 `semantics.extensions`：
 
 ```json
-{"page_id": "page_a", "path": "/blocks/1", "extension_type": "feishu:unknown-block",
- "native_version": "1", "payload": "{\"v\":{\"a\":[1,2.5]}}",
- "extension_hash": "<64 hex>"}
+{"page_id": "page_a", "path": "/blocks/1", "block_id": "b_ext",
+ "extension_type": "feishu:unknown-block", "native_version": "1",
+ "payload": "{\"v\":{\"a\":[1,2.5]}}", "extension_hash": "<64 hex>"}
 ```
 
 - `path` = 块在页 AST 里的 JSON-pointer 位置（保留块序信息，可原位插回）；
+- `block_id` = **受承诺的 Rich 块锚点**（Plain 解析所得是临时编号，恒 `null`）：不存它，
+  指向 `block:<page_id>:<block_id>` 的引用往返即断（契约 §3「受承诺的 Rich 锚点不可剔除」）；
 - `payload` = 宿主数据的 **JCS 文本**：语义投影禁浮点，而宿主 payload 可能含浮点——存文本
   既保真又不把浮点带进文档数值空间；`fallback` 是展示替身（BlockAST §4），随块剥离不存；
-- `extension_hash = SHA256(JCS({extension_type, native_version, payload}))`，是扩展比较的键；
-- `extensions` **不进** `tree_hash`：扩展差异不改变 `semantic_hash`，只影响扩展比对（§8）。
+- `extension_hash = SHA256(JCS({extension_type, native_version, payload}))`；
+- `extensions` **不进** `tree_hash`：扩展差异不改变 `semantic_hash`，只影响扩展比对（§8）；
+- 还原时 `path` 必须落在块数组（`blocks`/`children`/`items`）且不越界，payload 走严格读
+  （拒 `NaN`/`Infinity`）——外来文档不享有宽松通道（P15-21）。
 
 ### 3.4 排序（契约 §1：数组顺序是语义）
 
@@ -147,14 +151,19 @@ recovery_payload = {snapshot_document: <信封在 CAS 的摘要>, objects: [<blo
 `equivalent = (overall == "equal")`。每行判例都断言三维分项，而不是只看一个 `tree_hash`。
 
 **Native Extension**：Portable Core 已剥除扩展块（§3.3），`diff` 另比 `semantics.extensions`
-的 `(path, extension_hash)` 集合。差异一律记进 `DiffResult.extensions_diff`（不序列化）；
+的 `(path, block_id, extension_hash)` 三元组集合（`extensions_diff` 给前后对照，不序列化）。
 两侧都在 `degradations` 里**逐项**声明过该页扩展差异（`kind` 以 `native_extension` 开头且
 `object_id == page_id`，或结构化 `pages: [page_id, …]` 命中——**不做 detail 子串匹配**，P15-12）
 才算预期损失（进 `expected_degradations`，不影响任何维度结论与 `semantic_hash`），否则进
 `unexpected_degradations` 并使 `overall=unproven`。
 
-`expected_degradations` / `extensions_diff` 是**进程内**审计信息（不序列化）：它们记录预期内的损失
-（双方已声明的扩展差异、plain→rich 升级），契约 §4 的字段表没有它们的位置（P15-10 / P15-13）。
+`expected_degradations` 是 `wiki-diff/v1` 的**正式字段**（契约 §4 已修订，P15-19b）：记录双方已声明的
+预期损失（双方声明的扩展差异、plain→rich 能力升级）。它必须可见——否则会出现「`equivalent=true`
+但两哈希不同、报告却无解释」；但它**不阻断**等价、不改任何维度结论。
+
+`semantics.unresolved` 的两种形状用 `kind` 区分（P15-20）：`derived_reference`（Plain 派生解析的
+未解析引用：`page_id` + `reference`）与 `structural`（`validate_space` 的 unresolved 级 Violation：
+`object_id` + `code` + `detail`）。任一非空 ⇒ `unproven`。
 
 ## 9. 本批边界
 
