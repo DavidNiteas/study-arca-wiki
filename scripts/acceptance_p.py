@@ -179,6 +179,20 @@ class Audit:
             {"id": cid, "title": title, "status": "not_covered", "reason": reason}
         )
 
+    def aux(self, cid: str, title: str, ok: bool, expected: Any, actual: Any) -> None:
+        """辅助证据：记录但不计入 pass（初审建议：P1-08 产物存在性不构成验收判据）。"""
+
+        self.items.append(
+            {
+                "id": cid,
+                "title": title,
+                "status": "aux",
+                "ok": ok,
+                "expected": expected,
+                "actual": actual,
+            }
+        )
+
     def failed(self, cid: str, title: str, error: BaseException) -> None:
         self.items.append(
             {
@@ -494,7 +508,7 @@ def import_package(package_dir: Path, target_root: Path) -> tuple[Any, dict[str,
     """按导入包重建模型并物化到空目标（公开 core + save_space）。
 
     语义来自快照文档；profile 与正文权威来自包内字节；文件字节来自包内对象。
-    先验版本/范围/身份/引用/必要字节摘要，再写入（契约 Adapter §3）。
+    先验证版本、范围、根/身份、引用策略与必要字节摘要，再写入（契约 Adapter §3）。
     """
 
     manifest = _verify_package(package_dir)
@@ -780,6 +794,21 @@ def compare_facts(facts: Mapping[str, Any]) -> dict[str, tuple[bool, Any, Any]]:
 
 def facts_ok(comparison: Mapping[str, tuple[bool, Any, Any]]) -> bool:
     return all(ok for ok, _, _ in comparison.values())
+
+
+def _collect_json_texts(value: Any) -> list[str]:
+    """递归收集 JSON 里的全部字符串（只用于正文权威回读，不做解释）。"""
+
+    found: list[str] = []
+    if isinstance(value, str):
+        found.append(value)
+    elif isinstance(value, Mapping):
+        for item in value.values():
+            found.extend(_collect_json_texts(item))
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            found.extend(_collect_json_texts(item))
+    return found
 
 
 def facts_report(comparison: Mapping[str, tuple[bool, Any, Any]]) -> dict[str, Any]:
@@ -1074,13 +1103,30 @@ def run_p1(work: Path, audit: Audit, artifacts: dict[str, Any]) -> dict[str, Any
         station / "package-s-to-t" / "package.json",
         station / "package-t-to-r" / "package.json",
     ]
-    audit.check(
+    audit.aux(
         "P1-08",
-        "每站产物落盘（快照文档 / 差异报告 / 还原树 / 导入包）",
+        "每站产物落盘（快照文档 / 差异报告 / 还原树 / 导入包）——辅助证据，不计 pass",
         all(path.exists() for path in expected_artifacts) and restore_root.exists(),
         [str(path.relative_to(work)) for path in expected_artifacts],
         [str(path.relative_to(work)) for path in expected_artifacts if path.exists()],
     )
+
+    # --- P1-11 三站语义哈希显式相等（不只靠 diff 字段间接保证） ----------------
+    hashes = {
+        "source": record_s.semantic_hash,
+        "target": record_t.semantic_hash,
+        "restore": record_r.semantic_hash,
+    }
+    hash_ok = hashes["source"] == hashes["target"] == hashes["restore"]
+    audit.check(
+        "P1-11",
+        "三站 semantic_hash 显式相等（源 = 权威包目标 = 还原；diff equal 之外的独立判据）",
+        hash_ok,
+        {"source == target == restore": record_s.semantic_hash},
+        hashes,
+        evidence=str(station / "snapshots"),
+    )
+    section["hash_chain"] = {"equal": hash_ok, **hashes}
 
     # --- P1-09 / P1-10 未覆盖站 ------------------------------------------------
     audit.not_covered(
@@ -1260,29 +1306,63 @@ def run_p2(work: Path, audit: Audit, baseline_doc: Any, blobs: Mapping[str, byte
             cmds.WriteContent(page_id=B_ID, content_profile=PROFILE_RICH, content=document),
         )
 
-    def assert_content_only(result: Any, directory: Path) -> tuple[bool, dict[str, Any], dict[str, Any]]:
-        entries = [dict(item) for item in result.content_diff]
-        ok = (
-            dict(result.dimensions) == {"shelf": "equal", "content_files": "different", "metadata": "equal"}
-            and [item["kind"] for item in entries] == ["content_changed"]
-            and entries[0]["page_id"] == B_ID
-            and result.structure_diff == ()
-            and result.file_diff == ()
-            and result.relation_diff == ()
-            and result.metadata_diff == ()
-        )
-        return (
-            ok,
-            {"content_changed": B_ID, "shelf": "equal", "metadata": "equal", "files": "equal"},
-            {"dimensions": dict(result.dimensions), "content_diff": entries, "file_diff": list(result.file_diff)},
-        )
+    def assert_content_only(expected_text: str, forbidden_text: str) -> Callable[[Any, Path], tuple[bool, dict[str, Any], dict[str, Any]]]:
+        """正文差异 + **从磁盘回读 B 的正文权威**逐字核对（不只信 diff 布尔）。
+
+        `content.json` 是 Rich 页正文权威；这里同时核对解析后的 AST 文本节点与
+        权威文件 JSON 里的字符串，确保落盘形态与预期逐字一致。
+        """
+
+        def assertions(result: Any, directory: Path) -> tuple[bool, dict[str, Any], dict[str, Any]]:
+            entries = [dict(item) for item in result.content_diff]
+            reloaded = B.load_space(str(directory), trusted_window=True).model
+            page = reloaded.pages[B_ID]
+            assert isinstance(page.content, ast.Document)
+            ast_texts = [
+                block.text for block in _walk_blocks(page.content.blocks) if isinstance(block, ast.Text)
+            ]
+            relative = _page_meta_dirs(directory)[B_ID]["relative"]
+            authority = read_json_file(directory, layout.rich_body_rel(relative))
+            raw_texts = _collect_json_texts(authority)
+            ok = (
+                dict(result.dimensions) == {"shelf": "equal", "content_files": "different", "metadata": "equal"}
+                and [item["kind"] for item in entries] == ["content_changed"]
+                and entries[0]["page_id"] == B_ID
+                and result.structure_diff == ()
+                and result.file_diff == ()
+                and result.relation_diff == ()
+                and result.metadata_diff == ()
+                and expected_text in ast_texts
+                and expected_text in raw_texts
+                and forbidden_text not in ast_texts
+            )
+            return (
+                ok,
+                {
+                    "content_changed": B_ID,
+                    "shelf": "equal",
+                    "metadata": "equal",
+                    "files": "equal",
+                    "readback_text": expected_text,
+                    "readback_source": "content.json（正文权威）",
+                },
+                {
+                    "dimensions": dict(result.dimensions),
+                    "content_diff": entries,
+                    "file_diff": list(result.file_diff),
+                    "ast_texts": ast_texts,
+                    "authority_texts": raw_texts,
+                },
+            )
+
+        return assertions
 
     record_case(
         "P2-03",
-        "只改 B 的结论：仅相应正文不同（书架/文件/元信息相等）",
+        "只改 B 的结论：仅相应正文不同；回读权威逐字为「结论：不支持」",
         "change-conclusion",
         change_conclusion,
-        assert_content_only,
+        assert_content_only("结论：不支持", CONCLUSION),
     )
 
     # --- P2-04 只改字面文本 --------------------------------------------------
@@ -1299,10 +1379,10 @@ def run_p2(work: Path, audit: Audit, baseline_doc: Any, blobs: Mapping[str, byte
 
     record_case(
         "P2-04",
-        "只改待保留字面文本：仅相应正文不同（不得静默吞掉尖括号文本）",
+        "只改待保留字面文本：仅相应正文不同；回读权威逐字为 `<model>.tsv.bak`",
         "change-literal",
         change_literal,
-        assert_content_only,
+        assert_content_only("<model>.tsv.bak", LITERAL),
     )
 
     # --- P2-05 先后不变的 order 重编号等价 ------------------------------------
@@ -2005,6 +2085,7 @@ def summarize(p1: dict[str, Any], p2: dict[str, Any], p3: dict[str, Any], audit:
         "pass": audit.count("pass"),
         "fail": audit.count("fail"),
         "skipped": audit.count("skipped"),
+        "aux": audit.count("aux"),
         "not_covered": audit.count("not_covered"),
         "p1_stations": {name: value.get("status", "completed") for name, value in p1.get("stations", {}).items()},
         "p2_cases": {name: value.get("status") for name, value in p2.get("cases", {}).items()},
@@ -2019,7 +2100,7 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         "",
         f"- 生成时间：{report['generated_at']}",
         f"- 运行目录：`{report['environment']['workdir']}`",
-        f"- 结论：pass {summary['pass']} / fail {summary['fail']} / skipped {summary['skipped']} / not_covered {summary['not_covered']}",
+        f"- 结论：pass {summary['pass']} / fail {summary['fail']} / aux {summary.get('aux', 0)} / skipped {summary['skipped']} / not_covered {summary['not_covered']}",
         "",
         "## 判据 Space 构造核对（§1）",
         "",
@@ -2174,11 +2255,14 @@ def main(argv: list[str] | None = None) -> int:
             "CLI / actions 层无「声明独占读窗口」入口：aw snapshot create 在开放目录恒为 mixed，不能用于无损证明；本验收用 backend.load_space(trusted_window=True) 声明隔离读窗口。",
             "条件写（expected_revision）不支持：P3 只取得「拒绝判例通过」，不取得强写能力认证（规程 §4）。",
             "别名物理住址归一：导入包把 page.json 的 aliases 优先恢复到 page.json；语义包路径则落在 .wiki/aliases.json（语义层合表，diff 判等）。",
+            "注入层级（透明性登记）：P3-01 中断与 P3-05 不可读为**进程内函数级注入**（替换 fsops.publish_staged / fsops.read_guarded），非 OS 级故障；P3-04 成环为 OS 级（mklink /J）。OS 级中断未覆盖；OS 级不可读已由初审 attrib +O 探针证明可行，登记为后续强化项。",
+            "aw snapshot create 的帮助文案与 mixed 行为不一致：登记库侧 backlog（P1.8 前修），本批不改码。",
         ],
         "uncovered_p3_judgments": [
             "operation_id 同号同请求返回原回执 / 同号异请求拒绝 / 同号续作（后端无该接口）",
             "数据库事务边界类故障（无 SQLite 站）",
             "并发外部写者在读窗口内改动 → mixed（本批目录隔离，未构造外部写者）",
+            "OS 级中断注入（本批中断为进程内函数级注入；OS 级故障注入登记为后续强化项）",
         ],
     }
     report["environment"]["elapsed_s"] = round(time.perf_counter() - started, 3)

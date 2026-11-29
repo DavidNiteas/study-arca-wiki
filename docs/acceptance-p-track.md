@@ -1,8 +1,8 @@
 # P1.7 · P 轨验收报告（目录站）
 
-- 生成时间：2026-11-29T16:37:25.890217+00:00
+- 生成时间：2026-11-29T16:51:47.593503+00:00
 - 运行目录：`C:\Users\15067\AppData\Local\Temp\p17-acceptance`
-- 结论：pass 25 / fail 0 / skipped 0 / not_covered 2
+- 结论：pass 25 / fail 0 / aux 1 / skipped 0 / not_covered 2
 
 ## 判据 Space 构造核对（§1）
 
@@ -51,7 +51,8 @@
 | P1-05 | pass | 权威载荷包往返 S→T：三维等价且无任何降级（profile 与正文权威字节随包） |
 | P1-06 | pass | 反向 T→R：还原到空源端副本后，T↔R 与 S↔R 均三维等价、无降级 |
 | P1-07 | pass | 独立抽取：目标站与还原站的父链/FileId 字节/展示/引用/入口/旧名/字面文本逐项相符 |
-| P1-08 | pass | 每站产物落盘（快照文档 / 差异报告 / 还原树 / 导入包） |
+| P1-08 | aux | 每站产物落盘（快照文档 / 差异报告 / 还原树 / 导入包）——辅助证据，不计 pass |
+| P1-11 | pass | 三站 semantic_hash 显式相等（源 = 权威包目标 = 还原；diff equal 之外的独立判据） |
 | P1-09 | not_covered | SQLite 站往返 |
 | P1-10 | not_covered | MongoDB 站往返 |
 
@@ -61,8 +62,8 @@
 |---|---|---|
 | P2-01 | pass | 移 B 到 C：归属边 A→B 变 C→B，C 的正文引用仍在，不新建 B |
 | P2-02 | pass | 删 A 的独立入口后 B 仍在（入口不是归属） |
-| P2-03 | pass | 只改 B 的结论：仅相应正文不同（书架/文件/元信息相等） |
-| P2-04 | pass | 只改待保留字面文本：仅相应正文不同（不得静默吞掉尖括号文本） |
+| P2-03 | pass | 只改 B 的结论：仅相应正文不同；回读权威逐字为「结论：不支持」 |
+| P2-04 | pass | 只改待保留字面文本：仅相应正文不同；回读权威逐字为 `<model>.tsv.bak` |
 | P2-05 | pass | 同级 order 重编号但先后不变：书架等价（不按字面排序键判语义） |
 | P2-06 | pass | 颠倒 A、C 次序：书架不同（与重编号等价相反） |
 | P2-07 | pass | 删除旧名 old-b：仅元信息不同，旧名不再解析到 B |
@@ -91,3 +92,5 @@
 - CLI / actions 层无「声明独占读窗口」入口：aw snapshot create 在开放目录恒为 mixed，不能用于无损证明；本验收用 backend.load_space(trusted_window=True) 声明隔离读窗口。
 - 条件写（expected_revision）不支持：P3 只取得「拒绝判例通过」，不取得强写能力认证（规程 §4）。
 - 别名物理住址归一：导入包把 page.json 的 aliases 优先恢复到 page.json；语义包路径则落在 .wiki/aliases.json（语义层合表，diff 判等）。
+- 注入层级（透明性登记）：P3-01 中断与 P3-05 不可读为**进程内函数级注入**（替换 fsops.publish_staged / fsops.read_guarded），非 OS 级故障；P3-04 成环为 OS 级（mklink /J）。OS 级中断未覆盖；OS 级不可读已由初审 attrib +O 探针证明可行，登记为后续强化项。
+- aw snapshot create 的帮助文案与 mixed 行为不一致：登记库侧 backlog（P1.8 前修），本批不改码。

@@ -5,7 +5,7 @@
   "station_scope": [
     "local-directory"
   ],
-  "generated_at": "2026-11-29T16:37:25.890217+00:00",
+  "generated_at": "2026-11-29T16:51:47.593503+00:00",
   "environment": {
     "workdir": "C:\\Users\\15067\\AppData\\Local\\Temp\\p17-acceptance",
     "repo": "F:\\working\\study-arca-dev\\study-arca-wiki",
@@ -14,7 +14,7 @@
     "isolated_directory": true,
     "external_writers": "none (acceptance owns the whole tree)",
     "trusted_window_declared": true,
-    "elapsed_s": 5.915
+    "elapsed_s": 6.093
   },
   "criteria_space": {
     "space_id": "space_p17",
@@ -1241,6 +1241,12 @@
         ]
       }
     },
+    "hash_chain": {
+      "equal": true,
+      "source": "aee3693108c32fe919cb5dde275b4824dc8eb077722ebae86e059dd02a327b20",
+      "target": "aee3693108c32fe919cb5dde275b4824dc8eb077722ebae86e059dd02a327b20",
+      "restore": "aee3693108c32fe919cb5dde275b4824dc8eb077722ebae86e059dd02a327b20"
+    },
     "cli_snapshot_probe": {
       "code": 0,
       "status": "committed",
@@ -1319,7 +1325,7 @@
         }
       },
       "P2-03": {
-        "title": "只改 B 的结论：仅相应正文不同（书架/文件/元信息相等）",
+        "title": "只改 B 的结论：仅相应正文不同；回读权威逐字为「结论：不支持」",
         "status": "pass",
         "dimensions": {
           "shelf": "equal",
@@ -1354,7 +1360,7 @@
         }
       },
       "P2-04": {
-        "title": "只改待保留字面文本：仅相应正文不同（不得静默吞掉尖括号文本）",
+        "title": "只改待保留字面文本：仅相应正文不同；回读权威逐字为 `<model>.tsv.bak`",
         "status": "pass",
         "dimensions": {
           "shelf": "equal",
@@ -1791,7 +1797,7 @@
       "P3-04": {
         "title": "成环（junction）",
         "status": "pass",
-        "elapsed_s": 0.026,
+        "elapsed_s": 0.022,
         "notices": [
           "page_dir_unscanned"
         ]
@@ -1878,7 +1884,7 @@
             "page_dir_unscanned"
           ],
           "page_count": 4,
-          "elapsed_s": 0.026
+          "elapsed_s": 0.022
         },
         "recovery_snapshot": {
           "snap_id": "snap_f17f723b45eea267",
@@ -2966,8 +2972,9 @@
     },
     {
       "id": "P1-08",
-      "title": "每站产物落盘（快照文档 / 差异报告 / 还原树 / 导入包）",
-      "status": "pass",
+      "title": "每站产物落盘（快照文档 / 差异报告 / 还原树 / 导入包）——辅助证据，不计 pass",
+      "status": "aux",
+      "ok": true,
       "expected": [
         "station\\snapshots\\source.json",
         "station\\snapshots\\target.json",
@@ -2985,8 +2992,21 @@
         "station\\diffs\\target-restore.json",
         "station\\package-s-to-t\\package.json",
         "station\\package-t-to-r\\package.json"
-      ],
-      "evidence": null
+      ]
+    },
+    {
+      "id": "P1-11",
+      "title": "三站 semantic_hash 显式相等（源 = 权威包目标 = 还原；diff equal 之外的独立判据）",
+      "status": "pass",
+      "expected": {
+        "source == target == restore": "aee3693108c32fe919cb5dde275b4824dc8eb077722ebae86e059dd02a327b20"
+      },
+      "actual": {
+        "source": "aee3693108c32fe919cb5dde275b4824dc8eb077722ebae86e059dd02a327b20",
+        "target": "aee3693108c32fe919cb5dde275b4824dc8eb077722ebae86e059dd02a327b20",
+        "restore": "aee3693108c32fe919cb5dde275b4824dc8eb077722ebae86e059dd02a327b20"
+      },
+      "evidence": "C:\\Users\\15067\\AppData\\Local\\Temp\\p17-acceptance\\station\\snapshots"
     },
     {
       "id": "P1-09",
@@ -3073,13 +3093,15 @@
     },
     {
       "id": "P2-03",
-      "title": "只改 B 的结论：仅相应正文不同（书架/文件/元信息相等）",
+      "title": "只改 B 的结论：仅相应正文不同；回读权威逐字为「结论：不支持」",
       "status": "pass",
       "expected": {
         "content_changed": "page_b",
         "shelf": "equal",
         "metadata": "equal",
-        "files": "equal"
+        "files": "equal",
+        "readback_text": "结论：不支持",
+        "readback_source": "content.json（正文权威）"
       },
       "actual": {
         "dimensions": {
@@ -3096,19 +3118,44 @@
             "after": "f7c2aec241f8874e0c154d906018f144757782d7a219cf4c247a15e1f118ef15"
           }
         ],
-        "file_diff": []
+        "file_diff": [],
+        "ast_texts": [
+          "结论：不支持",
+          "<model>.tsv"
+        ],
+        "authority_texts": [
+          "wiki-content/v1",
+          "b_b1",
+          "paragraph",
+          "text",
+          "结论：不支持",
+          "b_img1",
+          "image",
+          "file_f",
+          "输入",
+          "b_img2",
+          "image",
+          "file_f",
+          "对照",
+          "b_lit",
+          "paragraph",
+          "text",
+          "<model>.tsv"
+        ]
       },
       "evidence": "C:\\Users\\15067\\AppData\\Local\\Temp\\p17-acceptance\\p2\\change-conclusion\\diff.json"
     },
     {
       "id": "P2-04",
-      "title": "只改待保留字面文本：仅相应正文不同（不得静默吞掉尖括号文本）",
+      "title": "只改待保留字面文本：仅相应正文不同；回读权威逐字为 `<model>.tsv.bak`",
       "status": "pass",
       "expected": {
         "content_changed": "page_b",
         "shelf": "equal",
         "metadata": "equal",
-        "files": "equal"
+        "files": "equal",
+        "readback_text": "<model>.tsv.bak",
+        "readback_source": "content.json（正文权威）"
       },
       "actual": {
         "dimensions": {
@@ -3125,7 +3172,30 @@
             "after": "0dec4f8a2b58d54251118ce9f5b8c9046891e24ca7e476d9f35dc413a600657e"
           }
         ],
-        "file_diff": []
+        "file_diff": [],
+        "ast_texts": [
+          "结论：支持",
+          "<model>.tsv.bak"
+        ],
+        "authority_texts": [
+          "wiki-content/v1",
+          "b_b1",
+          "paragraph",
+          "text",
+          "结论：支持",
+          "b_img1",
+          "image",
+          "file_f",
+          "输入",
+          "b_img2",
+          "image",
+          "file_f",
+          "对照",
+          "b_lit",
+          "paragraph",
+          "text",
+          "<model>.tsv.bak"
+        ]
       },
       "evidence": "C:\\Users\\15067\\AppData\\Local\\Temp\\p17-acceptance\\p2\\change-literal\\diff.json"
     },
@@ -3420,7 +3490,7 @@
         "elapsed_s": "<30"
       },
       "actual": {
-        "elapsed_s": 0.026,
+        "elapsed_s": 0.022,
         "usable": true,
         "page_count": 4,
         "notices": [
@@ -3509,10 +3579,11 @@
     }
   ],
   "summary": {
-    "checks": 27,
+    "checks": 28,
     "pass": 25,
     "fail": 0,
     "skipped": 0,
+    "aux": 1,
     "not_covered": 2,
     "p1_stations": {
       "source": "completed",
@@ -3551,11 +3622,14 @@
     "目录后端未实现 operation_id / 恢复日志（契约 Adapter §2）：P3 的「操作号/同号异请求/同号续作」判例无法执行，只能以面包屑 + 状态判定作为弱证据。",
     "CLI / actions 层无「声明独占读窗口」入口：aw snapshot create 在开放目录恒为 mixed，不能用于无损证明；本验收用 backend.load_space(trusted_window=True) 声明隔离读窗口。",
     "条件写（expected_revision）不支持：P3 只取得「拒绝判例通过」，不取得强写能力认证（规程 §4）。",
-    "别名物理住址归一：导入包把 page.json 的 aliases 优先恢复到 page.json；语义包路径则落在 .wiki/aliases.json（语义层合表，diff 判等）。"
+    "别名物理住址归一：导入包把 page.json 的 aliases 优先恢复到 page.json；语义包路径则落在 .wiki/aliases.json（语义层合表，diff 判等）。",
+    "注入层级（透明性登记）：P3-01 中断与 P3-05 不可读为**进程内函数级注入**（替换 fsops.publish_staged / fsops.read_guarded），非 OS 级故障；P3-04 成环为 OS 级（mklink /J）。OS 级中断未覆盖；OS 级不可读已由初审 attrib +O 探针证明可行，登记为后续强化项。",
+    "aw snapshot create 的帮助文案与 mixed 行为不一致：登记库侧 backlog（P1.8 前修），本批不改码。"
   ],
   "uncovered_p3_judgments": [
     "operation_id 同号同请求返回原回执 / 同号异请求拒绝 / 同号续作（后端无该接口）",
     "数据库事务边界类故障（无 SQLite 站）",
-    "并发外部写者在读窗口内改动 → mixed（本批目录隔离，未构造外部写者）"
+    "并发外部写者在读窗口内改动 → mixed（本批目录隔离，未构造外部写者）",
+    "OS 级中断注入（本批中断为进程内函数级注入；OS 级故障注入登记为后续强化项）"
   ]
 }

@@ -291,3 +291,14 @@ D-11 需要 warning 档，而 core 原先把 severity 域钉死为 `error|unreso
 | **P3-8** | 双扫描 TOCTOU（严格读与一致性读之间外部写者）**登记 backlog**，本批不改 | P1.7 / P1.9 |
 
 新增细节码 `snapshot_blob_mismatch`（附件字节与清单 sha256/size 不符，映射 `object_corrupt`→退出码 4）。
+
+## P1.7 P 轨验收（目录站）· 透明性登记（2026-11-30 闭合轮）
+
+| 编号 | 内容 | 归属 |
+|---|---|---|
+| **P17-1** | 注入层级透明性：P3-01 中断与 P3-05 不可读为**进程内函数级注入**（替换 `fsops.publish_staged` / `fsops.read_guarded`），非 OS 级故障；P3-04 成环为 OS 级（`mklink /J`）。**OS 级中断未覆盖**；OS 级不可读已由初审 `attrib +O` 探针证明可行 | 后续强化项（OS 级故障注入） |
+| **P17-2** | `aw snapshot create` 帮助文案与 mixed 行为不一致：开放目录下 CLI 无法声明独占读窗口，快照恒为 `mixed`（实测回执 `consistency=mixed`），帮助未说明该限制 | P1.8 前修（库侧 backlog） |
+| **P17-3** | 验收判据 P1-08（产物落盘存在性）降为**辅助证据**（`status=aux`，不计 pass）；P1-02 目标站 CLI 读面推后（`test_cli` 已覆盖 CLI 面） | 已采纳（初审建议） |
+| **P17-4** | 站点覆盖：目录站通过；**SQLite 站待 P1.9**；MongoDB 站未排期。库未实现 `import_snapshot`（验收以公开 API 组合导入，语义包/权威包分列）；目录后端无 `operation_id`/恢复日志（P3 弱证据） | P1.8 / P1.9 |
+
+> 验收证据：`scripts/acceptance_p.py`、`docs/acceptance-p-track.{json,md}`；本轮新增 P1-11「三站 `semantic_hash` 显式相等」与 P2-03/P2-04 正文权威回读断言。
