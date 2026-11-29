@@ -1,0 +1,17 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "study-arca-wiki"
+version = "0.1.0"
+description = "Study Arca wiki substrate: Space/Page/File/Relation semantics, physical adapters, CAS snapshot chain + GC"
+requires-python = ">=3.11"
+dependencies = ["study-arca-forge>=0.1,<0.2"]
+
+[project.scripts]
+aw = "arca_wiki.cli:main"
+arca-wiki = "arca_wiki.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/arca_wiki"]

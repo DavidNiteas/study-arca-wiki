@@ -1,0 +1,17 @@
+# study-arca-wiki
+
+Study Arca 承载层：Wiki 业务框架语义 + 物理后端 + 内容版本链。
+
+```text
+core/      Space / Page / File / Relation / AST / Snapshot 语义与不变量（零 I/O）
+adapters/  本地目录（默认）· SQLite（P1.9）—— 只依赖 core
+store/     CAS 内容池 + 追加式快照账本 + pins + GC（链基座，后端无关接口）
+snapshot/  规范化语义投影（RFC 8785 JCS）+ 三维对账 diff
+cli.py     arca-wiki / aw —— 全部命令产出 forge.cli-receipt/1 回执
+```
+
+- 版本体系：git = 文本域（Space 级各仓）；CAS + 显式快照链 = 附件域（01 §2.4/§2.5）
+- 证据红线：被活跃账本引用 / pin 引用的对象不可回收（四类根，显式枚举）
+- 本库不认识业务（claim/cycle/WorkPackage 是上层 `study-arca` 的事）
+
+设计契约与判例：`study-arca-dev/_dev/ark-refoundation/` + 归档 `wiki-foundation` 契约族。

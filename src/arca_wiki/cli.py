@@ -1,0 +1,52 @@
+"""P1.1 最小 CLI 骨架：version + capabilities（forge 协议接线演示）。
+
+P1.6 批重写为全量命令面；本文件立 typer + forge 封装的标准接线形态：
+命令 = @app.command + @receipt_command，返回 (status, result) 元组；
+main = run_app(app, argv, prog_name="aw")。
+"""
+
+import typer
+
+from arca_forge.protocol import RECEIPT_SCHEMA
+from arca_forge.typer_ext import receipt_command, run_app
+
+from arca_wiki import PROTOCOL_VERSION, TOOL_ID, __version__
+
+app = typer.Typer(
+    add_completion=False,
+    no_args_is_help=False,
+    help="arca-wiki CLI（P1.1 骨架：version + capabilities）",
+)
+
+
+@app.command("version")
+@receipt_command("version")
+def version() -> tuple[str, dict]:
+    """工具版本信息。"""
+    return "ok", {"tool": TOOL_ID, "version": __version__}
+
+
+@app.command("capabilities")
+@receipt_command("capabilities")
+def capabilities() -> tuple[str, dict]:
+    """能力声明（forge 协议握手入口）。"""
+    return "ok", {
+        "tool": TOOL_ID,
+        "version": __version__,
+        "protocol_version": PROTOCOL_VERSION,
+        "receipt_schema": RECEIPT_SCHEMA,
+        "modules": {
+            "core": "planned (P1.2)",
+            "adapters.filesystem": "planned (P1.3)",
+            "store": "planned (P1.4)",
+            "snapshot": "planned (P1.5)",
+        },
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    return run_app(app, argv, prog_name="aw")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
