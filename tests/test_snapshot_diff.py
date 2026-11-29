@@ -17,6 +17,32 @@ def kinds(entries) -> list[str]:
     return [entry["kind"] for entry in entries]
 
 
+def _contract_json_block(heading: str):
+    """读取归档契约里某个小节的第一段 ```json 块（契约即权威，测试直接解析它）。"""
+
+    import json
+    from pathlib import Path
+
+    contract = (
+        Path(__file__).resolve().parents[2]
+        / "_dev"
+        / "archive"
+        / "wiki-foundation"
+        / "source"
+        / "_dev"
+        / "wiki-foundation"
+        / "契约-Snapshot.md"
+    )
+    if not contract.is_file():
+        pytest.skip("归档契约不在本机（独立仓运行）")
+    text = contract.read_text(encoding="utf-8")
+    if heading not in text:
+        pytest.skip(f"契约里没有小节 {heading!r}")
+    section = text.split(heading, 1)[1]
+    block = section.split("```json", 1)[1].split("```", 1)[0]
+    return json.loads(block)
+
+
 # ---------------------------------------------------------------------------
 # 等价 / 形状
 # ---------------------------------------------------------------------------
@@ -47,6 +73,7 @@ def test_report_shape_is_wiki_diff_v1_and_json_serializable():
         "file_diff",
         "relation_diff",
         "unexpected_degradations",
+        "expected_degradations",
         "consistency_warnings",
     }
     assert set(report["dimensions"]) == {"shelf", "content_files", "metadata"}
@@ -611,29 +638,43 @@ def test_spec_version_mismatch_is_unproven():
 
 
 def test_report_field_set_matches_revised_contract_section_4():
-    """`wiki-diff/v1` 的字段集必须逐字等于契约 §4 修订后的 JSON 结构（P15-13）。"""
+    """`wiki-diff/v1` 的字段集必须逐字等于契约 §4 修订后的 JSON 结构（P15-13 / P15-19b）。"""
 
-    import json
-    from pathlib import Path
-
-    contract = (
-        Path(__file__).resolve().parents[2]
-        / "_dev"
-        / "archive"
-        / "wiki-foundation"
-        / "source"
-        / "_dev"
-        / "wiki-foundation"
-        / "契约-Snapshot.md"
-    )
-    if not contract.is_file():
-        pytest.skip("归档契约不在本机（独立仓运行）")
-
-    text = contract.read_text(encoding="utf-8")
-    section = text.split("## 4. 对账结果", 1)[1]
-    block = section.split("```json", 1)[1].split("```", 1)[0]
-    declared = json.loads(block)
+    declared = _contract_json_block("## 4. 对账结果")
 
     report = diff(snapfix.snap(fx.simple_space()), snapfix.snap(fx.simple_space())).to_dict()
     assert set(report) == set(declared), (sorted(report), sorted(declared))
     assert set(report["dimensions"]) == set(declared["dimensions"])
+
+
+def test_snapshot_structure_matches_revised_contract_section_1():
+    """`wiki-snapshot/v2` 的字段集必须逐字等于契约 §1 修订后的 JSON 结构（P15-19）。"""
+
+    declared = _contract_json_block("## 1. Snapshot 结构")
+
+    doc = snapfix.snap(fx.simple_space())
+    assert set(doc.semantics) == set(declared), (sorted(doc.semantics), sorted(declared))
+
+
+def test_expected_degradations_is_serialized_and_explains_upgrade():
+    """P3-c：plain→rich 往返 `equivalent=true` 但哈希不同时，报告必须给出解释载体。"""
+
+    from arca_wiki.snapshot import model_from_semantics
+
+    plain_model = fx.space(
+        [fx.page("page_root"), fx.page("page_a", "page_root", content="同一段正文")]
+    )
+    first = snapfix.snap(plain_model)
+    second = snapfix.snap(model_from_semantics(first.semantics))
+    report = diff(first, second).to_dict()
+
+    assert report["equivalent"] is True
+    assert first.semantic_hash != second.semantic_hash  # profile 是承诺能力，哈希如实不同
+    assert [entry["kind"] for entry in report["expected_degradations"]] == [
+        "content_profile_upgrade",
+        "content_profile_upgrade",
+    ]
+    assert all(entry["dimension"] == "metadata" for entry in report["expected_degradations"])
+    # 预期损失不进 unexpected，也不改任何维度结论
+    assert report["unexpected_degradations"] == []
+    assert set(report["dimensions"].values()) == {"equal"}

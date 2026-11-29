@@ -15,6 +15,7 @@ from arca_wiki.snapshot import (
     SEMANTICS_SCHEMA,
     SNAPSHOT_SCHEMA,
     SnapshotError,
+    diff,
     loads_checked,
     model_from_semantics,
     objects_of,
@@ -699,3 +700,163 @@ def test_non_json_extension_payload_is_rejected():
     with pytest.raises(SnapshotError) as info:
         snapshot_document(fx.space([fx.page("page_root"), bad]), consistency="atomic", created_at=snapfix.CREATED_AT)
     assert info.value.code == "snapshot_extension_payload"
+
+
+# ---------------------------------------------------------------------------
+# R1（二次返修）· 扩展块锚点跨快照往返（契约 §3「受承诺的 Rich 锚点不可剔除」）
+# ---------------------------------------------------------------------------
+
+
+def _anchored_extension_space():
+    page = fx.rich_page(
+        "page_a",
+        (
+            ast.Paragraph((ast.Text(text="正文"),), block_id="b1"),
+            ast.NativeExtension(
+                extension_type="feishu:unknown-block",
+                native_version="1",
+                payload={"v": 1},
+                block_id="b_ext",
+            ),
+        ),
+        "page_root",
+    )
+    return fx.space(
+        [fx.page("page_root"), page, fx.page("page_c", "page_root", "000010", "C")],
+        relations=(
+            fx.relation("rel_anchor", "page:page_c", "block:page_a:b_ext", "references"),
+        ),
+    )
+
+
+def test_extension_block_anchor_survives_snapshot_roundtrip():
+    first = snapfix.snap(_anchored_extension_space())
+    entry = first.semantics["extensions"][0]
+    assert entry["block_id"] == "b_ext"
+    assert entry["path"] == "/blocks/1"
+
+    rebuilt = model_from_semantics(first.semantics)
+    ids = [block.block_id for block in rebuilt.pages["page_a"].content.blocks]  # type: ignore[union-attr]
+    assert ids == ["b1", "b_ext"]  # 回归前是 ['b1', None]
+
+    second = snapfix.snap(rebuilt)
+    assert second.semantics["extensions"][0]["block_id"] == "b_ext"
+    assert second.semantics["unresolved"] == []
+    assert diff(first, second).equivalent is True
+
+
+def test_block_anchor_relation_resolves_after_roundtrip():
+    """指向 `block:page_a:b_ext` 的 Relation 往返后仍可解析（不再出 unresolved_block_anchor）。"""
+
+    from arca_wiki.snapshot import diff as diff_fn
+
+    first = snapfix.snap(_anchored_extension_space())
+    assert first.semantics["unresolved"] == []  # 导出时锚点可解析
+
+    rebuilt = model_from_semantics(first.semantics)
+    second = snapfix.snap(rebuilt)
+    assert second.semantics["unresolved"] == []
+    assert [r["relation_id"] for r in second.semantics["relations"]] == ["rel_anchor"]
+
+    result = diff_fn(first, second)
+    assert result.overall == "equal"
+    assert result.equivalent is True
+    assert result.unexpected_degradations == ()
+
+
+# ---------------------------------------------------------------------------
+# R2（二次返修）· 外来文档 extensions fail-closed
+# ---------------------------------------------------------------------------
+
+
+def test_extension_path_out_of_range_is_rejected():
+    doc = snapfix.snap(_anchored_extension_space())
+    broken = copy.deepcopy(doc.semantics)
+    broken["extensions"][0]["path"] = "/blocks/99"
+    with pytest.raises(SnapshotError) as info:
+        model_from_semantics(broken)
+    assert info.value.code == "snapshot_semantics_shape"
+    assert "越界" in str(info.value)
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    ["/blocks/0/children/99", "/blocks/0/inlines/0", "/blocks/9/x", "blocks/0"],
+)
+def test_extension_path_must_point_into_an_existing_block_list(bad_path):
+    doc = snapfix.snap(_anchored_extension_space())
+    broken = copy.deepcopy(doc.semantics)
+    broken["extensions"][0]["path"] = bad_path
+    with pytest.raises(SnapshotError):
+        model_from_semantics(broken)
+
+
+def test_nan_payload_text_is_rejected():
+    doc = snapfix.snap(_anchored_extension_space())
+    broken = copy.deepcopy(doc.semantics)
+    broken["extensions"][0]["payload"] = '{"v":NaN}'
+    with pytest.raises(SnapshotError) as info:
+        model_from_semantics(broken)
+    assert info.value.code == "snapshot_extension_payload"
+
+
+def test_infinity_payload_text_is_rejected():
+    doc = snapfix.snap(_anchored_extension_space())
+    broken = copy.deepcopy(doc.semantics)
+    broken["extensions"][0]["payload"] = '{"v":Infinity}'
+    with pytest.raises(SnapshotError):
+        model_from_semantics(broken)
+
+
+def test_extension_for_unknown_page_is_rejected():
+    doc = snapfix.snap(_anchored_extension_space())
+    broken = copy.deepcopy(doc.semantics)
+    broken["extensions"][0]["page_id"] = "page_ghost"
+    with pytest.raises(SnapshotError) as info:
+        model_from_semantics(broken)
+    assert "不存在的页" in str(info.value)
+
+
+# ---------------------------------------------------------------------------
+# P3-g · `unresolved` 两种形状用 `kind` 区分（P15-20）
+# ---------------------------------------------------------------------------
+
+
+def test_unresolved_entries_carry_kind_for_both_shapes():
+    model = fx.space(
+        [fx.page("page_root"), fx.page("page_a", "page_root", content="[断链](page:page_ghost)")],
+        relations=(fx.relation("rel_dangling", "page:page_a", "page:page_ghost", "references"),),
+    )
+    doc = snapshot_document(model, consistency="atomic", created_at=snapfix.CREATED_AT)
+    entries = doc.semantics["unresolved"]
+    assert {entry.get("kind") for entry in entries} == {"structural", "derived_reference"}
+
+    structural = [entry for entry in entries if entry["kind"] == "structural"]
+    assert any(entry.get("object_id") == "rel_dangling" for entry in structural)
+
+    derived = [entry for entry in entries if entry["kind"] == "derived_reference"]
+    assert any(
+        entry.get("page_id") == "page_a" and entry.get("reference") == "page:page_ghost"
+        for entry in derived
+    )
+
+
+def test_derived_reference_resolver_only_flags_core_references():
+    """Plain 派生解析只判**核心引用**：外部地址与相对链接不参与 unresolved（P15-20）。"""
+
+    from arca_wiki.snapshot.document import UNRESOLVED_DERIVED_REFERENCE
+
+    ok = fx.space(
+        [
+            fx.page("page_root"),
+            fx.page("page_a", "page_root", content="[内链](page:page_root) [外链](https://example.com)"),
+        ]
+    )
+    assert snapfix.snap(ok).semantics["unresolved"] == []
+
+    broken = fx.space(
+        [fx.page("page_root"), fx.page("page_a", "page_root", content="[断链](page:page_ghost)")]
+    )
+    entries = snapfix.snap(broken).semantics["unresolved"]
+    assert [entry["kind"] for entry in entries] == [UNRESOLVED_DERIVED_REFERENCE]
+    assert entries[0]["reference"] == "page:page_ghost"
