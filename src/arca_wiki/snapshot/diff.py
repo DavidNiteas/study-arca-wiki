@@ -11,12 +11,17 @@
 外加：**无未预期降级**（`unexpected_degradations`）、**无未解析核心引用**、
 **两个快照均非 mixed**（`consistency_warnings`）。任一分项未证明时不得报整体等价（§7）。
 
-## 为什么多了 `metadata_diff`
+## 为什么多了 `metadata_diff` 与 `expected_degradations`
 
-契约 §4 的输出只列了六个列表，没有 metadata 的归属列表；而 §7 要求「报告分开给出书架、
-内容/文件与承诺元信息三项结论」。别名/标题/Profile 的差异塞进 `structure_diff`（书架）或
-`content_diff`（正文）都会让列表名与其内容不符，因此**新增 `metadata_diff`**（登记 P15-4），
-其余六列表保持契约语义。每个条目都带 `dimension` 标签，消费方可按维度过滤而不必猜列表。
+契约 §4 的输出原先只列六个列表：既没有 metadata 的归属列表（而 §7 要求「报告分开给出书架、
+内容/文件与承诺元信息三项结论」），也没有承载「已声明的预期损失」的字段（而正文要求「必须在
+expected_degradations 中逐项声明」）。两处都已按治理「取代关系」**修订归档契约**（P15-13 / P15-19b）：
+新增 `metadata_diff` 与 `expected_degradations`。每个条目都带 `dimension` 标签，消费方可按维度
+过滤而不必猜列表。
+
+`expected_degradations` 与 `unexpected_degradations` 成对：前者是双方已逐项声明的预期损失
+（Native Extension 能力差异、plain→rich 能力升级），**可见但不阻断**等价；后者是未声明的损失，
+阻断等价。
 
 ## 维度结论怎么来
 
@@ -71,9 +76,9 @@ _PROVING_KINDS = (CONSISTENCY_ATOMIC, CONSISTENCY_OBSERVED)
 class DiffResult:
     """一次对账的完整结论（`to_dict()` 即 `wiki-diff/v1` 报告正文）。
 
-    `expected_degradations` / `extensions_diff` 是**进程内**的审计信息（不序列化）：
-    它们记录「预期内的损失」（plain→rich 能力升级、双方已逐项声明的扩展差异），
-    不阻断等价；契约 §4 的字段表没有它们的位置（见 P15-10 / P15-13）。
+    `extensions_diff` 是**进程内**的扩展审计信息（不序列化）：扩展差异已分别体现在
+    `expected_degradations`（双方已声明）或 `unexpected_degradations`（未声明）里，
+    这里额外给出 `(path, block_id, extension_hash)` 的前后对照便于排障（P15-15）。
     """
 
     equivalent: bool
@@ -85,11 +90,11 @@ class DiffResult:
     file_diff: tuple[dict[str, Any], ...] = ()
     relation_diff: tuple[dict[str, Any], ...] = ()
     unexpected_degradations: tuple[dict[str, Any], ...] = ()
+    expected_degradations: tuple[dict[str, Any], ...] = ()
     consistency_warnings: tuple[dict[str, Any], ...] = ()
     semantic_hash_a: str | None = None
     semantic_hash_b: str | None = None
     consistency: Mapping[str, str] = field(default_factory=dict)
-    expected_degradations: tuple[dict[str, Any], ...] = ()
     extensions_diff: tuple[dict[str, Any], ...] = ()
 
     # -- 便捷读取 ----------------------------------------------------------
@@ -116,6 +121,7 @@ class DiffResult:
             "file_diff": list(self.file_diff),
             "relation_diff": list(self.relation_diff),
             "unexpected_degradations": list(self.unexpected_degradations),
+            "expected_degradations": list(self.expected_degradations),
             "consistency_warnings": list(self.consistency_warnings),
         }
 
@@ -176,17 +182,33 @@ def _strip_inline_extensions(node: Any) -> Any:
     return node
 
 
-def _extension_index(semantics: Mapping[str, Any]) -> dict[str, tuple[tuple[str, str], ...]]:
-    """page_id → 该页扩展的 ((path, extension_hash), …)（按 path 排序）。"""
+def _extension_index(semantics: Mapping[str, Any]) -> dict[str, tuple[tuple[str, str, str], ...]]:
+    """page_id → 该页扩展的 ((path, block_id, extension_hash), …)（按 path 排序）。
 
-    index: dict[str, list[tuple[str, str]]] = {}
+    `block_id` 进比较键（R1）：受承诺的 Rich 锚点变化即扩展变化——只比 payload 哈希会
+    让「锚点被换掉」看起来没有任何差异（指向它的 Relation 会靠 `unresolved` 才暴露）。
+    """
+
+    index: dict[str, list[tuple[str, str, str]]] = {}
     for item in semantics.get("extensions") or ():
         if not isinstance(item, Mapping):
             continue
+        block_id = item.get("block_id")
         index.setdefault(str(item.get("page_id") or ""), []).append(
-            (str(item.get("path") or ""), str(item.get("extension_hash") or ""))
+            (
+                str(item.get("path") or ""),
+                "" if block_id is None else str(block_id),
+                str(item.get("extension_hash") or ""),
+            )
         )
     return {page_id: tuple(sorted(records)) for page_id, records in index.items()}
+
+
+def _extension_triples(records: tuple[tuple[str, str, str], ...]) -> list[dict[str, Any]]:
+    return [
+        {"path": path, "block_id": block_id or None, "extension_hash": digest}
+        for path, block_id, digest in records
+    ]
 
 
 def _digest(value: Any) -> str:
@@ -452,7 +474,7 @@ def diff(left: Any, right: Any) -> DiffResult:
                 }
             )
 
-    # -- Native Extension：单列 extension_hash 比对（契约 §3 边界）----------
+    # -- Native Extension：单列 (path, block_id, extension_hash) 比对（契约 §3 边界）--
     # 扩展不进 Portable Core、不进 tree_hash：已声明 ⇒ 只记审计、不阻断等价（P2-1）。
     ext_a = _extension_index(a)
     ext_b = _extension_index(b)
@@ -462,13 +484,15 @@ def diff(left: Any, right: Any) -> DiffResult:
         after = ext_b.get(page_id, ())
         if before == after:
             continue
+        before_triples = _extension_triples(before)
+        after_triples = _extension_triples(after)
         extensions_diff.append(
             {
                 "kind": "extensions_changed",
                 "dimension": DIMENSION_CONTENT,
                 "page_id": page_id,
-                "before": [digest for _, digest in before],
-                "after": [digest for _, digest in after],
+                "before": before_triples,
+                "after": after_triples,
             }
         )
         if _declared_extension_loss(a, page_id) and _declared_extension_loss(b, page_id):
@@ -477,6 +501,8 @@ def diff(left: Any, right: Any) -> DiffResult:
                     "kind": "native_extension_declared",
                     "dimension": DIMENSION_CONTENT,
                     "page_id": page_id,
+                    "before": before_triples,
+                    "after": after_triples,
                     "detail": "两侧 degradations 已逐项声明本页扩展能力差异（契约 §4）",
                 }
             )
@@ -485,8 +511,8 @@ def diff(left: Any, right: Any) -> DiffResult:
                 {
                     "code": "native_extension_undeclared",
                     "page_id": page_id,
-                    "before": [digest for _, digest in before],
-                    "after": [digest for _, digest in after],
+                    "before": before_triples,
+                    "after": after_triples,
                     "detail": "Native Extension 差异未在两侧 degradations 中逐项声明（契约 §4）",
                 }
             )

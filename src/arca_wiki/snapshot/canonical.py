@@ -217,11 +217,15 @@ def _pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
     return dict(items)
 
 
-def loads_checked(data: str | bytes) -> Any:
+def loads_checked(data: str | bytes, *, allow_float: bool = False) -> Any:
     """严格读取语义投影：拒绝浮点/指数记法/重复键/NaN/越界整数/超深嵌套。
 
     与 `semantic_bytes` 是**同一口径的读写两面**：写侧不产生浮点，读侧见到浮点就报错
     （外部导入的 `arca-wiki/snapshot/v1` 若含 `1e3`，在此立即失败，而不是被悄悄重算成整数）。
+
+    `allow_float=True` 是给**宿主数据**留的窄口（Native Extension payload：JCS 文本，
+    真实宿主值可能含有限浮点）。即便放行浮点，`NaN`/`Infinity`、重复键、越界整数、
+    超深嵌套仍一律拒绝——宽松 `json.loads` 会把 `NaN` 读成 `float('nan')`，那是 JSON 规范外的值。
     """
 
     if isinstance(data, bytes):
@@ -236,14 +240,18 @@ def loads_checked(data: str | bytes) -> Any:
     try:
         value = json.loads(
             text,
-            parse_float=_reject_number,
+            parse_float=float if allow_float else _reject_number,
             parse_constant=_reject_constant,
             object_pairs_hook=_pairs,
         )
+    except CanonicalError:
+        raise
     except json.JSONDecodeError as exc:
         raise CanonicalError(E_NOT_UTF8, f"不是合法 JSON：{exc.msg}（第 {exc.lineno} 行）") from exc
+    except RecursionError as exc:  # 深度攻击：不把解释器栈错误抛给调用方
+        raise CanonicalError(E_TOO_DEEP, "嵌套过深，JSON 解析器拒绝") from exc
     # int 解析后仍要查安全区间与深度（`json` 会把 10**29 精确解析成大整数）
-    _check(value, "$", 0, allow_float=False)
+    _check(value, "$", 0, allow_float=allow_float)
     return value
 
 

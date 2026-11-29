@@ -42,7 +42,6 @@ from __future__ import annotations
 
 import copy
 import datetime
-import json
 import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
@@ -51,8 +50,14 @@ from ..core.content import ast
 from ..core.content.alias import AliasRecord
 from ..core.content.file import FileRecord
 from ..core.content.page import PROFILE_PLAIN, PROFILE_RICH, PageRecord
-from ..core.content.relation import RelationRecord
-from ..core.errors import SEVERITY_UNRESOLVED, Violation, errors
+from ..core.content.relation import (
+    KIND_BLOCK,
+    KIND_FILE,
+    KIND_PAGE,
+    RelationRecord,
+    parse_reference,
+)
+from ..core.errors import SEVERITY_UNRESOLVED, InvalidReference, Violation, errors
 from ..core.space.invariants import validate_space
 from ..core.space.model import SpaceModel, build_space
 from .canonical import canonical_json, loads_checked, semantic_bytes, sha256_hex, tree_hash
@@ -85,6 +90,16 @@ CONSISTENCY_KINDS: tuple[str, ...] = (CONSISTENCY_ATOMIC, CONSISTENCY_OBSERVED, 
 
 #: 业务默认触发词（01 §2.4 显式版本法：触发归上游业务，库只记词）
 DEFAULT_TRIGGER = "manual"
+
+#: `semantics.unresolved` 的两种形状（P15-20）：统一用 `kind` 区分，消费方不必猜字段名
+#:
+#: - `derived_reference`：Plain 派生解析时未解析的逻辑引用
+#:   `{kind, page_id, reference}`（BlockAST §7 的 `unresolved_references`）；
+#: - `structural`：`validate_space` 的 unresolved 级 Violation（Relation 端点/alias 目标悬空）
+#:   `{kind, object_id, code, detail}`（契约 Adapter §2「不可读不等于不存在」）。
+UNRESOLVED_DERIVED_REFERENCE = "derived_reference"
+UNRESOLVED_STRUCTURAL = "structural"
+UNRESOLVED_KINDS: tuple[str, ...] = (UNRESOLVED_DERIVED_REFERENCE, UNRESOLVED_STRUCTURAL)
 
 #: 信封字段集（**精确**；多一个少一个都是 schema 错误）
 ENVELOPE_KEYS: tuple[str, ...] = (
@@ -129,12 +144,15 @@ PAGE_ENTRY_KEYS: tuple[str, ...] = (
 #: Native Extension 条目字段集（P15-15：**不**进 `tree_hash`，单列 extension_hash）
 #:
 #: - `path`：块在页 AST 里的 JSON-pointer 路径（`/blocks/0/children/1`），保留块序位置；
+#: - `block_id`：Rich 块的稳定锚点 id（Plain 解析所得是临时编号，恒为 `null`）——契约 §3
+#:   「受承诺的 Rich 锚点不可剔除」：不存它，指向 `block:<page>:<id>` 的引用往返即断（R1 回归）；
 #: - `payload`：宿主数据的**JCS 文本**（不是映射）——语义投影禁浮点，而宿主 payload
 #:   可能含浮点；转成规范化文本既保真又不把浮点带进文档数值空间；
 #: - `extension_hash`：`SHA256(JCS({extension_type, native_version, payload}))`（契约 §3）。
 EXTENSION_ENTRY_KEYS: tuple[str, ...] = (
     "page_id",
     "path",
+    "block_id",
     "extension_type",
     "native_version",
     "payload",
@@ -156,6 +174,10 @@ RELATION_ENTRY_KEYS: tuple[str, ...] = ("relation_id", "source", "target", "type
 
 #: Alias 条目字段集（按 (scope, alias) 排列，保留类型化目标）
 ALIAS_ENTRY_KEYS: tuple[str, ...] = ("scope", "alias", "target")
+
+#: `wiki-content/v1` 里承载**块数组**的键（扩展 path 只能落在这些数组里）。
+#: `inlines` / `caption` 承载 inline，`rows` 承载行×单元格——都不是块数组（R2）。
+BLOCK_ARRAY_KEYS: tuple[str, ...] = ("blocks", "children", "items")
 
 #: 一致性给不出的证据形状（本批不采集 source_revisions，`{}` 即「未声明」）
 _EMPTY_CONSISTENCY: Mapping[str, Any] = {"kind": CONSISTENCY_MIXED, "source_revisions": {}, "registry_revision": 0}
@@ -193,12 +215,20 @@ class ContentProjection:
 
 
 def _extension_record(
-    extension_type: str, native_version: str, payload: Any, *, path: str
+    extension_type: str,
+    native_version: str,
+    payload: Any,
+    *,
+    path: str,
+    block_id: str | None = None,
 ) -> dict[str, Any]:
     """一条单列扩展记录（契约 §3「Native Extension 单独形成 extension_hash」）。
 
     payload 用 `canonical_json`（JCS，允许浮点）——它是宿主数据，不是语义投影；
     越界整数/非有限浮点/孤立代理/不可 JSON 化的类型仍由 JCS 拒绝（fail-closed，不静默丢）。
+
+    `block_id` 原样保留：Rich 的块锚点是**承诺语义**（契约 §3 / BlockAST §1），
+    指向 `block:<page_id>:<block_id>` 的 Relation 必须能在还原后照旧解析。
     """
 
     try:
@@ -218,6 +248,7 @@ def _extension_record(
         ) from exc
     return {
         "path": path,
+        "block_id": block_id,
         "extension_type": extension_type,
         "native_version": native_version,
         "payload": payload_text,
@@ -240,12 +271,14 @@ def _split_extensions(node: Any, path: str = "", records: list[dict[str, Any]] |
             child_path = f"{path}/{index}"
             if isinstance(item, Mapping) and item.get("type") == "native_extension":
                 payload = item.get("payload")
+                block_id = item.get("id")
                 records.append(
                     _extension_record(
                         str(item.get("extension_type") or ""),
                         str(item.get("native_version") or ""),
                         {} if payload is None else payload,
                         path=child_path,
+                        block_id=None if block_id is None else str(block_id),
                     )
                 )
                 continue
@@ -265,26 +298,91 @@ def _split_extensions(node: Any, path: str = "", records: list[dict[str, Any]] |
 
 
 def _as_block_dict(raw: Mapping[str, Any]) -> dict[str, Any]:
-    """扩展条目 → `wiki-content/v1` 的 native_extension 块（还原方向用）。"""
+    """扩展条目 → `wiki-content/v1` 的 native_extension 块（还原方向用）。
 
-    return {
-        "type": "native_extension",
-        "extension_type": raw["extension_type"],
-        "native_version": raw["native_version"],
-        "payload": loads_extension_payload(raw["payload"]),
-    }
+    `block_id` 回填到块的 `id`：Rich 锚点是承诺语义，往返必须保住（R1）。
+    """
+
+    block: dict[str, Any] = {"type": "native_extension"}
+    block_id = raw.get("block_id")
+    if block_id is not None:
+        block["id"] = str(block_id)
+    block["extension_type"] = raw["extension_type"]
+    block["native_version"] = raw["native_version"]
+    block["payload"] = loads_extension_payload(raw["payload"])
+    return block
 
 
-def loads_extension_payload(text: str) -> Any:
-    """把单列保存的 payload 文本读回宿主对象（JCS 文本，允许浮点）。"""
+def loads_extension_payload(text: Any) -> Any:
+    """把单列保存的 payload 文本读回宿主对象（JCS 文本，**允许有限浮点**）。
 
-    return json.loads(text)
+    与写侧同口径的严格读：重复键、`NaN`/`Infinity`、越界整数、超深嵌套一律拒绝
+    （R2：宽松 `json.loads` 会把 `NaN` 读成 `float('nan')`，那是 JSON 规范外的值）。
+    """
+
+    if not isinstance(text, str):
+        raise SnapshotError(E_SNAPSHOT_EXTENSION, f"扩展 payload 必须是文本：{type(text).__name__}")
+    try:
+        return loads_checked(text, allow_float=True)
+    except CanonicalError as exc:
+        raise SnapshotError(E_SNAPSHOT_EXTENSION, f"扩展 payload 不是合法 JCS 文本：{exc}") from exc
 
 
-def content_projection(record: PageRecord) -> ContentProjection:
+def _reference_resolver(model: SpaceModel) -> Any:
+    """给 Plain 派生解析用的绑定判定（BlockAST §7 的 `resolver`）。
+
+    只判**核心引用**（`page:` / `file:` / `block:`）是否在本 Space 内可解析；外部地址与
+    其它形态一律视为「可解析」（不是核心引用，不参与 unresolved）。这样 `semantics.unresolved`
+    的 `derived_reference` 形状才是真的在做事的字段，而不是永不出现的形式主义。
+    """
+
+    def resolve(reference: str) -> bool:
+        if not isinstance(reference, str) or not reference.startswith(("page:", "file:", "block:")):
+            return True
+        try:
+            parsed = parse_reference(reference)
+        except InvalidReference:
+            return False
+        if parsed.kind == KIND_PAGE:
+            return parsed.id in model.pages
+        if parsed.kind == KIND_FILE:
+            return parsed.id in model.files
+        if parsed.kind == KIND_BLOCK:
+            page = model.pages.get(parsed.page_id or "")
+            if page is None:
+                return False
+            document = content_projection(page, model=None).content
+            return any(
+                block.get("id") == parsed.block_id
+                for block in _iter_block_dicts(document)
+            )
+        return True
+
+    return resolve
+
+
+def _iter_block_dicts(content: Mapping[str, Any]) -> Any:
+    """遍历 `wiki-content/v1` 字典形态里的全部块（含嵌套），用于锚点解析。"""
+
+    def walk(node: Any) -> Any:
+        if isinstance(node, list):
+            for item in node:
+                yield from walk(item)
+            return
+        if isinstance(node, Mapping):
+            if "type" in node and node.get("type") in ast.BLOCK_TYPES:
+                yield node
+            for value in node.values():
+                yield from walk(value)
+
+    yield from walk(content.get("blocks") or ())
+
+
+def content_projection(record: PageRecord, model: SpaceModel | None = None) -> ContentProjection:
     """Page → `wiki-content/v1` 规范化 AST（Plain 走派生解析、Rich 直接取权威 AST）。
 
     Native Extension 块从 Portable Core 中剥出、单列进 `extensions`（P2-1 / P15-15）。
+    `model` 只用于给 Plain 派生解析提供绑定判定（核心引用是否可解析，P15-20）。
     """
 
     if record.content_profile == PROFILE_RICH:
@@ -301,7 +399,9 @@ def content_projection(record: PageRecord) -> ContentProjection:
                 E_SNAPSHOT_SHAPE,
                 f"plain 页 {record.page_id} 的 content 不是 str：{type(record.content).__name__}",
             )
-        result = ast.convert_markdown(record.content)
+        result = ast.convert_markdown(
+            record.content, resolver=None if model is None else _reference_resolver(model)
+        )
         core, extensions = _split_extensions(_strip_block_ids(ast.document_to_dict(result.document)))
         return ContentProjection(
             content=core,
@@ -526,21 +626,35 @@ def snapshot_semantics(
     """
 
     for item in validate_model_for_snapshot(model):
-        unresolved = (*unresolved, {"object_id": item.object_id, "code": item.code, "detail": item.message})
+        unresolved = (
+            *unresolved,
+            {
+                "kind": UNRESOLVED_STRUCTURAL,
+                "object_id": item.object_id,
+                "code": item.code,
+                "detail": item.message,
+            },
+        )
 
     pages: list[dict[str, Any]] = []
     derived: list[dict[str, Any]] = []
     unresolved_refs: list[Any] = []
     extensions: list[dict[str, Any]] = []
     for record in sorted(model.pages.values(), key=lambda item: item.page_id):
-        projection = content_projection(record)
+        projection = content_projection(record, model=model)
         pages.append(page_entry(record, projection))
         for item in projection.extensions:
             extensions.append({"page_id": record.page_id, **dict(item)})
         for item in projection.degradations:
             derived.append({**dict(item), "object_id": record.page_id})
         for reference in projection.unresolved:
-            unresolved_refs.append({"page_id": record.page_id, "reference": reference})
+            unresolved_refs.append(
+                {
+                    "kind": UNRESOLVED_DERIVED_REFERENCE,
+                    "page_id": record.page_id,
+                    "reference": reference,
+                }
+            )
 
     extensions.sort(key=lambda item: (item["page_id"], _path_sort_key(item["path"])))
     ordered_extensions = [{key: item[key] for key in EXTENSION_ENTRY_KEYS} for item in extensions]
@@ -844,22 +958,75 @@ def snapshot_document(
 RESTORED_REVISION = "rev-snapshot"
 
 
+def _navigate(content: Any, segments: Sequence[Any], raw_path: str) -> Any:
+    """沿 path 段导航（fail-closed：缺键 / 越界 / 类型不符一律报错，R2）。"""
+
+    current: Any = content
+    for depth, segment in enumerate(segments):
+        if isinstance(segment, int):
+            if not isinstance(current, list):
+                raise SnapshotError(
+                    E_SNAPSHOT_SHAPE,
+                    f"扩展 path 段 {depth} 期望块数组，实际 {type(current).__name__}：{raw_path!r}",
+                )
+            if not 0 <= segment < len(current):
+                raise SnapshotError(
+                    E_SNAPSHOT_SHAPE,
+                    f"扩展 path 越界（第 {depth} 段索引 {segment}，长度 {len(current)}）：{raw_path!r}",
+                )
+            current = current[segment]
+            continue
+        if not isinstance(current, Mapping):
+            raise SnapshotError(
+                E_SNAPSHOT_SHAPE,
+                f"扩展 path 段 {depth} 期望对象，实际 {type(current).__name__}：{raw_path!r}",
+            )
+        if segment not in current:
+            raise SnapshotError(
+                E_SNAPSHOT_SHAPE, f"扩展 path 含不存在的键 {segment!r}：{raw_path!r}"
+            )
+        current = current[segment]
+    return current
+
+
 def _insert_extensions(content: Mapping[str, Any], records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """把单列的扩展按块路径插回 AST（还原方向；`fallback` 不入文档，BlockAST §4）。"""
+    """把单列的扩展按块路径插回 AST（还原方向；`fallback` 不入文档，BlockAST §4）。
+
+    path 必须是「父块数组 + 插入位」：`/blocks/<i>` 或 `/blocks/<i>/items/<j>/<k>` 这类
+    **块数组**（键为 `blocks` 或 `items`）的子项，插入位是**原文档里的位置**，因此允许
+    `0 <= index <= len(list)`（等于 len = 追加到末尾）。越界/类型不符/缺键/指到 inline 数组
+    一律 `SnapshotError`——外来文档不得靠「越界即 append」悄悄改变块序（R2）。
+    """
 
     data = copy.deepcopy(dict(content))
     for record in sorted(records, key=lambda item: _path_sort_key(item["path"])):
-        segments = _path_segments(record["path"])
-        if not segments or not isinstance(segments[-1], int):
-            raise SnapshotError(E_SNAPSHOT_SHAPE, f"扩展 path 形态非法：{record.get('path')!r}")
-        target: Any = data
-        for segment in segments[:-1]:
-            target = target[segment]
-        if not isinstance(target, list):
+        raw_path = str(record["path"])
+        if not raw_path.startswith("/"):
             raise SnapshotError(
-                E_SNAPSHOT_SHAPE, f"扩展 path 指向的不是块数组：{record.get('path')!r}"
+                E_SNAPSHOT_SHAPE, f"扩展 path 必须是 JSON-pointer（以 / 开头）：{raw_path!r}"
             )
-        target.insert(int(segments[-1]), _as_block_dict(record))
+        segments = _path_segments(raw_path)
+        if not segments or not isinstance(segments[-1], int):
+            raise SnapshotError(E_SNAPSHOT_SHAPE, f"扩展 path 形态非法（末段必须是块索引）：{raw_path!r}")
+        container_keys = [segment for segment in segments[:-1] if isinstance(segment, str)]
+        if not container_keys or container_keys[-1] not in BLOCK_ARRAY_KEYS:
+            raise SnapshotError(
+                E_SNAPSHOT_SHAPE,
+                f"扩展 path 必须落在块数组（键 {'/'.join(BLOCK_ARRAY_KEYS)}）里，"
+                f"实际最近的键 {container_keys[-1] if container_keys else None!r}：{raw_path!r}",
+            )
+        parent = _navigate(data, segments[:-1], raw_path)
+        if not isinstance(parent, list):
+            raise SnapshotError(
+                E_SNAPSHOT_SHAPE, f"扩展 path 的父容器不是块数组：{raw_path!r}"
+            )
+        index = int(segments[-1])
+        if not 0 <= index <= len(parent):
+            raise SnapshotError(
+                E_SNAPSHOT_SHAPE,
+                f"扩展 path 插入位越界（索引 {index}，块数 {len(parent)}）：{raw_path!r}",
+            )
+        parent.insert(index, _as_block_dict(record))
     return data
 
 
@@ -890,8 +1057,10 @@ def model_from_semantics(semantics: Mapping[str, Any]) -> SpaceModel:
         by_page.setdefault(str(record["page_id"]), []).append(record)
 
     pages: list[PageRecord] = []
+    seen_pages: set[str] = set()
     for entry in semantics.get("pages") or ():
         page_id = str(entry["page_id"])
+        seen_pages.add(page_id)
         content = _insert_extensions(entry["content"], by_page.get(page_id, ()))
         pages.append(
             PageRecord(
@@ -905,6 +1074,12 @@ def model_from_semantics(semantics: Mapping[str, Any]) -> SpaceModel:
                 aliases=(),
                 revision=RESTORED_REVISION,
             )
+        )
+    orphan_pages = sorted(set(by_page) - seen_pages)
+    if orphan_pages:
+        raise SnapshotError(
+            E_SNAPSHOT_SHAPE,
+            f"extensions 引用了不存在的页：{orphan_pages}（扩展不得悬空，R2 fail-closed）",
         )
     files = [
         FileRecord(
