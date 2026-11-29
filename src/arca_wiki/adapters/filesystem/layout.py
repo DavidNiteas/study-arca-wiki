@@ -233,6 +233,37 @@ class ScanResult:
 
 
 # ---------------------------------------------------------------------------
+# Space 级 .gitignore（P1.4-D-10：文本域进 git、字节域不进）
+# ---------------------------------------------------------------------------
+
+#: Space 根 `.gitignore` 文件名
+SPACE_GITIGNORE_NAME = ".gitignore"
+
+#: Space 建立时写入的规则：只忽略字节域与受管暂存；账本/pins/正文都是文本域，必须进 git
+SPACE_GITIGNORE_BYTES = (
+    "# --- arca-wiki managed（01 §2.4 三级体系）---\n"
+    "# 附件域（对象字节）不进 git：CAS 池与 GC trash 是字节域，链凭证在账本行 + pin。\n"
+    ".wiki/objects/\n"
+    ".wiki/trash/\n"
+    "# 受管写入的暂存文件（同卷 os.replace 发布；崩溃后可能残留）\n"
+    ".wiki/.stage-*\n"
+).encode("utf-8")
+
+
+def ensure_space_gitignore(root: str) -> str:
+    """Space 建立时落盘 `.gitignore`；**已有文件原样保留，绝不覆盖**（P1.4-D-10）。
+
+    返回 `"written"`（新建）或 `"kept"`（既有文件优先于库的默认规则）。
+    """
+
+    relative = SPACE_GITIGNORE_NAME
+    if _exists(root, relative):
+        return "kept"
+    fsops.write_guarded(root, relative, SPACE_GITIGNORE_BYTES)
+    return "written"
+
+
+# ---------------------------------------------------------------------------
 # Space / Page 元信息读写
 # ---------------------------------------------------------------------------
 

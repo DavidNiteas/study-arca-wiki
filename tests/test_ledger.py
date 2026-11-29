@@ -303,7 +303,7 @@ def test_issue_to_violation_carries_line_number(ledger):
 
 
 def test_issue_severity_mapping_splits_tolerable_from_breaking():
-    """D-11：坏行/跳号 = warning；链条断裂/审计不符/顺序异常 = error；未登记 = error。"""
+    """D-11 + P1.6：坏行/跳号/顺序异常 = warning；链条断裂/审计不符 = error；未登记 = error。"""
 
     warning_codes = (
         S.E_HALF_LINE,
@@ -313,6 +313,8 @@ def test_issue_severity_mapping_splits_tolerable_from_breaking():
         S.E_SEQ_GAP,
         S.E_SEQ_DUPLICATE,
         S.E_COMPRESS_NO_EFFECT,
+        # P1.6 裁定：非对齐压缩是合法历史形态，顺序异常只是「按 seq 重排」的诊断
+        S.E_ACTIVE_ORDER_ANOMALY,
     )
     for code in warning_codes:
         issue = S.LedgerIssue(code, 1)
@@ -324,7 +326,6 @@ def test_issue_severity_mapping_splits_tolerable_from_breaking():
         S.E_DUPLICATE_SNAPSHOT,
         S.E_COMPRESS_RANGE,
         S.E_COMPRESS_AUDIT,
-        S.E_ACTIVE_ORDER_ANOMALY,
         "some_future_code",
     )
     for code in error_codes:
@@ -461,7 +462,7 @@ def test_compress_terminal_survives_later_compression(ledger):
 
 
 def test_compress_non_aligned_range_keeps_active_sorted_and_head_last(ledger):
-    """D-1：把早期区间折叠进**更晚**的快照（非对齐）时，活跃序列必须仍按 seq 升序。"""
+    """D-1：把早期区间折叠进**更晚**的快照（非对齐）时，活跃序列必须仍按 seq 升序、head=末条活跃。"""
 
     for name in ("s1", "s2", "s3", "s4", "s5", "s6"):
         append(ledger, name)
@@ -471,6 +472,8 @@ def test_compress_non_aligned_range_keeps_active_sorted_and_head_last(ledger):
     assert [record.seq for record in view.walk()] == sorted(record.seq for record in view.walk())
     assert view.head.snap_id == "s6"
     assert [issue.code for issue in view.issues] == ["ledger_active_order_anomaly"]
+    # P1.6：非对齐压缩是合法历史形态 → 顺序异常只报 warning（不阻断、不改退出码）
+    assert [issue.severity for issue in view.issues] == ["warning"]
 
 
 def test_aligned_compress_has_no_order_anomaly(ledger):

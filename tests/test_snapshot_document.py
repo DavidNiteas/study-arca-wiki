@@ -860,3 +860,41 @@ def test_derived_reference_resolver_only_flags_core_references():
     entries = snapfix.snap(broken).semantics["unresolved"]
     assert [entry["kind"] for entry in entries] == [UNRESOLVED_DERIVED_REFERENCE]
     assert entries[0]["reference"] == "page:page_ghost"
+
+
+def test_plain_link_to_rich_extension_anchor_is_not_unresolved():
+    """P1.6 批首修（P1.5 复审建议）：rich 页按**权威内容**判锚点，扩展块不再被误报。
+
+    旧实现的 `_reference_resolver` 走 `content_projection`，而 Native Extension 块被剥进
+    `extensions`，于是「Plain 正文链接到 rich 扩展块锚点」产生假 unresolved。
+    """
+
+    ext = fx.rich_page(
+        "page_ext",
+        (
+            ast.NativeExtension(
+                extension_type="feishu:unknown-block",
+                native_version="1",
+                payload={"v": 1},
+                block_id="b_ext",
+            ),
+        ),
+        "page_root",
+        "000010",
+        "Ext",
+    )
+    plain = fx.page(
+        "page_a",
+        "page_root",
+        "000020",
+        "A",
+        "见 [扩展锚](block:page_ext:b_ext)",
+    )
+    doc = snapfix.snap(fx.space([fx.page("page_root"), ext, plain]))
+
+    assert doc.semantics["unresolved"] == [], "rich 扩展块锚点是权威内容的一部分，必须可解析"
+
+    # 反向对照：指向 rich 页不存在的块仍要报
+    ghost = fx.page("page_b", "page_root", "000030", "B", "见 [断锚](block:page_ext:b_ghost)")
+    broken = snapfix.snap(fx.space([fx.page("page_root"), ext, plain, ghost]))
+    assert [entry["reference"] for entry in broken.semantics["unresolved"]] == ["block:page_ext:b_ghost"]

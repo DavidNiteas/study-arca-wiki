@@ -928,9 +928,12 @@ def test_d6_readable_split_is_implemented_and_planned_and_disjoint():
     assert implemented.isdisjoint(planned), "已实现与计划必须互斥"
     assert planned <= declared
     assert declared <= implemented | planned, "契约 §1 的每个读取接口都必须有归属"
-    for name in ("resolve_alias", "export_snapshot", "get_page", "get_file"):
-        assert name not in implemented
-        assert name in planned
+    # P1.6：按 ID 读取族随 CLI 命令面落地 → 如实升级为 implemented
+    for name in ("export_snapshot", "get_page", "get_file", "read_content", "list_files"):
+        assert name in implemented, name
+    # 别名解析仍无入口（解析只走 ID）
+    assert "resolve_alias" not in implemented
+    assert "resolve_alias" in planned
     assert "load_space" in implemented
 
 
@@ -973,6 +976,114 @@ def test_d7_cloud_placeholder_body_reports_bytes_unavailable(tmp_path, monkeypat
     # 其余部分照旧可用
     assert result.model.pages[fsfix.BETA_ID].content == fsfix.BETA_BODY
     assert result.model.files[fsfix.FILE_ID].sha256 == fsfix.REPORT_SHA
+
+
+# ---------------------------------------------------------------------------
+# P1.6 前置清偿 · N4：prune 保留目录 → error 级诊断（不是 notice）
+# ---------------------------------------------------------------------------
+
+
+def test_n4_prune_dir_with_untracked_entries_is_kept_as_error_diagnosis(tmp_path):
+    """N4 裁定：用户文件优先（目录保留），但诊断升级为 error——说明「为什么树会不可用」。"""
+
+    root = _space(tmp_path)
+    result = B.load_space(str(root))
+    fsfix.write_text(root, "gamma/notes.txt", "用户自己的草稿\n")
+    pages = {key: value for key, value in result.model.pages.items() if key != fsfix.GAMMA_ID}
+    trimmed = sm.replace_space(result.model, pages=pages)
+
+    save = B.save_space(trimmed, str(root), page_paths=result.page_paths, prune=True)
+
+    assert "prune_dir_kept" not in _codes(save.notices), "升级后不得再出现在 notices 里"
+    kept = [item for item in save.violations if item.code == "prune_dir_kept"]
+    assert kept and kept[0].severity == "error"
+    assert "missing_page_meta" in kept[0].message, "诊断必须说清下游后果"
+    assert "手工" in kept[0].message, "必须给出处置动作"
+    assert (root / "gamma" / "notes.txt").exists(), "用户文件不得被删"
+
+    # 诊断升级的理由：保留的目录让下一次 load 整棵树不可用
+    reloaded = B.load_space(str(root))
+    assert "missing_page_meta" in _codes(reloaded.violations)
+    assert reloaded.usable is False
+
+
+# ---------------------------------------------------------------------------
+# P1.6 前置清偿 · N8：严格入口遇面包屑即拒（成功 save 清除后放行）
+# ---------------------------------------------------------------------------
+
+
+def _write_breadcrumb(root) -> None:
+    fsfix.write_json(
+        root,
+        ".wiki/.incomplete-publish.json",
+        {
+            "schema": B.BREADCRUMB_SCHEMA,
+            "failed_at": "gamma/page.json",
+            "published": ["alpha/index.md"],
+            "note": "模拟上次受管写入中途失败",
+        },
+    )
+
+
+def test_n8_strict_entry_rejects_when_breadcrumb_present(tmp_path):
+    root = _space(tmp_path)
+    _write_breadcrumb(root)
+
+    with pytest.raises(AdapterRejected) as excinfo:
+        B.load_space_model(str(root))
+
+    rejected = excinfo.value
+    assert rejected.code == "invalid_tree"
+    assert rejected.status == "indeterminate", "混合态是「写未知」，不是「没写」"
+    assert "未闭合" in rejected.message
+    assert any("删除" in hint and B.breadcrumb_rel() in hint for hint in rejected.hints)
+
+
+def test_n8_strict_entry_passes_after_successful_save_clears_breadcrumb(tmp_path):
+    root = _space(tmp_path)
+    _write_breadcrumb(root)
+    loaded = B.load_space(str(root))
+
+    B.save_space(loaded.model, str(root), page_paths=loaded.page_paths)
+
+    assert not (root / ".wiki" / ".incomplete-publish.json").exists()
+    model = B.load_space_model(str(root))  # 不抛 = 放行
+    assert model.space_id == fsfix.SPACE_ID
+
+
+# ---------------------------------------------------------------------------
+# P1.6 前置清偿 · D-10：Space 建立时 .gitignore 落盘，已有文件不覆盖
+# ---------------------------------------------------------------------------
+
+
+def test_d10_init_space_writes_gitignore(tmp_path):
+    root = tmp_path / "init-gitignore"
+
+    B.init_space(str(root), space_id="space_init", root_page_id="page_root")
+
+    lines = {
+        line.strip()
+        for line in (root / ".gitignore").read_text(encoding="utf-8").splitlines()
+    }
+    assert ".wiki/objects/" in lines
+    assert ".wiki/trash/" in lines
+    # 文本域（账本/pins/正文）必须进 git
+    assert ".wiki/ledger.jsonl" not in lines
+    assert ".wiki/pins.json" not in lines
+
+
+def test_d10_save_space_creates_gitignore_only_when_absent(tmp_path):
+    fresh = _space(tmp_path / "fresh")
+    assert not (fresh / ".gitignore").exists()
+    result = B.load_space(str(fresh))
+    B.save_space(result.model, str(fresh), page_paths=result.page_paths)
+    assert ".wiki/objects/" in (fresh / ".gitignore").read_text(encoding="utf-8")
+
+    existing = _space(tmp_path / "existing")
+    (existing / ".gitignore").write_text("drafts/\n", encoding="utf-8", newline="\n")
+    loaded = B.load_space(str(existing))
+    B.save_space(loaded.model, str(existing), page_paths=loaded.page_paths)
+    assert (existing / ".gitignore").read_text(encoding="utf-8") == "drafts/\n", "既有规则优先"
 
 
 def test_d7_body_usable_again_when_placeholder_resolved(tmp_path, monkeypatch):

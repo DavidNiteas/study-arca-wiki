@@ -421,3 +421,52 @@ def test_git_check_ignore_matches_byte_domain():
     assert ".wiki/.stage-1-abcdef" in ignored
     assert ".wiki/ledger.jsonl" not in ignored
     assert ".wiki/pins.json" not in ignored
+
+
+# ---------------------------------------------------------------------------
+# P1.6 前置清偿 · D-13：CAS 读侧流式 copy_out（正常 / 大文件分块 / 越界目标拒）
+# ---------------------------------------------------------------------------
+
+
+def test_copy_out_writes_object_bytes_to_target(tmp_path):
+    store = make_store(tmp_path)
+    body = b"copy me\n" * 3
+    digest = store.cas.put(body)
+    target = tmp_path / "out" / "copy.bin"
+    target.parent.mkdir()
+
+    written = store.cas.copy_out(digest, str(target))
+
+    assert written == len(body)
+    assert file_bytes(target) == body
+
+
+def test_copy_out_streams_large_object_without_whole_file_get(tmp_path, monkeypatch):
+    store = make_store(tmp_path)
+    body = b"0123456789abcdef" * (128 * 1024)  # 2 MiB
+    digest = store.cas.put(body)
+    target = tmp_path / "big.bin"
+
+    def boom(*args, **kwargs):  # pragma: no cover - 被调用即失败
+        raise AssertionError("copy_out 不得整块调用 get()（读侧必须流式）")
+
+    monkeypatch.setattr(S.FilesystemCas, "get", boom)
+
+    written = store.cas.copy_out(digest, str(target), chunk_size=4096)
+
+    assert written == len(body)
+    assert file_bytes(target) == body
+
+
+def test_copy_out_rejects_target_in_managed_byte_domain(tmp_path):
+    store = make_store(tmp_path)
+    digest = store.cas.put(b"payload")
+    inside = os.path.join(store.layout.objects_dir, "smuggled.bin")
+
+    with pytest.raises(S.CasError) as info:
+        store.cas.copy_out(digest, inside)
+    assert info.value.code == "object_write_failed"
+    assert not os.path.exists(inside)
+
+    with pytest.raises(S.CasError):
+        store.cas.copy_out(digest, str(tmp_path / "missing-parent" / "x.bin"))

@@ -221,3 +221,18 @@ def test_pins_never_leak_into_object_store(tmp_path):
     store = make_store(tmp_path)
     store.pins.add(object_target(), added_at="2026-01-01")
     assert S.FilesystemStore.open(tmp_path).cas.inventory().objects == {}
+
+
+# ---------------------------------------------------------------------------
+# P1.6 前置清偿 · D-8：snapshot pin 目标必须是账本认得出的 snap_id 形态
+# ---------------------------------------------------------------------------
+
+
+def test_snapshot_target_rejects_ledger_incompatible_id():
+    for bad in ("-leading-dash", "x" * 65, "has space", ""):
+        with pytest.raises(S.PinsInvalid):
+            S.PinTarget(S.TARGET_SNAPSHOT, bad)
+
+    # 账本合法形态（字母数字起头、≤64 字符）全部放行
+    for good in ("snap_0123456789abcdef", "s1", "snap-1:2.3", "A" * 64):
+        assert S.PinTarget(S.TARGET_SNAPSHOT, good).id == good

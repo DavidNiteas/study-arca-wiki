@@ -81,10 +81,8 @@ READABLE_IMPLEMENTED: tuple[str, ...] = (
     "load_space",
     "resolve_link",
     "space_meta_of",
-)
-
-#: 声明了接口但**尚未实现**的（P1.6 命令层接线后再挪进 implemented）。
-READABLE_PLANNED: tuple[str, ...] = (
+    # P1.6：命令层把「整树读取」拆成按 ID 的单项入口（page get / read / file list…），
+    # 这些能力由同一份 load_space 事实支撑，故在此如实升级为已实现。
     "get_page",
     "read_content",
     "get_file",
@@ -93,6 +91,10 @@ READABLE_PLANNED: tuple[str, ...] = (
     "list_relations",
     "list_aliases",
     "export_snapshot",
+)
+
+#: 声明了接口但**尚未实现**的（P1.6 命令层接线后再挪进 implemented）。
+READABLE_PLANNED: tuple[str, ...] = (
     "resolve_alias",
 )
 
@@ -283,15 +285,32 @@ def load_space(
 
 
 def load_space_model(root: str, **kwargs: Any) -> Any:
-    """`load_space` 的严格版：不可用就拒绝（回执码 `invalid_tree`），否则返回模型。"""
+    """`load_space` 的严格版：不可用 / 上次受管写入未闭合就拒绝，否则返回模型。
 
-    result = load_space(root, **kwargs)
+    P1.6-N8 裁定：严格入口的语义是「我保证拿到的模型没有未完成发布」——
+    `.wiki/.incomplete-publish.json` 在场即拒（回执码 `invalid_tree`，**indeterminate**
+    语义：磁盘可能是混合态，不能按号重试）。成功的一次 `save_space` 会清掉面包屑。
+    """
+
+    space_ref = fsops.strip_long_prefix(str(root))
+    result = load_space(space_ref, **kwargs)
     if result.model is None or result.errors:
         detail = "; ".join(f"{item.code}: {item.message}" for item in result.errors[:5])
         raise AdapterRejected(
             "invalid_tree",
             f"物理树不可用（{len(result.errors)} 条结构错误）：{detail}",
             hints=tuple(item.message for item in result.notices[:3]),
+        )
+    mixed = [item for item in result.notices if item.code == "post_publish_mixed_state"]
+    if mixed:
+        raise AdapterRejected(
+            "invalid_tree",
+            f"严格入口拒绝：上次受管写入未闭合（{breadcrumb_rel()} 在场），磁盘可能是混合态",
+            hints=(
+                mixed[0].message,
+                f"核对物理树后删除 {breadcrumb_rel()}，或成功执行一次 save 以清除面包屑",
+            ),
+            status=STATUS_INDETERMINATE,
         )
     return result.model
 
@@ -816,6 +835,7 @@ def save_space(
     space_ref = fsops.strip_long_prefix(str(root))
     tracker = tracker or consistency.ConsistencyTracker(space_ref)
     notices: list[Notice] = []
+    violations: list[Violation] = []
 
     blocking = [item for item in validate_space(model) if item.severity == "error"]
     if blocking:
@@ -850,6 +870,7 @@ def save_space(
     outputs.update(_manual_projection_archives(space_ref, model, paths_map, outputs, notices))
 
     _ensure_root(space_ref)
+    layout.ensure_space_gitignore(space_ref)  # P1.4-D-10：Space 建立时落盘；既有文件不覆盖
 
     window = tracker.begin_write()
     removed: list[str] = []
@@ -872,7 +893,7 @@ def save_space(
             )
         if prune:
             removed = _prune(space_ref, outputs, notices)
-            removed.extend(_prune_empty_dirs(space_ref, removed, outputs, notices))
+            removed.extend(_prune_empty_dirs(space_ref, removed, outputs, notices, violations))
         else:
             notices.extend(_stale_notices(space_ref, outputs))
         _clear_publish_breadcrumb(space_ref)
@@ -889,6 +910,7 @@ def save_space(
         consistency=consistency.WRITE_PER_FILE_ATOMIC,
         stage_dir=window.stage_dir,
         blob_source=tuple(sorted(resolved)),
+        violations=tuple(violations),
     )
 
 
@@ -1301,6 +1323,7 @@ def _prune_empty_dirs(
     removed_files: Sequence[str],
     outputs: Mapping[str, bytes],
     notices: list[Notice],
+    violations: list[Violation],
 ) -> list[str]:
     """把本次 prune **自己删空**的页面目录逐级 `rmdir`（D2 初审打回）。
 
@@ -1312,7 +1335,11 @@ def _prune_empty_dirs(
 
     - 候选 = 「本次删掉过受管文件的目录」及其祖先，且**模型不再占用**该目录；
     - 领域外的空目录（用户自己的空 `drafts/` 之类）根本不在候选里，永不被删；
-    - 非空（还有非受管条目）→ 保留并报 `prune_dir_kept`。
+    - 非空（还有非受管条目）→ **保留**（用户文件优先）并报 `prune_dir_kept`。
+
+    P1.6-N4 裁定：`prune_dir_kept` 从 notice 升级为 **error 级诊断**——保留后的目录会被
+    下一次 load 当页面目录而报 `missing_page_meta`（树不可用），这是必须被处理的事实，
+    不是观察。
     """
 
     keep = {
@@ -1343,10 +1370,12 @@ def _prune_empty_dirs(
             notices.append(notice("prune_failed", f"目录不可读（{exc}）：{relative}", relative))
             continue
         if entries:
-            notices.append(
-                notice(
+            violations.append(
+                violation(
                     "prune_dir_kept",
-                    f"目录非空（含非受管条目），保留：{relative}（{sorted(entries)[:3]}…）",
+                    f"已删除页面的目录里还有非受管条目，目录已保留：{relative}"
+                    f"（{sorted(entries)[:3]}…）。保留的目录会被扫描当作页面目录 → 下次 load 报 "
+                    "missing_page_meta 而整棵树不可用；若这些条目确认是垃圾，请手工删除该目录后重试",
                     relative,
                 )
             )
@@ -1384,6 +1413,7 @@ def init_space(root: str, *, space_id: str, root_page_id: str) -> layout.SpaceMe
 
     space_ref = fsops.strip_long_prefix(str(root))
     _ensure_root(space_ref)
+    layout.ensure_space_gitignore(space_ref)  # P1.4-D-10：建立即落盘（既有文件不覆盖）
     meta = layout.SpaceMeta(space_id=space_id, root_page_id=root_page_id)
     payloads = {
         layout.space_meta_rel(): layout.dump_json(meta.to_dict()),

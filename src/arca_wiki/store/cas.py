@@ -25,7 +25,9 @@ from __future__ import annotations
 
 import abc
 import hashlib
+import os
 import re
+import secrets
 from dataclasses import dataclass, field
 from typing import BinaryIO, Iterable, Mapping
 
@@ -176,6 +178,24 @@ class CasStore(abc.ABC):
         """按摘要取字节；缺失 → `ObjectMissing`。"""
 
     @abc.abstractmethod
+    def copy_out(
+        self,
+        digest: str,
+        target: str,
+        *,
+        chunk_size: int = 1 << 20,
+        verify: bool = True,
+    ) -> int:
+        """把对象字节**分块**写到目标路径（大文件不整块进内存）；返回字节数。
+
+        契约（P1.4-D-13）：
+
+        - 目标取用户给定路径，FS 后端必须让目标经 `fsops` 防护；
+        - 写入走同目录暂存 + 发布，失败不留半个文件；
+        - `verify=True` 时边写边重算摘要，不符 → `ObjectCorrupt`（不发布）。
+        """
+
+    @abc.abstractmethod
     def exists(self, digest: str) -> bool:
         """对象是否存在（不读内容）。"""
 
@@ -257,6 +277,37 @@ class MemoryCas(CasStore):
         if verify and digest_of(data) != digest:
             raise ObjectCorrupt(f"对象字节与摘要不符：{digest}", digest=digest)
         return data
+
+    def copy_out(
+        self,
+        digest: str,
+        target: str,
+        *,
+        chunk_size: int = 1 << 20,
+        verify: bool = True,
+    ) -> int:
+        """参考实现：分块落盘（内存 CAS 没有目录域，因此没有路径防护；防护是 FS 后端的事）。"""
+
+        if chunk_size <= 0:
+            raise CasError("chunk_size 必须为正", code=E_OBJECT_WRITE)
+        data = self.get(digest, verify=verify)
+        directory = os.path.dirname(os.path.abspath(target)) or "."
+        staging = os.path.join(directory, f".stage-copy-{secrets.token_hex(6)}")
+        written = 0
+        try:
+            with open(staging, "xb") as handle:
+                for offset in range(0, len(data), chunk_size):
+                    chunk = data[offset : offset + chunk_size]
+                    handle.write(chunk)
+                    written += len(chunk)
+            os.replace(staging, target)
+        except BaseException:
+            try:
+                os.unlink(staging)
+            except OSError:  # pragma: no cover - 暂存可能尚未创建
+                pass
+            raise
+        return written
 
     def exists(self, digest: str) -> bool:
         return require_digest(digest) in self._objects

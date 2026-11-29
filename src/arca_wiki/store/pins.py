@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 
 from .cas import DIGEST_HEX_LENGTH, is_digest
+from .ledger import is_snap_id
 
 PINS_SCHEMA = "wiki-pins/v1"
 
@@ -85,6 +86,11 @@ class PinTarget:
         if self.kind == TARGET_OBJECT and not is_digest(self.id):
             raise PinsInvalid(
                 f"object pin 的 id 必须是 {DIGEST_HEX_LENGTH} 位小写 hex：{self.id!r}"
+            )
+        if self.kind == TARGET_SNAPSHOT and not is_snap_id(self.id):
+            # P1.4-D-8：快照目标与账本写侧同款形态（`SNAP_ID_RE`），不放过账本永远认不出的 id
+            raise PinsInvalid(
+                f"snapshot pin 的 id 必须是 ≤64 字符、字母数字起头（账本 snap_id 同款）：{self.id!r}"
             )
         if len(self.id) > 128:
             raise PinsInvalid("pin 目标 id 过长")

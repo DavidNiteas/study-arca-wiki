@@ -296,6 +296,86 @@ class FilesystemCas(CasStore):
             )
         return payload
 
+    def copy_out(
+        self,
+        digest: str,
+        target: str,
+        *,
+        chunk_size: int = 1 << 20,
+        verify: bool = True,
+    ) -> int:
+        """**读侧流式**：源对象分块读出、同目录暂存、`os.replace` 发布（P1.4-D-13）。
+
+        目标路径经 `fsops` 防护：末段不得是重解析点/硬链接穿透，中间组件逐段审计；
+        且**拒绝写进 `.wiki/objects/` 与 `.wiki/trash/`**——往字节域里塞副本等于制造
+        非寻址字节，会让 CAS 清单与账本对不上。
+        """
+
+        digest = require_digest(digest)
+        if chunk_size <= 0:
+            raise CasError("chunk_size 必须为正", code=E_OBJECT_WRITE)
+        rel = self.layout.object_relative(digest)
+        if not os.path.isdir(fsops.to_api_path(self.layout.objects_dir)):
+            raise ObjectMissing(f"对象池不存在：.wiki/{OBJECTS_DIR}", digest=digest)
+        try:
+            source = fsops.resolve_inside(self.layout.objects_dir, rel)
+        except fsops.PathGuardError as exc:
+            if exc.code == fsops.E_PATH_MISSING:
+                raise ObjectMissing(f"对象不存在：{digest}", digest=digest) from exc
+            raise CasError(exc.message, code=E_OBJECT_UNREADABLE, digest=digest) from exc
+
+        destination = self._copy_target(target)
+        directory = os.path.dirname(destination)
+        staging, handle = fsops.open_staging(directory)
+        hasher = hashlib.sha256()
+        written = 0
+        try:
+            with open(fsops.to_api_path(source.path), "rb") as stream:
+                while True:
+                    chunk = stream.read(chunk_size)
+                    if not chunk:
+                        break
+                    handle.write(chunk)
+                    hasher.update(chunk)
+                    written += len(chunk)
+            fsops.finish_staging(handle)
+        except BaseException:
+            if not handle.closed:
+                handle.close()
+            fsops.remove_file(staging)
+            raise
+        if verify and hasher.hexdigest() != digest:
+            fsops.remove_file(staging)
+            raise CasError(f"对象字节与摘要不符：{digest}", code="object_corrupt", digest=digest)
+        try:
+            fsops.publish_staged(staging, destination)
+        except BaseException:
+            fsops.remove_file(staging)
+            raise
+        return written
+
+    def _copy_target(self, target: str) -> str:
+        """目标路径防护：拒绝字节域内部、拒绝重解析点/硬链接、父目录必须已存在。"""
+
+        raw = os.path.abspath(fsops.strip_long_prefix(str(target)))
+        for managed in (self.layout.objects_dir, self.layout.trash_dir):
+            managed_real = os.path.abspath(managed)
+            if raw == managed_real or raw.startswith(managed_real + os.sep):
+                raise CasError(
+                    f"目标落在受管字节域内（{{.wiki/objects, .wiki/trash}}），拒绝写入：{raw}",
+                    code=E_OBJECT_WRITE,
+                )
+        parent = os.path.dirname(raw)
+        if not os.path.isdir(fsops.to_api_path(parent)):
+            raise CasError(f"目标父目录不存在：{parent}", code=E_OBJECT_WRITE)
+        try:
+            guarded = fsops.resolve_inside(
+                parent, os.path.basename(raw), writing=True, may_be_missing=True, expect="any"
+            )
+        except fsops.PathGuardError as exc:
+            raise CasError(exc.message, code=_guard_code(exc, E_OBJECT_WRITE)) from exc
+        return guarded.path
+
     def exists(self, digest: str) -> bool:
         stat = self._stat(require_digest(digest))
         return stat is not None

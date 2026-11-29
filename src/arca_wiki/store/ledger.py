@@ -82,11 +82,12 @@ _ERROR_ISSUES = frozenset(
         E_DUPLICATE_SNAPSHOT,
         E_COMPRESS_RANGE,
         E_COMPRESS_AUDIT,
-        E_ACTIVE_ORDER_ANOMALY,
     }
 )
 
 #: 可容忍现象（warning）：局部跳过或需人工确认，但不等于链条损坏。
+#: `E_ACTIVE_ORDER_ANOMALY` 自 P1.6 起归 warning（经理裁定：非对齐压缩是**合法历史形态**，
+#: 顺序异常只是「活跃序列需要按 seq 重排」的诊断描述，不是链条损坏）。
 _WARNING_ISSUES = frozenset(
     {
         E_HALF_LINE,
@@ -98,6 +99,7 @@ _WARNING_ISSUES = frozenset(
         E_SEQ_DUPLICATE,
         E_SEQ_GAP,
         E_COMPRESS_NO_EFFECT,
+        E_ACTIVE_ORDER_ANOMALY,
     }
 )
 
@@ -105,7 +107,17 @@ _WARNING_ISSUES = frozenset(
 E_PARENT_MISMATCH = "ledger_parent_mismatch"
 E_UNKNOWN_SNAPSHOT = "ledger_unknown_snapshot"
 
-_SNAP_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
+#: 快照 ID 形态（账本写侧校验；pins 的 snapshot 目标同款复用，P1.4-D-8）
+SNAP_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
+
+#: 兼容旧私有名（内部使用，对外请用 `SNAP_ID_RE`）
+_SNAP_ID_RE = SNAP_ID_RE
+
+
+def is_snap_id(value: object) -> bool:
+    """是否是合法快照 ID 形态（64 字符上限，字母数字起头）。"""
+
+    return isinstance(value, str) and SNAP_ID_RE.match(value) is not None
 
 #: `trigger` 是业务词（`manual` / `auto-business` / 迁移器自定义…），store 只做长度与字符校验
 MAX_TEXT_CHARS = 200
@@ -138,9 +150,9 @@ class LedgerIssue:
     `to_violation()` 的 severity 分两档（D-11，P1.6 退出码映射的前置）：
 
     - **warning**：局部可跳过/可容忍的现象——半行、空行、编码错、坏 JSON、坏记录、
-      seq 重复/跳号、压缩无效果、**未提交换行的完整行**（需要人工确认，但不等于损坏）；
-    - **error**：链条完整性被破坏——`chain_broken`、重复快照、压缩区间非法、
-      审计哈希不符、**活跃序列顺序异常**。
+      seq 重复/跳号、压缩无效果、**未提交换行的完整行**（需要人工确认，但不等于损坏）、
+      **活跃序列顺序异常**（非对齐压缩是合法历史形态，P1.6 裁定降 warning）；
+    - **error**：链条完整性被破坏——`chain_broken`、重复快照、压缩区间非法、审计哈希不符。
 
     未登记的 code 一律按 error（fail-closed：新诊断在细分前先当阻断）。
     """
@@ -1105,6 +1117,7 @@ __all__ = [
     "PIN_ADD",
     "PIN_ACTIONS",
     "PIN_REMOVE",
+    "SNAP_ID_RE",
     "PinEventRecord",
     "Record",
     "RecoveryPayload",
@@ -1115,6 +1128,7 @@ __all__ = [
     "build_snapshot_record",
     "chain_view",
     "encode_record",
+    "is_snap_id",
     "line_digest",
     "next_seq",
     "parse_record",

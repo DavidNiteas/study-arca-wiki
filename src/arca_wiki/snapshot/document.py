@@ -351,6 +351,12 @@ def _reference_resolver(model: SpaceModel) -> Any:
             page = model.pages.get(parsed.page_id or "")
             if page is None:
                 return False
+            # P1.6 批首修：rich 页按**权威内容**判锚点（与 validate_space 同口径）。
+            # 旧实现走 content_projection，而 Native Extension 块被剥进 `extensions`，
+            # 于是「Plain 正文链接到 rich 扩展块锚点」被误报 unresolved。
+            if page.content_profile == PROFILE_RICH and isinstance(page.content, ast.Document):
+                return ast.contains_block(page.content, parsed.block_id)
+            # Plain 页保持现行为：块号由派生解析临时生成，不跨编辑承诺稳定
             document = content_projection(page, model=None).content
             return any(
                 block.get("id") == parsed.block_id

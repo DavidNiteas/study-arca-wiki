@@ -172,7 +172,13 @@ class LoadResult:
 
 @dataclass(frozen=True)
 class SaveResult:
-    """一次 `save_space` 的结果（P1.3 全量物化：暂存 → 逐项发布）。"""
+    """一次 `save_space` 的结果（P1.3 全量物化：暂存 → 逐项发布）。
+
+    `violations`：**已发布之后**才能确认的 error 级诊断（P1.6 新增）。当前唯一来源是
+    `prune_dir_kept`：被删页目录里还有非受管条目 → 目录按「用户文件优先」保留，但保留
+    会导致下次 load 把它当页面目录而报 `missing_page_meta`（树不可用）。这类事实必须是
+    **诊断**（有 severity、必须被处理），不能塞进 `notices` 伪装成观察。
+    """
 
     space_ref: str
     published: tuple[str, ...] = ()
@@ -181,6 +187,7 @@ class SaveResult:
     consistency: str = "mixed"
     stage_dir: str = ""
     blob_source: Any = ()
+    violations: tuple[Violation, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -188,6 +195,7 @@ class SaveResult:
             "published": list(self.published),
             "removed": list(self.removed),
             "notices": [item.to_dict() for item in self.notices],
+            "violations": [item.to_dict() for item in self.violations],
             "consistency": self.consistency,
             "blob_source": list(self.blob_source),
         }
