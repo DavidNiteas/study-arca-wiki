@@ -14,13 +14,10 @@ from storefix import (
     MemoryTrash,
     RootScenario,
     add_snapshot,
-    digests_of,
     make_store,
     pin_object,
-    pin_snapshot,
     remove_object,
     scanner,
-    sha256,
 )
 
 
