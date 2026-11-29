@@ -480,6 +480,23 @@ def read_body(
     )
 
 
+def projection_matches(stored: str, document: ast.Document) -> bool:
+    """存储的投影文本是否与 AST 的 Markdown 投影一致。
+
+    **这是全仓唯一的漂移判定口径**：load 的 `_check_projection` 与 save 的
+    `_manual_projection_archives` 都必须走它，禁止第二份比较实现。
+
+    两条约定：
+
+    1. 输入 `stored` 必须已经过 `decode_text`（UTF-8 解码 + CRLF/CR → LF 归一），
+       否则「用记事本另存成 CRLF」会再次被当成语义差异（N1 核销项）。
+    2. 两侧都 `strip()`：首尾空行/空白不是投影语义的一部分。少了这一步，load 与 save
+       会对同一份文件给出相反结论（load 说无漂移、save 说漂移并多存一份人工稿）。
+    """
+
+    return stored.strip() == ast.to_markdown(document).text.strip()
+
+
 def _check_projection(
     root: str, plain_rel: str, document: ast.Document, subject: str
 ) -> tuple[str, tuple[Notice, ...]]:
@@ -504,7 +521,7 @@ def _check_projection(
                 subject,
             )
         )
-    if stored.strip() != expected.strip():
+    if not projection_matches(stored, document):
         extras.append(
             notice(
                 "projection_drift",

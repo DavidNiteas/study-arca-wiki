@@ -818,6 +818,45 @@ def test_d4_no_manual_archive_when_projection_matches(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# N1（核销轮）：load 与 save 必须用**同一份**投影漂移口径
+# ---------------------------------------------------------------------------
+
+
+def test_n1_crlf_only_projection_is_not_drift_on_save(tmp_path):
+    """只差行尾（CRLF）不是人工稿：load 说不漂移，save 也必须说不漂移、不存档。"""
+
+    root = _space(tmp_path)
+    result = B.load_space(str(root))
+    projection = ast.to_markdown(result.model.pages[fsfix.GAMMA_ID].content).text
+    fsfix.write_bytes(root, "gamma/index.md", (projection + "\r\n").encode("utf-8"))
+
+    loaded = B.load_space(str(root))
+    assert "projection_drift" not in _codes(loaded.notices)  # load 侧既有口径
+    assert "line_ending_normalized" in _codes(loaded.notices)
+
+    save = B.save_space(loaded.model, str(root), page_paths=loaded.page_paths)
+
+    assert "projection_drift" not in _codes(save.notices), "save 不得用第二份比较口径"
+    assert not (root / "gamma" / "index.manual.md").exists()
+
+
+def test_n1_real_content_difference_still_reports_drift_and_archives(tmp_path):
+    """真·语义差异两侧口径一致：load 报漂移，save 也报漂移并归档。"""
+
+    root = _space(tmp_path)
+    draft = "人工稿：完全不同的文字\n"
+    fsfix.write_text(root, "gamma/index.md", draft)
+
+    loaded = B.load_space(str(root))
+    assert "projection_drift" in _codes(loaded.notices)
+
+    save = B.save_space(loaded.model, str(root), page_paths=loaded.page_paths)
+
+    assert "projection_drift" in _codes(save.notices)
+    assert fsfix.read_text(root, "gamma/index.manual.md") == draft
+
+
+# ---------------------------------------------------------------------------
 # D5（初审 P2）：部分发布失败 = indeterminate，附已发布前缀清单
 # ---------------------------------------------------------------------------
 

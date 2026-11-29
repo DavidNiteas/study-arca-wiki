@@ -993,15 +993,21 @@ def _manual_projection_archives(
             continue
         relative = paths_map.get(page_id, "")
         body_rel = layout.plain_body_rel(relative)
-        new_projection = outputs.get(body_rel)
-        if new_projection is None:
-            continue
+        if body_rel not in outputs:
+            continue  # 本次不写该页投影（理论上不会发生，防御用）
         try:
             existing = paths.read_guarded(space_ref, body_rel).data
         except paths.PathGuardError:
             continue  # 没有投影文件（可选）或读不到 → 无可归档
-        if existing == new_projection or not existing.strip():
+        # 与 load 侧**同一份**判定：decode_text（LF 归一）+ layout.projection_matches（strip）
+        try:
+            stored, _ = layout.decode_text(existing, subject=body_rel)
+        except StructureError:
+            stored = None  # 人工稿不是合法 UTF-8：无法比较 → 按漂移处理（原字节照样归档）
+        if stored is not None and layout.projection_matches(stored, record.content):
             continue
+        if stored is not None and not stored.strip():
+            continue  # 空投影没有任何人工内容可保存，直接按投影覆盖
         archive_rel = layout.manual_archive_rel(relative)
         try:
             previous = paths.read_guarded(space_ref, archive_rel).data

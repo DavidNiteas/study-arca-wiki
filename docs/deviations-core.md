@@ -76,3 +76,22 @@
 | 真正跨卷落盘写入（暂存在 C:、目标在 D:/F:） | 自动用例只做「拒绝发生在任何写入之前」的证明（`publish_staged` 的 `E_CROSS_VOLUME`），不往被测仓所在卷写测试文件 | F15 断言 `E_CROSS_VOLUME` + 目标未创建 + 暂存未消费；真跨卷写入留给手工/CI 多卷环境 |
 | 8.3 短名（`PROGRA~1` 形态别名）逃逸 | 本卷未生成短名（`GetShortPathNameW` 返回原名），构造不出来 | 无自动覆盖；`inspect.notes` 登记为未实测，P1.6 `doctor` 时用 `GetShortPathNameW` 抽样 |
 
+## P1.3 核销轮登记（N1–N9，终审后）
+
+> N1 已在本批修完；N2–N9 是**不改代码、按裁定登记归属**的项。
+> 「P1.6 裁定项」= 需要在 P1.6 命令层/诊断层做二选一或口径决定；
+> 「P3」= 工艺/清理，不阻塞 P1.3 闭合。
+
+| 编号 | 内容 | 裁定 / 归属 |
+|---|---|---|
+| **N1** | 投影漂移**判定口径不一致**：load 侧 decode+LF 归一+`strip` 比较（判无漂移），save 侧比原始字节（判漂移并多存一份 `index.manual.md`）。`gamma/index.md` 写成投影的 CRLF 版即可复现 | **本批已修**：新增 `layout.projection_matches(stored, document)` 作为全仓**唯一**比较口径（§12.1 意义上的「另存差异」判定），`_check_projection` 与 `_manual_projection_archives` 都调它；测试 `test_n1_crlf_only_projection_is_not_drift_on_save` / `test_n1_real_content_difference_still_reports_drift_and_archives` |
+| **N4** | `prune` 遇到「被删页面目录里还有非受管条目」→ 按设计保留目录（`prune_dir_kept`），但空不掉的目录会被 `scan_page_dirs` 当成页面目录 → 下次 load 报 `missing_page_meta` → 树不可用 | **P1.6 裁定项**：届时在「升级为 error 诊断（明确告诉用户删什么）」与「拒绝 prune 并返回原因」之间二选一。当前行为是「保留用户文件优先，宁可树报不可用」 |
+| **N8** | 严格入口 `load_space_model` 会放行 `post_publish_mixed_state`（它只看 `model` 与 error 级诊断，面包屑是 notice）→ 混合态下仍能拿到「可用模型」 | **P1.6 裁定项**：届时在「严格入口遇面包屑即拒（`invalid_tree` + 提示核对）」与「显式 `allow_mixed=True` 才放行」之间二选一。当前语义：面包屑只提示，不改变可用性判定（与 §12.3「不得靠一致性等级洗掉」不冲突，但严格入口是否该更严由 P1.6 定） |
+| **N5** | 页目录下的普通子目录（用户自己建的 `drafts/` 之类）被 `scan_page_dirs` 当作页面目录 → `missing_page_meta` 结构错误 | **经理定调：契约字面语义保留**（契约 §2「每个页面目录必须包含 page.json」+「除根 Page 外每个 Page 恰有一个物理父 Page」不区分「用户目录」），**P1.6 在诊断层文档化**：`missing_page_meta` 的提示须写明「若这是你自己的普通目录，请移出 Space 或给它加 page.json」 |
+| **N2** | `_publish_all` 里 `os.makedirs` 失败分支抛 `rejected`（未带已发布前缀）——若此前已有条目发布成功，语义应与发布失败一致（indeterminate） | **P3 记录项（backlog）**：本批 `makedirs` 失败只可能发生在第一个条目（父目录 `_ensure_root` 已建），实际不可达；P1.6/P1.4 统一回执语义时一并处理 |
+| **N3** | 常量分散：`BREADCRUMB_NAME`/`BREADCRUMB_SCHEMA` 在 `backend.py`，`MANUAL_ARCHIVE_NAME` 在 `layout.py`，`WRITE_INDETERMINATE` 在 `errors.py` | **P3 记录项**：命名空间理一遍（物理文件名归 layout、回执码归 errors）后集中导出 |
+| **N6** | `adapters/filesystem/__init__.py` 的 `__all__` 未导出核销轮新增符号（`WRITE_INDETERMINATE`/`STATUS_INDETERMINATE`/`projection_matches`/`BREADCRUMB_*`） | **P3 记录项**：等 N3 定完命名空间后一次性补齐导出，避免现在补了又改 |
+| **N7** | 「前层校验」缺少专门测试钉住（例如 `assign_page_paths` 对 `existing` 的非法路径、`render_space` 对 `locations` 逃逸的拒绝目前靠上层用例间接覆盖） | **P3 记录项**：给 `_safe_parts`/`_assert_safe_relative`/`_file_relative_name` 各补一条直接单测（现有 D1 组已覆盖端到端行为，不是空缺） |
+| **N9** | 文档两处待补句：① `SaveResult.consistency` 的 `per-file-atomic` 未说明「后像校验失败时该标签不成立」；② `inspect().notes` 未提「`readable_planned` 里的名字在 P1.6 前无入口」 | **P3 记录项**：并入 P1.6 文档轮一起写，避免现在就与 P1.6 措辞打架 |
+
+
