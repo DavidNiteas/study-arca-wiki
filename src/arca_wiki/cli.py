@@ -38,8 +38,8 @@ def capabilities() -> tuple[str, dict]:
         "modules": {
             "core": "implemented (P1.2)",
             "adapters.filesystem": "implemented (P1.3)",
-            "store": "planned (P1.4)",
-            "snapshot": "planned (P1.5)",
+            "store": "implemented (P1.4)",
+            "snapshot": "implemented (P1.5)",
         },
     }
 

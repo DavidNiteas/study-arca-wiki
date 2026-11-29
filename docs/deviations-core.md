@@ -172,4 +172,34 @@ D-11 需要 warning 档，而 core 原先把 severity 域钉死为 `error|unreso
 | `Ledger.view()` 每次全量解析 | 单写者 + 显式动作下可接受；若 `sa log` 需要大账本，P1.9 用 SQLite 索引或增量游标 | P1.9 |
 | `FilesystemPins` 的 `added_by` | 01 §2.4 未要求操作者字段；审计字段统一在 P1.6 命令面加（会改 `wiki-pins/v1`，须同步 schema） | P1.6 |
 
+---
 
+# P1.5 · snapshot（语义投影 / JCS / 快照文档 / 三维对账）偏离登记
+
+> 契约基准新增：`契约-Snapshot.md`（主契约：§1 结构/§3 规范化与哈希/§4 对账结果/§7 判例）、
+> `契约-BlockAST.md` §1/§5/§6、`01-目标与设计.md` §2.4/§2.5、`research/tech-deep-dive.md` §1（JCS 选型与实测）。
+> 编号沿用 `P15-n`，与 core 的 `Dn`、P1.3 的 `P13-n`、P1.4 的 `P14-n` 区分。
+
+| 编号 | 内容 | 理由 | 裁决 |
+|---|---|---|---|
+| **P15-1** | `arca-wiki/snapshot/v1` 信封**不内嵌** `recovery_payload` 字段；载荷由 `SnapshotDocument.payload()` 给出（`{snapshot_document, objects}`），`as_view()` 提供带该字段的便利视图但不落盘 | P14-3 的 `snapshot_document` = 「信封在 CAS 里的摘要」；写回信封内部即**自指**（先算摘要才能写字段，写字段又改变摘要）。不内嵌后摘要恒等于**读到字节**的哈希，任何人可复核 | **经理裁 A**（2026-11-29）；`test_snapshot_document.py::test_envelope_has_exact_contract_field_set_and_no_recovery_payload` |
+| **P15-2** | `tree_hash` 输入键集**精确**为 `{space_id,root_page_id,pages,files,relations,aliases}`，多一个键即报 `canonical_semantics_shape` | 契约 §3 只列这六键；`consistency`/`coverage` 混进来会让「同一语义、不同观测证据」算出不同哈希（契约 §1「consistency 不是语义内容」） | 已采纳；`test_canonical.py::test_tree_hash_requires_exact_contract_keys` |
+| **P15-3** | `coverage` 默认 `{"requested":["shelf","content_files","metadata"],"unobserved":[]}`；`consistency` 默认 `{"kind":"mixed","source_revisions":{},"registry_revision":0}` | 本批不采集 `source_revisions`，`mixed` 是开放目录下最诚实的默认（契约 §2）。调用方可显式传 `atomic`/`observed`（纯内存模型应当传 `atomic`） | 已采纳；`unobserved` 机制在 P1.7 互操作才填 |
+| **P15-4** | `wiki-diff/v1` **新增 `metadata_diff` 字段**；其余六列表保持契约语义；每个差异条目带 `dimension` 标签 | 契约 §4 的六个列表没有 metadata 的归属位，而 §7 要求「分开给出书架/内容文件/承诺元信息三项结论」。把标题/别名/Profile 塞进 `structure_diff` 或 `content_diff` 会让列表名与内容不符 | 已采纳（待终审复议）；删掉该字段即退回「元信息差异无归属」 |
+| **P15-5** | 规范化与哈希放 `src/arca_wiki/snapshot/canonical.py`，**不放** `core/`（tech-deep-dive §1.3 的建议位置） | core 的依赖白名单只允许纯 stdlib（`test_architecture.py`），`rfc8785` 是第三方依赖；放进 core 要么改闸门要么把包装层拆两半。snapshot 只依赖 core，方向仍是单向 | 已采纳；`test_snapshot_architecture.py` 钉死「store/adapters 不得 import snapshot」 |
+| **P15-6** | 快照只保存 Plain 页的**派生 AST**；`model_from_semantics` 还原时以 `rich-block/v1` 承载同一 AST | 契约 BlockAST §5 明文「Snapshot 使用派生 AST」，正文 markdown 不在语义投影内。还原成 plain 需要「反推 markdown 再重新解析」，会把有损投影当权威。能力升级（rich）是**可见**的：`diff` 报 `content_profile_changed` | 已采纳；恢复链的恒等证明用全 rich 起点（`test_snapshot_store_integration.py`） |
+| **P15-7** | 文档 page 条目保存**字面 `order`**（诊断），进哈希前换成组内**排名** `order_rank`（同 parent 下按 `(order,page_id)`） | 契约 §1 要求 page 条目含 `order`，§7 要求「语义哈希用同级相对次序，原排序键另作诊断」 | 已采纳；判例第 4 行两条测试钉死 |
+| **P15-8** | 别名在语义层**合表**：`AliasRecord` 与 `page.json.aliases` 合成 `{scope,alias,target}` 一张表（page 别名 scope = `space_id`），三元组相同去重 | P13-2 把两类别名分置两个物理家；语义层若照抄物理分家，「同一旧名解析」会被算成不同语义，判例第 5 行就会漏判 | 已采纳 |
+| **P15-9** | `recovery_payload.objects` = File `sha256` 按文件顺序**保序去重** | P14-3 只说「文档内 blob_manifest 涉及的对象摘要（保序）」，未规定序与去重责任；按文档顺序取最可复现 | 已采纳；写入方仍可再 `put`（幂等） |
+| **P15-10** | `diff` 报告**不序列化** `consistency` 两侧取值；只在「不是 atomic/observed」时进 `consistency_warnings`（`consistency_not_lossless` / `consistency_missing`） | 契约 §1 要求「跨宿主必须分别报告」，但 §4 的输出字段表没有它的位置。本批先在进程内 `DiffResult.consistency` 给出，序列化形状留 P1.7 与互操作报告一起定 | 待 P1.7 定形（届时可能升为正式字段） |
+| **P15-11** | JCS 官方测试向量**不可得**（`rfc8785==0.1.4` wheel 不含 `testdata/`，本机无网络）；固定向量取 RFC 8785 §3.2 与 Appendix B 例子，体量证明改用「1 万随机结构 + 浮点边界」的**双实现互验** | 「照抄来的向量」不能证明实现正确，双实现逐字节比对才是；tech-deep-dive §1.4 的 X5 就是这条 | 已采纳；`test_canonical.py::test_x5_*` |
+| **P15-12** | Native Extension「已声明损失」的判定口径：两侧 `degradations` 都有 `kind` 以 `native_extension` 开头、且 `object_id` 或 `detail` 命中该页 id 的条目 | 契约 §4「必须在 `expected_degradations` 中逐项声明」未给判定式；`wiki-snapshot/v2` 只有 `degradations` 一栏 | 已采纳；P1.7 若引入正式 `expected_degradations` 字段则收窄 |
+
+## P1.5 随批登记（不改码，归 backlog）
+
+| 项 | 内容 | 归属 |
+|---|---|---|
+| `git_commit` 捷径字段 | 01 §2.5 的「FS 后端额外记 `git_commit`」仍未落：它是快照**动作**的 FS 特化（P1.6 生成器顺手记 git commit），且账本是严格读（P14-2），加字段须同步改读侧 | P1.6 |
+| `consistency.source_revisions` | 本批恒 `{}`；适配器侧有 `TreeStamp` 指纹但没有「覆盖窗口内全部对象的单调修订标记」（契约 §2 对 `observed` 的要求） | P1.6 / P1.7 |
+| `gc.canonical_json` 换 JCS | P14-9 已注明等价且 `test_canonical.py` 复核；真正替换要等 store 与 snapshot 的依赖方向定案（当前 store 不得 import snapshot） | P1.9 |
+| `restore` 物理物化 | `model_from_semantics` 只重建语义；物化到工作树（git checkout + CAS 物化）是 P1.6 命令面 | P1.6 |
