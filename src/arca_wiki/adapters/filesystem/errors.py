@@ -1,0 +1,154 @@
+"""adapters 层的报告与拒绝类型（不发明第二套错误码词表）。
+
+- **拒绝**复用 core 的 `CommandRejected`（Adapter 契约 §2 的 `rejected` 分支）：
+  `capability_unsupported` / `invalid_tree` / `revision_conflict` 等都是 forge 词表的值（D8）。
+- **诊断**用 core 的 `Violation`（code/message/object_id/severity）：物理层发现的
+  结构错误也走同一形状，CLI 层不需要为「谁发现的」分叉。
+- **报告**（非结构错误、不能当错误洗掉的观察）用本模块的 `Notice`：**故意**不复用
+  `Violation`——`violation.severity` 的取值域被 core 钉死为 `error|unresolved`，
+  往里塞 `notice` 会让 core 的 `errors()`/`unresolved()` 过滤失效。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from ...core.errors import CommandRejected, Violation
+
+__all__ = [
+    "AdapterRejected",
+    "LoadResult",
+    "Notice",
+    "SaveResult",
+    "StructureError",
+    "notice",
+    "violation",
+]
+
+
+def violation(code: str, message: str, object_id: str = "", severity: str = "error") -> Violation:
+    """物理层诊断（与 core 同形状）。"""
+
+    return Violation(code=code, message=message, object_id=object_id, severity=severity)
+
+
+@dataclass(frozen=True)
+class Notice:
+    """一条观察报告：**不是**结构错误，也不允许被一致性等级洗掉。
+
+    `code` 是机器可判的短名（`duplicate_page_id` / `projection_drift` / `page_missing`…），
+    `subject` 是逻辑 ID 或逻辑相对路径（**不写本机绝对路径**——契约 §8 明确 Binding 不记录
+    本机绝对路径作为规范内容）。
+    """
+
+    code: str
+    message: str
+    subject: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"code": self.code, "message": self.message, "subject": self.subject}
+
+
+def notice(code: str, message: str, subject: str = "") -> Notice:
+    return Notice(code=code, message=message, subject=subject)
+
+
+class AdapterRejected(CommandRejected):
+    """带物理证据的拒绝（沿用 forge 词表的 code）。"""
+
+
+class StructureError(AdapterRejected):
+    """物理树的结构错误：**回执码**用 forge 词表，**诊断码**更具体。
+
+    两层码不是冗余：回执要能直接被 P1.6 映射成退出码（`invalid_tree`），而诊断要能区分
+    「缺正文权威」和「page.json 非法」——否则报告会退化成一句「树非法」。
+    """
+
+    def __init__(
+        self,
+        receipt_code: str,
+        detail_code: str,
+        message: str,
+        *,
+        subject: str = "",
+        hints: tuple[str, ...] = (),
+    ) -> None:
+        super().__init__(receipt_code, message, object_id=subject, hints=hints)
+        self.detail_code = detail_code
+        self.subject = subject
+
+    def to_violation(self) -> Violation:
+        return Violation(
+            code=self.detail_code, message=self.message, object_id=self.subject, severity="error"
+        )
+
+
+#: 结果类型在此声明、在 backend 里装配（避免 layout ↔ backend 的循环导入）
+@dataclass(frozen=True)
+class LoadResult:
+    """一次 `load_space` 的完整结果。
+
+    `model` 为 `None` 表示**拒绝形成有效快照**（例如两个目录带同一 PageId）：
+    契约 §12.1 要求「列出重复位置」，而不是挑一个赢家。
+    """
+
+    space_ref: str
+    model: Any = None
+    page_paths: Any = ()
+    file_paths: Any = ()
+    violations: tuple[Violation, ...] = ()
+    notices: tuple[Notice, ...] = ()
+    consistency: str = "mixed"
+    consistency_reason: str = ""
+
+    @property
+    def errors(self) -> tuple[Violation, ...]:
+        return tuple(item for item in self.violations if item.severity == "error")
+
+    @property
+    def unresolved(self) -> tuple[Violation, ...]:
+        return tuple(item for item in self.violations if item.severity == "unresolved")
+
+    @property
+    def usable(self) -> bool:
+        return self.model is not None and not self.errors
+
+    def codes(self) -> tuple[str, ...]:
+        return tuple(sorted({item.code for item in self.violations} | {item.code for item in self.notices}))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "space_ref": self.space_ref,
+            "usable": self.usable,
+            "consistency": self.consistency,
+            "consistency_reason": self.consistency_reason,
+            "model": self.model.to_dict() if self.model is not None else None,
+            "page_paths": dict(self.page_paths),
+            "file_paths": dict(self.file_paths),
+            "violations": [item.to_dict() for item in self.violations],
+            "notices": [item.to_dict() for item in self.notices],
+        }
+
+
+@dataclass(frozen=True)
+class SaveResult:
+    """一次 `save_space` 的结果（P1.3 全量物化：暂存 → 逐项发布）。"""
+
+    space_ref: str
+    published: tuple[str, ...] = ()
+    removed: tuple[str, ...] = ()
+    notices: tuple[Notice, ...] = ()
+    consistency: str = "mixed"
+    stage_dir: str = ""
+    blob_source: Any = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "space_ref": self.space_ref,
+            "published": list(self.published),
+            "removed": list(self.removed),
+            "notices": [item.to_dict() for item in self.notices],
+            "consistency": self.consistency,
+            "blob_source": list(self.blob_source),
+        }
