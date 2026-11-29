@@ -40,7 +40,10 @@ Parsed 的临时块号（`b1..bn`）**剔除**（契约 §1「临时块号不入
 
 from __future__ import annotations
 
+import copy
 import datetime
+import json
+import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -49,13 +52,18 @@ from ..core.content.alias import AliasRecord
 from ..core.content.file import FileRecord
 from ..core.content.page import PROFILE_PLAIN, PROFILE_RICH, PageRecord
 from ..core.content.relation import RelationRecord
+from ..core.errors import SEVERITY_UNRESOLVED, Violation, errors
+from ..core.space.invariants import validate_space
 from ..core.space.model import SpaceModel, build_space
-from .canonical import loads_checked, semantic_bytes, sha256_hex, tree_hash
+from .canonical import canonical_json, loads_checked, semantic_bytes, sha256_hex, tree_hash
 from .errors import (
+    E_INVALID_TREE,
+    E_SNAPSHOT_EXTENSION,
     E_SNAPSHOT_HASH,
     E_SNAPSHOT_MISSING_FIELD,
     E_SNAPSHOT_SCHEMA,
     E_SNAPSHOT_SHAPE,
+    CanonicalError,
     SnapshotError,
 )
 
@@ -100,6 +108,7 @@ SEMANTICS_KEYS: tuple[str, ...] = (
     "files",
     "relations",
     "aliases",
+    "extensions",
     "coverage",
     "degradations",
     "unresolved",
@@ -115,6 +124,21 @@ PAGE_ENTRY_KEYS: tuple[str, ...] = (
     "content_profile",
     "content",
     "file_ids",
+)
+
+#: Native Extension 条目字段集（P15-15：**不**进 `tree_hash`，单列 extension_hash）
+#:
+#: - `path`：块在页 AST 里的 JSON-pointer 路径（`/blocks/0/children/1`），保留块序位置；
+#: - `payload`：宿主数据的**JCS 文本**（不是映射）——语义投影禁浮点，而宿主 payload
+#:   可能含浮点；转成规范化文本既保真又不把浮点带进文档数值空间；
+#: - `extension_hash`：`SHA256(JCS({extension_type, native_version, payload}))`（契约 §3）。
+EXTENSION_ENTRY_KEYS: tuple[str, ...] = (
+    "page_id",
+    "path",
+    "extension_type",
+    "native_version",
+    "payload",
+    "extension_hash",
 )
 
 #: File 条目字段集（契约 §1；**不保存宿主 token/路径**）
@@ -160,15 +184,108 @@ def _strip_block_ids(node: Any) -> Any:
 
 @dataclass(frozen=True)
 class ContentProjection:
-    """一页正文的 Portable Core 投影 + 派生诊断（契约 BlockAST §5/§7）。"""
+    """一页正文的 Portable Core 投影 + 扩展单列 + 派生诊断（契约 BlockAST §5/§7）。"""
 
     content: Mapping[str, Any]
+    extensions: tuple[Mapping[str, Any], ...] = ()
     degradations: tuple[Mapping[str, Any], ...] = ()
     unresolved: tuple[str, ...] = ()
 
 
+def _extension_record(
+    extension_type: str, native_version: str, payload: Any, *, path: str
+) -> dict[str, Any]:
+    """一条单列扩展记录（契约 §3「Native Extension 单独形成 extension_hash」）。
+
+    payload 用 `canonical_json`（JCS，允许浮点）——它是宿主数据，不是语义投影；
+    越界整数/非有限浮点/孤立代理/不可 JSON 化的类型仍由 JCS 拒绝（fail-closed，不静默丢）。
+    """
+
+    try:
+        payload_text = canonical_json(payload).decode("utf-8")
+        digest = sha256_hex(
+            canonical_json(
+                {
+                    "extension_type": extension_type,
+                    "native_version": native_version,
+                    "payload": payload,
+                }
+            )
+        )
+    except CanonicalError as exc:
+        raise SnapshotError(
+            E_SNAPSHOT_EXTENSION, f"Native Extension payload 不可规范化（{extension_type}）：{exc}"
+        ) from exc
+    return {
+        "path": path,
+        "extension_type": extension_type,
+        "native_version": native_version,
+        "payload": payload_text,
+        "extension_hash": digest,
+    }
+
+
+def _split_extensions(node: Any, path: str = "", records: list[dict[str, Any]] | None = None) -> tuple[Any, list[dict[str, Any]]]:
+    """把 `native_extension` 块从 Portable Core 中剥出，按块路径单列（契约 §3 边界）。
+
+    `path` 是 JSON-pointer 形态的块位置（`/blocks/0/children/1`），因此「扩展块的存在、
+    顺序与位置」仍可从 `extensions` 复原，而 payload **不进** Portable Core 哈希。
+    `fallback` 是展示用替身（BlockAST §4「不替代 canonical」），随块一起剥离、不入文档。
+    """
+
+    records = [] if records is None else records
+    if isinstance(node, list):
+        core: list[Any] = []
+        for index, item in enumerate(node):
+            child_path = f"{path}/{index}"
+            if isinstance(item, Mapping) and item.get("type") == "native_extension":
+                payload = item.get("payload")
+                records.append(
+                    _extension_record(
+                        str(item.get("extension_type") or ""),
+                        str(item.get("native_version") or ""),
+                        {} if payload is None else payload,
+                        path=child_path,
+                    )
+                )
+                continue
+            cleaned, _ = _split_extensions(item, child_path, records)
+            core.append(cleaned)
+        return core, records
+    if isinstance(node, Mapping):
+        out: dict[str, Any] = {}
+        for key, value in node.items():
+            if isinstance(value, (list, Mapping)):
+                cleaned, _ = _split_extensions(value, f"{path}/{key}", records)
+                out[key] = cleaned
+            else:
+                out[key] = value
+        return out, records
+    return node, records
+
+
+def _as_block_dict(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """扩展条目 → `wiki-content/v1` 的 native_extension 块（还原方向用）。"""
+
+    return {
+        "type": "native_extension",
+        "extension_type": raw["extension_type"],
+        "native_version": raw["native_version"],
+        "payload": loads_extension_payload(raw["payload"]),
+    }
+
+
+def loads_extension_payload(text: str) -> Any:
+    """把单列保存的 payload 文本读回宿主对象（JCS 文本，允许浮点）。"""
+
+    return json.loads(text)
+
+
 def content_projection(record: PageRecord) -> ContentProjection:
-    """Page → `wiki-content/v1` 规范化 AST（Plain 走派生解析、Rich 直接取权威 AST）。"""
+    """Page → `wiki-content/v1` 规范化 AST（Plain 走派生解析、Rich 直接取权威 AST）。
+
+    Native Extension 块从 Portable Core 中剥出、单列进 `extensions`（P2-1 / P15-15）。
+    """
 
     if record.content_profile == PROFILE_RICH:
         if not isinstance(record.content, ast.Document):
@@ -176,7 +293,8 @@ def content_projection(record: PageRecord) -> ContentProjection:
                 E_SNAPSHOT_SHAPE,
                 f"rich 页 {record.page_id} 的 content 不是 ast.Document：{type(record.content).__name__}",
             )
-        return ContentProjection(content=ast.document_to_dict(record.content))
+        core, extensions = _split_extensions(ast.document_to_dict(record.content))
+        return ContentProjection(content=core, extensions=tuple(extensions))
     if record.content_profile == PROFILE_PLAIN:
         if not isinstance(record.content, str):
             raise SnapshotError(
@@ -184,8 +302,10 @@ def content_projection(record: PageRecord) -> ContentProjection:
                 f"plain 页 {record.page_id} 的 content 不是 str：{type(record.content).__name__}",
             )
         result = ast.convert_markdown(record.content)
+        core, extensions = _split_extensions(_strip_block_ids(ast.document_to_dict(result.document)))
         return ContentProjection(
-            content=_strip_block_ids(ast.document_to_dict(result.document)),
+            content=core,
+            extensions=tuple(extensions),
             degradations=tuple(
                 {"kind": item.kind, "detail": item.detail, "line": item.line}
                 for item in result.degradations
@@ -256,17 +376,63 @@ def alias_entries(model: SpaceModel) -> list[dict[str, Any]]:
     ]
 
 
-def _order_ranks(entries: Sequence[Mapping[str, Any]]) -> dict[str, int]:
-    """同级组内排名：同一 parent 下按 `(order, page_id)` 升序的名次（契约 §7）。"""
+_ORDER_RE = re.compile(r"^\d{6}$")
+
+
+def _path_segments(path: str) -> list[Any]:
+    """JSON-pointer 路径 → 段序列（`/blocks/0/children/1` → `["blocks", 0, "children", 1]`）。"""
+
+    segments: list[Any] = []
+    for part in str(path).split("/"):
+        if not part:
+            continue
+        segments.append(int(part) if part.isdigit() else part)
+    return segments
+
+
+def _path_sort_key(path: str) -> tuple[tuple[int, int, str], ...]:
+    """路径排序键：同一父列表内按**数字**索引升序（字符串序会把 10 排到 2 前面）。"""
+
+    return tuple(
+        (0, segment, "") if isinstance(segment, int) else (1, 0, segment)
+        for segment in _path_segments(path)
+    )
+
+
+def _require_order(value: Any, page_id: str) -> str:
+    """`order` 必须是六位非负整数字符串（契约 Page与File §2），否则拒收。"""
+
+    if not isinstance(value, str) or not _ORDER_RE.match(value):
+        raise SnapshotError(
+            E_SNAPSHOT_SHAPE,
+            f"页 {page_id} 的 order 必须是六位非负整数字符串：{value!r}"
+            "（外来文档/手写模型常见形态外错误，不接受排序键字面值比较）",
+        )
+    return value
+
+
+def order_ranks(entries: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    """同级组内排名：同一 parent 下按 `(order, page_id)` 升序的名次（契约 §7）。
+
+    **全仓唯一实现**（P3-6）：`document.snapshot_semantics`/`project_semantics` 与
+    `diff._ranks` 都走这里，避免两份排序口径漂移。
+
+    `order` 形态非法（整数、None、非六位串）一律 `SnapshotError`（P3-1）：
+    「9」与「10」按字面比会把次序排反，而语义哈希必须反映**可观察先后**。
+    """
 
     groups: dict[Any, list[Mapping[str, Any]]] = {}
     for entry in entries:
+        if not isinstance(entry, Mapping):
+            raise SnapshotError(E_SNAPSHOT_SHAPE, f"page 条目必须是映射：{type(entry).__name__}")
+        page_id = str(entry.get("page_id") or "")
+        _require_order(entry.get("order"), page_id)
         groups.setdefault(entry.get("parent_id"), []).append(entry)
     ranks: dict[str, int] = {}
     for group in groups.values():
-        ordered = sorted(group, key=lambda item: (str(item.get("order") or ""), str(item.get("page_id") or "")))
+        ordered = sorted(group, key=lambda item: (str(item["order"]), str(item["page_id"])))
         for index, item in enumerate(ordered):
-            ranks[str(item.get("page_id"))] = index
+            ranks[str(item["page_id"])] = index
     return ranks
 
 
@@ -321,6 +487,27 @@ def _normalize_coverage(coverage: Mapping[str, Any] | None) -> dict[str, Any]:
     return {"requested": [str(item) for item in requested], "unobserved": [dict(item) if isinstance(item, Mapping) else item for item in unobserved]}
 
 
+def validate_model_for_snapshot(model: SpaceModel) -> tuple[Violation, ...]:
+    """`SpaceModel` 的快照前置校验（P2-3）：结构错误即拒收，未解析引用照实登记。
+
+    - **error 级** Violation（单根/父悬空/环/不可达/同级 order 冲突/file_ids 悬空/
+      归属不一致/重复 relation_id/同 scope alias 冲突…）→ 抛 `SnapshotError`
+      （`invalid_tree` 语义：不能对一棵自相矛盾的树签发无损凭证）；
+    - **unresolved 级**（Relation 端点、alias 目标指向不存在对象）→ 收集返回，由调用方
+      写进快照 `unresolved`（契约 Adapter §2「不可读不等于不存在」；`diff` 侧一律 unproven）。
+    """
+
+    found = validate_space(model)
+    blocking = errors(found)
+    if blocking:
+        detail = "; ".join(f"{item.code}: {item.message}" for item in blocking[:5])
+        raise SnapshotError(
+            E_INVALID_TREE,
+            f"Space 结构不合法，拒绝签发快照（{len(blocking)} 项）：{detail}",
+        )
+    return tuple(item for item in found if item.severity == SEVERITY_UNRESOLVED)
+
+
 def snapshot_semantics(
     model: SpaceModel,
     *,
@@ -333,18 +520,30 @@ def snapshot_semantics(
 
     排序：pages 按 page_id 字典序 / files 按 file_id / relations 按 relation_id /
     aliases 按 (scope, alias, target)。数组顺序是**语义**（对象顺序），不是装饰。
+
+    前置：`validate_model_for_snapshot`（结构错误拒收；未解析引用并入 `unresolved`）。
+    扩展（Native Extension）单列进 `extensions`，**不参与** `tree_hash`（P15-15）。
     """
+
+    for item in validate_model_for_snapshot(model):
+        unresolved = (*unresolved, {"object_id": item.object_id, "code": item.code, "detail": item.message})
 
     pages: list[dict[str, Any]] = []
     derived: list[dict[str, Any]] = []
     unresolved_refs: list[Any] = []
+    extensions: list[dict[str, Any]] = []
     for record in sorted(model.pages.values(), key=lambda item: item.page_id):
         projection = content_projection(record)
         pages.append(page_entry(record, projection))
+        for item in projection.extensions:
+            extensions.append({"page_id": record.page_id, **dict(item)})
         for item in projection.degradations:
             derived.append({**dict(item), "object_id": record.page_id})
         for reference in projection.unresolved:
             unresolved_refs.append({"page_id": record.page_id, "reference": reference})
+
+    extensions.sort(key=lambda item: (item["page_id"], _path_sort_key(item["path"])))
+    ordered_extensions = [{key: item[key] for key in EXTENSION_ENTRY_KEYS} for item in extensions]
 
     files = [file_entry(record) for record in sorted(model.files.values(), key=lambda item: item.file_id)]
     relations = [
@@ -361,6 +560,7 @@ def snapshot_semantics(
         "files": files,
         "relations": relations,
         "aliases": alias_entries(model),
+        "extensions": ordered_extensions,
         "coverage": _normalize_coverage(coverage),
         "degradations": [*derived, *(dict(item) for item in degradations)],
         "unresolved": [*unresolved_refs, *(item for item in unresolved)],
@@ -400,7 +600,7 @@ def project_semantics(semantics: Mapping[str, Any]) -> dict[str, Any]:
         if not isinstance(entry, Mapping):
             raise SnapshotError(E_SNAPSHOT_SHAPE, "pages 条目必须是映射")
         _require_keys(entry, PAGE_ENTRY_KEYS, f"page {entry.get('page_id')!r}")
-    ranks = _order_ranks(raw_pages)
+    ranks = order_ranks(raw_pages)
 
     pages: list[dict[str, Any]] = []
     for entry in sorted(raw_pages, key=lambda item: str(item["page_id"])):
@@ -639,36 +839,71 @@ def snapshot_document(
 # ---------------------------------------------------------------------------
 
 
+#: 还原产物的修订占位值。`revision` 不进语义投影（P13-4 派生修订），还原时给一个
+#: **非空哨兵**（记录层要求 revision 非空），它不会影响任何哈希或对账结论。
+RESTORED_REVISION = "rev-snapshot"
+
+
+def _insert_extensions(content: Mapping[str, Any], records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """把单列的扩展按块路径插回 AST（还原方向；`fallback` 不入文档，BlockAST §4）。"""
+
+    data = copy.deepcopy(dict(content))
+    for record in sorted(records, key=lambda item: _path_sort_key(item["path"])):
+        segments = _path_segments(record["path"])
+        if not segments or not isinstance(segments[-1], int):
+            raise SnapshotError(E_SNAPSHOT_SHAPE, f"扩展 path 形态非法：{record.get('path')!r}")
+        target: Any = data
+        for segment in segments[:-1]:
+            target = target[segment]
+        if not isinstance(target, list):
+            raise SnapshotError(
+                E_SNAPSHOT_SHAPE, f"扩展 path 指向的不是块数组：{record.get('path')!r}"
+            )
+        target.insert(int(segments[-1]), _as_block_dict(record))
+    return data
+
+
 def model_from_semantics(semantics: Mapping[str, Any]) -> SpaceModel:
     """从语义投影重建 `SpaceModel`（**只重建语义**，不碰物理世界）。
 
     口径（契约 BlockAST §5 + 本批边界）：
 
-    - 每页正文还原为 `rich-block/v1` + 投影里的 AST。Plain 页在快照里只有**派生 AST**
-      （正文权威 markdown 不在语义投影内），因此还原后以 rich 承载同一 AST——这是
-      **能力升级而非内容损失**，`diff` 会在 metadata 维报 `content_profile_changed`。
+    - 每页正文还原为 `rich-block/v1` + 投影里的 AST；Native Extension 按 `path` 插回原位
+      （payload 从 JCS 文本读回；`fallback` 是展示替身，不重建）。
+    - Plain 页在快照里只有**派生 AST**（正文权威 markdown 不在语义投影内），因此还原后以
+      rich 承载同一 AST——这是**能力升级而非内容损失**，`diff` 按「plain→rich 预期升级」
+      处理（P2-4 / P15-16）：不算元信息差异，也不阻断等价。
     - `revision` 不进语义投影（P13-4 派生修订），还原时置空串；`locations` 不可重建
-      （宿主物理事实），给 `locations_note` 说明字节须按 `sha256` 从 CAS 物化。
+      （宿主物理事实），给 `locations_note` 说明字节须按 `sha256` 从 CAS 物化；
+      `projected` 同理不继承（始终 False，P15-14）。
     """
 
     schema = semantics.get("schema")
     if schema != SEMANTICS_SCHEMA:
         raise SnapshotError(E_SNAPSHOT_SCHEMA, f"semantics.schema 必须是 {SEMANTICS_SCHEMA}，实际 {schema!r}")
 
+    by_page: dict[str, list[Mapping[str, Any]]] = {}
+    for record in semantics.get("extensions") or ():
+        if not isinstance(record, Mapping):
+            raise SnapshotError(E_SNAPSHOT_SHAPE, "extensions 条目必须是映射")
+        _require_keys(record, EXTENSION_ENTRY_KEYS, f"extension {record.get('path')!r}")
+        by_page.setdefault(str(record["page_id"]), []).append(record)
+
     pages: list[PageRecord] = []
     for entry in semantics.get("pages") or ():
-        document = ast.document_from_dict(entry["content"])
+        page_id = str(entry["page_id"])
+        content = _insert_extensions(entry["content"], by_page.get(page_id, ()))
         pages.append(
             PageRecord(
-                page_id=str(entry["page_id"]),
+                page_id=page_id,
                 parent_id=entry["parent_id"],
                 order=str(entry["order"]),
                 title=str(entry["title"]),
                 content_profile=PROFILE_RICH,
-                content=document,
+                content=ast.document_from_dict(content),
                 file_ids=tuple(entry.get("file_ids") or ()),
                 aliases=(),
-                revision="",
+                revision=RESTORED_REVISION,
             )
         )
     files = [
@@ -680,7 +915,7 @@ def model_from_semantics(semantics: Mapping[str, Any]) -> SpaceModel:
             size=int(entry["size"]),
             sha256=str(entry["sha256"]),
             locations=(),
-            revision="",
+            revision=RESTORED_REVISION,
             locations_note="snapshot 还原：字节按 sha256 从 CAS 物化",
         )
         for entry in semantics.get("files") or ()
@@ -706,7 +941,7 @@ def model_from_semantics(semantics: Mapping[str, Any]) -> SpaceModel:
         files=files,
         relations=relations,
         aliases=aliases,
-        revision="",
+        revision=RESTORED_REVISION,
     )
 
 

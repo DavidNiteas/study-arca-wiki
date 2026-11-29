@@ -39,9 +39,12 @@ from .document import (
     CONSISTENCY_MIXED,
     CONSISTENCY_OBSERVED,
     DIMENSIONS,
+    PROFILE_PLAIN,
+    PROFILE_RICH,
     SEMANTICS_SCHEMA,
     SNAPSHOT_SCHEMA,
     SnapshotDocument,
+    order_ranks,
 )
 from .errors import E_DIFF_INPUT, E_SNAPSHOT_SCHEMA, SnapshotError
 
@@ -66,7 +69,12 @@ _PROVING_KINDS = (CONSISTENCY_ATOMIC, CONSISTENCY_OBSERVED)
 
 @dataclass(frozen=True)
 class DiffResult:
-    """一次对账的完整结论（`to_dict()` 即 `wiki-diff/v1` 报告正文）。"""
+    """一次对账的完整结论（`to_dict()` 即 `wiki-diff/v1` 报告正文）。
+
+    `expected_degradations` / `extensions_diff` 是**进程内**的审计信息（不序列化）：
+    它们记录「预期内的损失」（plain→rich 能力升级、双方已逐项声明的扩展差异），
+    不阻断等价；契约 §4 的字段表没有它们的位置（见 P15-10 / P15-13）。
+    """
 
     equivalent: bool
     overall: str
@@ -81,6 +89,8 @@ class DiffResult:
     semantic_hash_a: str | None = None
     semantic_hash_b: str | None = None
     consistency: Mapping[str, str] = field(default_factory=dict)
+    expected_degradations: tuple[dict[str, Any], ...] = ()
+    extensions_diff: tuple[dict[str, Any], ...] = ()
 
     # -- 便捷读取 ----------------------------------------------------------
     def dimension(self, name: str) -> str:
@@ -148,29 +158,35 @@ def _semantic_hash_of(value: Any) -> str | None:
 # ---------------------------------------------------------------------------
 
 
-def _split_extensions(node: Any) -> tuple[Any, list[Any]]:
-    """把 `native_extension` 块从 Portable Core 中剥离，另得扩展清单。"""
+def _strip_inline_extensions(node: Any) -> Any:
+    """防御性剥离：若外部文档把 `native_extension` 块留在正文里，比较前先剔掉。
+
+    本库自己生成的投影里扩展已单列（`semantics.extensions`），这里只防「外部导入的
+    文档混入」——Portable Core 的口径必须与来源无关。
+    """
 
     if isinstance(node, list):
-        core: list[Any] = []
-        extensions: list[Any] = []
-        for item in node:
-            if isinstance(item, Mapping) and item.get("type") == "native_extension":
-                extensions.append(dict(item))
-                continue
-            cleaned, found = _split_extensions(item)
-            core.append(cleaned)
-            extensions.extend(found)
-        return core, extensions
+        return [
+            _strip_inline_extensions(item)
+            for item in node
+            if not (isinstance(item, Mapping) and item.get("type") == "native_extension")
+        ]
     if isinstance(node, Mapping):
-        out: dict[str, Any] = {}
-        extensions = []
-        for key, value in node.items():
-            cleaned, found = _split_extensions(value)
-            out[key] = cleaned
-            extensions.extend(found)
-        return out, extensions
-    return node, []
+        return {key: _strip_inline_extensions(value) for key, value in node.items()}
+    return node
+
+
+def _extension_index(semantics: Mapping[str, Any]) -> dict[str, tuple[tuple[str, str], ...]]:
+    """page_id → 该页扩展的 ((path, extension_hash), …)（按 path 排序）。"""
+
+    index: dict[str, list[tuple[str, str]]] = {}
+    for item in semantics.get("extensions") or ():
+        if not isinstance(item, Mapping):
+            continue
+        index.setdefault(str(item.get("page_id") or ""), []).append(
+            (str(item.get("path") or ""), str(item.get("extension_hash") or ""))
+        )
+    return {page_id: tuple(sorted(records)) for page_id, records in index.items()}
 
 
 def _digest(value: Any) -> str:
@@ -178,19 +194,23 @@ def _digest(value: Any) -> str:
 
 
 def _ranks(semantics: Mapping[str, Any]) -> dict[str, int]:
-    groups: dict[Any, list[Mapping[str, Any]]] = {}
-    for entry in semantics.get("pages") or ():
-        groups.setdefault(entry.get("parent_id"), []).append(entry)
-    ranks: dict[str, int] = {}
-    for group in groups.values():
-        ordered = sorted(group, key=lambda item: (str(item.get("order") or ""), str(item.get("page_id") or "")))
-        for index, item in enumerate(ordered):
-            ranks[str(item.get("page_id"))] = index
-    return ranks
+    """同级排名（与 `document.order_ranks` 同一实现，P3-6）。"""
+
+    return order_ranks(list(semantics.get("pages") or ()))
 
 
 def _declared_extension_loss(semantics: Mapping[str, Any], page_id: str) -> bool:
-    """该快照是否**逐项声明**了「本页扩展能力缺失/不同」的降级（契约 §4）。"""
+    """该快照是否**逐项声明**了「本页扩展能力缺失/不同」的降级（契约 §4，P2-2）。
+
+    判定口径（P15-12 修订）：
+
+    - `degradations[].kind` 必须以 `native_extension` 开头；
+    - 目标页**精确匹配**：`object_id == page_id`，或结构化字段
+      `pages: [page_id, …]` 里含该 id。
+
+    **不做 detail 子串匹配**：`page_a1` 的声明曾因 `"page_a" in "page_a1 …"` 被顶给
+    `page_a`，把未声明的损失洗成已声明。detail 只给人看，不参与判定。
+    """
 
     for item in semantics.get("degradations") or ():
         if not isinstance(item, Mapping):
@@ -198,9 +218,10 @@ def _declared_extension_loss(semantics: Mapping[str, Any], page_id: str) -> bool
         kind = str(item.get("kind") or "")
         if not kind.startswith("native_extension"):
             continue
-        object_id = str(item.get("object_id") or "")
-        detail = str(item.get("detail") or "")
-        if object_id == page_id or page_id in detail:
+        if str(item.get("object_id") or "") == page_id:
+            return True
+        pages = item.get("pages")
+        if isinstance(pages, (list, tuple)) and any(str(entry) == page_id for entry in pages):
             return True
     return False
 
@@ -236,6 +257,7 @@ def diff(left: Any, right: Any) -> DiffResult:
     files: list[dict[str, Any]] = []
     relations: list[dict[str, Any]] = []
     unexpected: list[dict[str, Any]] = []
+    expected: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
 
     # -- 一致性证据（不是语义内容，但必须分别报告；mixed 不得作为无损依据）--
@@ -301,6 +323,20 @@ def diff(left: Any, right: Any) -> DiffResult:
         )
 
     # -- 空间与根 ---------------------------------------------------------
+    # spec_version：版本不同的两份投影不可直接按字段比（P3-2）
+    spec_a = str(a.get("spec_version") or "")
+    spec_b = str(b.get("spec_version") or "")
+    spec_mismatch = spec_a != spec_b
+    if spec_mismatch:
+        warnings.append(
+            {
+                "code": "spec_version_mismatch",
+                "a": spec_a,
+                "b": spec_b,
+                "detail": "语义投影 spec_version 不一致：字段含义无法对齐，只能报未证明",
+            }
+        )
+
     if a.get("space_id") != b.get("space_id"):
         structure.append(
             {
@@ -368,20 +404,32 @@ def diff(left: Any, right: Any) -> DiffResult:
                 }
             )
         if ea.get("content_profile") != eb.get("content_profile"):
-            metadata.append(
-                {
-                    "kind": "content_profile_changed",
-                    "dimension": DIMENSION_METADATA,
-                    "page_id": page_id,
-                    "before": ea.get("content_profile"),
-                    "after": eb.get("content_profile"),
-                }
-            )
+            if ea.get("content_profile") == PROFILE_PLAIN and eb.get("content_profile") == PROFILE_RICH:
+                # P2-4 / P15-16：快照只保存 Plain 的派生 AST，还原必然以 rich 承载同一 AST。
+                # plain→rich 是**预期内的能力升级**（不丢内容、不阻断等价）；rich→plain 不是。
+                expected.append(
+                    {
+                        "kind": "content_profile_upgrade",
+                        "dimension": DIMENSION_METADATA,
+                        "page_id": page_id,
+                        "before": ea.get("content_profile"),
+                        "after": eb.get("content_profile"),
+                        "detail": "plain→rich：快照语义不含正文 markdown，还原以派生 AST 承载",
+                    }
+                )
+            else:
+                metadata.append(
+                    {
+                        "kind": "content_profile_changed",
+                        "dimension": DIMENSION_METADATA,
+                        "page_id": page_id,
+                        "before": ea.get("content_profile"),
+                        "after": eb.get("content_profile"),
+                    }
+                )
 
-        core_a, extensions_a = _split_extensions(ea.get("content"))
-        core_b, extensions_b = _split_extensions(eb.get("content"))
-        core_digest_a = _digest(core_a)
-        core_digest_b = _digest(core_b)
+        core_digest_a = _digest(_strip_inline_extensions(ea.get("content")))
+        core_digest_b = _digest(_strip_inline_extensions(eb.get("content")))
         if core_digest_a != core_digest_b:
             content.append(
                 {
@@ -392,20 +440,6 @@ def diff(left: Any, right: Any) -> DiffResult:
                     "after": core_digest_b,
                 }
             )
-        extension_digest_a = _digest(extensions_a)
-        extension_digest_b = _digest(extensions_b)
-        if extension_digest_a != extension_digest_b:
-            declared = _declared_extension_loss(a, page_id) and _declared_extension_loss(b, page_id)
-            if not declared:
-                unexpected.append(
-                    {
-                        "code": "native_extension_undeclared",
-                        "page_id": page_id,
-                        "before": extension_digest_a,
-                        "after": extension_digest_b,
-                        "detail": "Native Extension 差异未在两侧 degradations 中逐项声明（契约 §4）",
-                    }
-                )
 
         if list(ea.get("file_ids") or ()) != list(eb.get("file_ids") or ()):
             files.append(
@@ -415,6 +449,45 @@ def diff(left: Any, right: Any) -> DiffResult:
                     "page_id": page_id,
                     "before": list(ea.get("file_ids") or ()),
                     "after": list(eb.get("file_ids") or ()),
+                }
+            )
+
+    # -- Native Extension：单列 extension_hash 比对（契约 §3 边界）----------
+    # 扩展不进 Portable Core、不进 tree_hash：已声明 ⇒ 只记审计、不阻断等价（P2-1）。
+    ext_a = _extension_index(a)
+    ext_b = _extension_index(b)
+    extensions_diff: list[dict[str, Any]] = []
+    for page_id in sorted(set(ext_a) | set(ext_b)):
+        before = ext_a.get(page_id, ())
+        after = ext_b.get(page_id, ())
+        if before == after:
+            continue
+        extensions_diff.append(
+            {
+                "kind": "extensions_changed",
+                "dimension": DIMENSION_CONTENT,
+                "page_id": page_id,
+                "before": [digest for _, digest in before],
+                "after": [digest for _, digest in after],
+            }
+        )
+        if _declared_extension_loss(a, page_id) and _declared_extension_loss(b, page_id):
+            expected.append(
+                {
+                    "kind": "native_extension_declared",
+                    "dimension": DIMENSION_CONTENT,
+                    "page_id": page_id,
+                    "detail": "两侧 degradations 已逐项声明本页扩展能力差异（契约 §4）",
+                }
+            )
+        else:
+            unexpected.append(
+                {
+                    "code": "native_extension_undeclared",
+                    "page_id": page_id,
+                    "before": [digest for _, digest in before],
+                    "after": [digest for _, digest in after],
+                    "detail": "Native Extension 差异未在两侧 degradations 中逐项声明（契约 §4）",
                 }
             )
 
@@ -573,6 +646,7 @@ def diff(left: Any, right: Any) -> DiffResult:
         or unexpected
         or unresolved_a
         or unresolved_b
+        or spec_mismatch
     ):
         overall = UNPROVEN
     else:
@@ -592,6 +666,8 @@ def diff(left: Any, right: Any) -> DiffResult:
         semantic_hash_a=_semantic_hash_of(left),
         semantic_hash_b=_semantic_hash_of(right),
         consistency=kinds,
+        expected_degradations=tuple(expected),
+        extensions_diff=tuple(extensions_diff),
     )
 
 

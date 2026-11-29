@@ -29,6 +29,8 @@ E_SNAPSHOT_SCHEMA = "snapshot_schema_unsupported"
 E_SNAPSHOT_MISSING_FIELD = "snapshot_missing_field"
 E_SNAPSHOT_SHAPE = "snapshot_semantics_shape"
 E_SNAPSHOT_HASH = "snapshot_semantic_hash_mismatch"
+E_SNAPSHOT_EXTENSION = "snapshot_extension_payload"
+E_INVALID_TREE = "invalid_tree"
 E_DIFF_INPUT = "snapshot_diff_input"
 
 
@@ -55,11 +57,13 @@ __all__ = [
     "E_DUPLICATE_KEY",
     "E_FLOAT_IN_SEMANTICS",
     "E_INVALID_NUMBER",
+    "E_INVALID_TREE",
     "E_KEY_NOT_STRING",
     "E_NOT_UTF8",
     "E_NUMBER_NOT_INTEGER",
     "E_NUMBER_OUT_OF_RANGE",
     "E_SEMANTICS_SHAPE",
+    "E_SNAPSHOT_EXTENSION",
     "E_SNAPSHOT_HASH",
     "E_SNAPSHOT_MISSING_FIELD",
     "E_SNAPSHOT_SCHEMA",
