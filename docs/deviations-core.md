@@ -231,3 +231,46 @@ D-11 需要 warning 档，而 core 原先把 severity 域钉死为 `error|unreso
   `test_content_profile_change_is_metadata_difference` → `…_plain_to_rich_is_expected_upgrade`（另加 rich→plain 反例）、
   `test_declared_native_extension_difference_is_not_unexpected` → `…_keeps_diff_equal_and_semantic_hash_identical`、
   `test_x5_oracle_agreement_on_random_structures_and_float_boundaries` → `test_x5_oracle_agreement_on_400k_floats` + `test_x5b_…_with_pua_keys`。
+
+---
+
+# P1.6 · CLI 命令面 + 前置遗留清偿 偏离登记
+
+> 契约基准新增：`01-目标与设计.md` §2.4/§2.5/§2.6（显式版本法 / 快照原语 / L2 双层握手）、
+> `02-施工路线图.md` P1.6 行、forge `typer_ext.py`/`protocol.py`（回执与退出码惯法）。
+> 编号沿用 `P16-n`。
+
+## 前置遗留清偿（七项，全部按经理裁定落地）
+
+| # | 项 | 裁定与实现 | 落点 / 测试 |
+|---|---|---|---|
+| 1 | P1.4 anomaly severity | `ledger_active_order_anomaly` 从 `_ERROR_ISSUES` 移入 `_WARNING_ISSUES`：**非对齐压缩是合法历史形态**，顺序异常只是「活跃序列按 seq 重排」的描述，不是链条损坏 | `ledger.py`；`test_ledger.py::test_issue_severity_mapping_*`、`test_compress_non_aligned_range_*` |
+| 2 | P1.3-N4 prune 保留目录 | **保持保留（用户文件优先），诊断升级**：`prune_dir_kept` 从 `Notice` 改为 `SaveResult.violations` 里的 **error 级 `Violation`**，消息写明「含非受管条目、已保留、下游会 missing_page_meta、确认是垃圾请手工删除」 | `backend.py::_prune_empty_dirs`、`errors.py::SaveResult.violations`；`test_backend.py::test_n4_prune_dir_with_untracked_entries_is_kept_as_error_diagnosis` |
+| 3 | P1.3-N8 严格入口 | `load_space_model` 检测 `post_publish_mixed_state` 面包屑 → 抛 `AdapterRejected(code=invalid_tree, status=indeterminate)`；成功一次 `save_space` 清除面包屑后放行 | `backend.py::load_space_model`；`test_backend.py::test_n8_strict_entry_*`（拒 / 清后放行） |
+| 4 | P1.5 resolver 误报 | rich 页的 `block:` 锚点改判**权威内容**（`ast.contains_block`，与 `validate_space` 同口径）；plain 页保持现行为（派生块号不承诺跨编辑稳定）。先红后绿见交付报告 | `snapshot/document.py::_reference_resolver`；`test_snapshot_document.py::test_plain_link_to_rich_extension_anchor_is_not_unresolved` |
+| 5 | P1.4-D-8 | `PinTarget(kind=snapshot)` 复用账本形态 `SNAP_ID_RE`（`ledger.py` 提升为公开常量 + `is_snap_id()`），不放过账本永远认不出的 id | `store/ledger.py`、`store/pins.py`；`test_pins.py::test_snapshot_target_rejects_ledger_incompatible_id` |
+| 6 | P1.4-D-10 | `space init` 与 `save_space` 落盘 Space 级 `.gitignore`（只忽略 `.wiki/objects/`、`.wiki/trash/`、`.wiki/.stage-*`）；**已有文件不覆盖** | `layout.ensure_space_gitignore`、`backend.init_space/save_space`；`test_backend.py::test_d10_*`（2 条） |
+| 7 | P1.4-D-13 | `CasStore.copy_out(digest, target)` 读侧流式：源对象分块读出、目标同目录暂存 + `os.replace`、失败不留半个文件；FS 实现让目标经 `fsops` 防护并**拒绝写进 `.wiki/objects|trash`** | `store/cas.py`、`store/fs_impl.py`；`test_store_fs.py::test_copy_out_*`（正常 / 2 MiB 分块 / 越界目标拒） |
+
+## P1.6 新增落地口径
+
+| 编号 | 内容 | 理由 |
+|---|---|---|
+| **P16-1** | 命令面 19 条（space/page/content/file/verify/snapshot/gc/pin），全部 `@receipt_command` + 单行 JSON stdout；用法错误经 `run_app` 映射退出码 3 | forge 惯法；MCP 桥将按同一 typer 面派生（本批不做 MCP） |
+| **P16-2** | 错误码映射（域内细节码 → forge 词表）：`PinNotFound → pin_conflict`（details.missing=true）、`PlanStale → plan_mismatch`、`PlanProblems → invalid_tree`、`GcApplyIncomplete → io_error + status=partial`、`ledger_parent_mismatch/duplicate_snapshot → snapshot_conflict`、`ledger_unknown_snapshot → snapshot_not_found`、`snapshot_semantic_hash_mismatch → object_corrupt`、`snapshot_schema_unsupported → schema_unsupported`、其余域内码按语义落 `invalid_tree` / `usage_error` / `io_error`。**forge 词表本批不增删**（冻结 32 项） | 02 P1.6「错误码全集冻结」：只做映射、不改词表；词表没有 `pin_not_found` 这类粒度，用 `pin_conflict + missing` 表达「目标不在表里」 |
+| **P16-3** | `capabilities` 增 `commands` 与 `irreversible`（gc apply / gc purge / pin remove）：MCP 桥派生时按该清单排除不可逆动作 | 01 §2.6「不可逆动作不进 MCP 面」前置参数化 |
+| **P16-4** | `snapshot create` 的账本 `trigger` = `{"kind":"command","label":...}` 的紧凑 JSON 文本（≤200 字符，label ≤160）；**库不自动打快照** | 显式版本法；trigger 是账本自由文本字段（P14-18） |
+| **P16-5** | `snapshot create` 在严格入口之后**再读一次** `load_space` 取一致性等级（不进语义哈希） | 严格入口只返回模型、不返回 `LoadResult`；两次扫描的代价远小于在 CLI 复制一份严格判定（会漂移） |
+| **P16-6** | `pin remove --target` 的 kind **按主表推断**（先查 object 再查 snapshot，均无则拒绝），不新增 `--kind` | 单一参数即可覆盖两类目标；主表是权威，推断不产生歧义 |
+| **P16-7** | `readable_implemented` 随命令面升级：`get_page` / `read_content` / `get_file` / `list_*` / `export_snapshot` 从 planned 移入 implemented；`resolve_alias` 仍 planned（解析只走 ID） | 能力声明必须如实（D6 原则）；P1.6 之前这些名字确实没有入口 |
+
+## P1.6 随批登记（不改码，归 backlog）
+
+| 项 | 内容 | 归属 |
+|---|---|---|
+| `restore` 物理物化 | `model_from_semantics` 只重建语义；物化到工作树（git checkout + CAS 物化）仍未做 | P1.7 / P1.9 |
+| `plan/apply` 通用握手 | 本批命令按动作直接执行；`plan_id + 10min 过期 + operation_id 幂等` 通用握手未落（仅 `gc` 有 plan_hash 绑定） | P1.7（与 arca 业务层组合绑定一起） |
+| `git_commit` 捷径字段 | 01 §2.5 的 FS 特化字段仍缺；账本严格读，加字段须同步改读侧（P14-2） | P1.9 |
+| 暂存残留清理入口 | `.wiki/.stage-*` / `objects/.staging/*` 仍只报告（P14-11） | P1.8 |
+| `added_by` 审计字段 | `wiki-pins/v1` 未加操作者字段（会改 schema） | P1.7 |
+| `compress` 命令面 | 账本 `append_compress` 已有原语，CLI 未开放压缩动作 | P1.7 |
