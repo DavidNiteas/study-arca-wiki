@@ -60,6 +60,7 @@ ALLOWED_STDLIB = {
     "types",
     "typing",
     "unicodedata",
+    "sqlite3",
 }
 
 #: 显式版本法：store 里出现这些痕迹 = 有人加了自动触发
@@ -137,7 +138,7 @@ def dependency_offenders(filename: str, source: str) -> list[str]:
         if top == "arca_wiki":
             if module == "arca_wiki":
                 continue  # `from .. import fsops`：拿包再取子模块，等价于 arca_wiki.fsops
-            if module not in ("arca_wiki.core", "arca_wiki.fsops") and not module.startswith(
+            if module not in ("arca_wiki.core", "arca_wiki.fsops", "arca_wiki.sqlite_schema") and not module.startswith(
                 ("arca_wiki.core.", "arca_wiki.store")
             ):
                 offenders.append(f"{filename}: {module}")

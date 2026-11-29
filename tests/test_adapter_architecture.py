@@ -56,6 +56,7 @@ ALLOWED_STDLIB = {
     "time",
     "math",
     "string",
+    "sqlite3",
 }
 
 
