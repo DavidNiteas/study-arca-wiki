@@ -58,9 +58,21 @@
 | **P13-5** | `save_space` 需要 File 字节（`blobs` 显式给，或从既有 `locations` 回读），缺字节即 `invalid_tree` 拒绝 | 全量物化若允许「只写 manifest 不写字节」，就会在磁盘上留下指向空气的清单——比不写更坏 | 已采纳（P1.3） |
 | **P13-6** | `inspect().writable` 只声明 `save_space`（全量物化）；`logical_write_ops` 另列契约 §10 的逻辑操作作为「方向声明」 | 逐命令 apply 需要 `operation_id` / 指纹 / 恢复日志（§12.2），那是 P1.4 与 store 结合的事；提前声明会变成假能力 | 已采纳（P1.3）；P1.4 落地后把 apply 加进 `writable` |
 | **P13-7** | Plain 正文的「重新解析」复用 core `convert_markdown` 做**诊断器**：`degradations` → `degraded_syntax` notice；解析出的 Link inline 用来解析本地相对链接 | 契约 §12.1 要求「超出声明的无损子集则报告，不自动丢弃语法」；core 已有这套声明与诊断，重复实现会漂移 | 已采纳（P1.3）；**不改写用户字节**（逻辑链接的规范化改写属导入动作，不在扫描期做） |
-| **P13-8** | 一致性指纹**不含目录 mtime**，只用「文件 (相对路径, mtime, size)」+「目录成员清单」 | NTFS 目录时间戳延迟更新：实测同一棵静止的树连读两遍，`.wiki` 等目录的 mtime 自己变了 → 会把「无变化」误判成「窗口内有改动」，反把 `observed` 变 `mixed`（保守方向没错，但会让等级永远掉到 `mixed`）。成员增减已由文件条目与目录清单覆盖 | 已采纳（P1.3）；P1.4 换成受管写变更计数后可再收紧 |
+| **P13-8** | 一致性指纹**不含目录 mtime**，只用「文件 (相对路径, mtime, size)」+「目录成员清单」 | 目录 mtime 只在成员增删时才更新，而 NTFS 上这一更新是延迟/不稳定的（写入后要等句柄关闭或后续操作才落定），拿它当变更信号**信噪比很差**：信息与「文件清单 + 目录成员清单」完全冗余，却会引入时序抖动。目录成员的增减本来就被文件条目与目录清单覆盖 | 已采纳（P1.3）；P1.4 换成受管写变更计数后可再收紧 |
 | **P13-9** | 既有目录名不符合 §4.1 slug 形态时只报 `slug_not_conforming`，**不自动改名**；`assign_page_paths(existing=...)` 优先保留既有目录名 | 契约 §4.1「修改 slug 时登记旧别名」隐含「改 slug 是显式动作」；扫描期改名等于替用户做决定，还会打断外部链接 | 已采纳（P1.3） |
 | **P13-10** | 适配器拒绝的错误码：物理层用 tech-deep-dive §3.3.6 的 `E_*` 码（`E_PATH_ESCAPE` 等，`PathGuardError.code`）；结构错误用 `StructureError`（回执码 `invalid_tree` + 更具体的 `detail_code`） | forge 词表里没有 `E_PATH_*` 这一类细节码；两层码让 P1.6 既能映射退出码又不丢诊断 | 已采纳（P1.3）；P1.6 做映射时确认是否需要把 `E_*` 收进词表 |
 | **P13-11** | `SaveResult.consistency` 用独立标签 `per-file-atomic`（`consistency.WRITE_PER_FILE_ATOMIC`），**不复用** §12.3 的 `atomic/observed/mixed` | 写入侧能证明的只是「每个文件 `os.replace` 原子 + 发布后回读校验整组后像」；整树原子切换需要卷快照，若借用 `atomic` 就是撒谎，若借用 `mixed` 又丢掉了「逐文件原子」这条真话 | 已采纳（P1.3）；读取等级词表保持三值不被污染 |
 | **P13-12** | 后像校验失败时抛 `AdapterRejected("invalid_tree")`，但提示词明确写成「应冻结为 indeterminate」 | 本批没有 `operation_id` / 恢复日志（§12.2 的完整协议在 P1.4），拿不到「同号记录」；此时唯一诚实的说法是「证据不足 = indeterminate 语义」，让调用方重新 load 判定，而不是假装 committed 或 rejected | 已采纳（P1.3）；P1.4 用 operation_id 把这条落到正式回执 |
+| **P13-13** | 契约 §12.1 要求的三个人工补救动作，本批**只落地「另存差异」**：Rich 页 `index.md` 与将写投影不一致时，`save_space` 把旧人工稿原字节写到同目录 `index.manual.md` 并报 `projection_drift`（不覆盖、不丢弃；该文件是**纯人工存档**，不参与任何校验、不被读回、不被 prune） | 「显式复制分配新 ID（重写复制域内引用）」和「显式接纳外部修改（同时发布字节与新清单修订）」都是**带引用重写的多对象事务**，需要 `operation_id` + 恢复日志，属 P1.4 之后 | 部分落地（P1.3 只做另存差异）；**P1.4+ backlog**：`copy_page(new_id)` / `accept_external_modification(file_id, bytes)` |
+| **P13-14** | 部分发布失败时写 `.wiki/.incomplete-publish.json` 面包屑（`wiki-publish-breadcrumb/v1`：失败点 + 已发布前缀），下一次 `load_space` 见到它就报 `post_publish_mixed_state`；下一次成功 save 时清除 | 混合态一旦发生就是**物理事实**，不能靠回执措辞抹掉；但完整的恢复日志（前像/后像/同号续做）要 §12.2 全套，本批没有。面包屑只做「上次没闭合」的提示，不做恢复、不提供幂等 | 已采纳（P1.3）；P1.4 用 operation_id + 恢复日志取代 |
+| **P13-15** | 新增错误码 `write_indeterminate`（`errors.WRITE_INDETERMINATE`），并给 `AdapterRejected` 加 `status`（`rejected` / `indeterminate`）与 `published` 前缀清单 | forge 词表只有 rejected 类码，没有「写未知」这一档；把部分发布硬塞进 `invalid_tree` 会让调用方误以为「没有发布」而按号重试 | 已采纳（P1.3）；P1.6 映射退出码时把 `indeterminate` 映射到「部分未知」档（退出码 2） |
+| **P13-16** | 修订词表两套并存：core 的 `revision_sequence_for` 产出 `rev-<数字>`，物理层的 `load_space` 产出 `rev-<16 hex>`（内容派生） | 前者是 P1.2 的**确定性注入源**（测试可复现），后者是 P1.3 的**后端真实修订**（`load → save → load` 稳定、mtime 不参与）。两者只在「同一次写入链路内混用」时才有歧义 | 已登记；**P1.6 命令层适配时统一**（命令回执的 `expected_revision` 一律用后端派生的 `rev-<hex>`，`RevisionSequence` 降为纯测试夹具） |
+
+## P1.3 未自动化 / 未实测项（manual-only）
+
+| 项 | 为什么没自动化 | 现有覆盖 |
+|---|---|---|
+| 真实云占位（OneDrive「仅在线」条目）读取拒绝 | 本机 OneDrive 目录内无占位样本（扫 3955 条全为普通文件），造不出真占位 | F17 用合成 `stat` 覆盖判定与拒绝路径；`docs` 与 `inspect.notes` 明确标注真机占位需在用户环境验证 |
+| 真正跨卷落盘写入（暂存在 C:、目标在 D:/F:） | 自动用例只做「拒绝发生在任何写入之前」的证明（`publish_staged` 的 `E_CROSS_VOLUME`），不往被测仓所在卷写测试文件 | F15 断言 `E_CROSS_VOLUME` + 目标未创建 + 暂存未消费；真跨卷写入留给手工/CI 多卷环境 |
+| 8.3 短名（`PROGRA~1` 形态别名）逃逸 | 本卷未生成短名（`GetShortPathNameW` 返回原名），构造不出来 | 无自动覆盖；`inspect.notes` 登记为未实测，P1.6 `doctor` 时用 `GetShortPathNameW` 抽样 |
 
