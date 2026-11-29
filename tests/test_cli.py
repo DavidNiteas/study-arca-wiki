@@ -109,6 +109,127 @@ def test_space_init_rejects_existing_space(tmp_path):
     assert receipt["error"]["code"] == "target_not_empty"
 
 
+# ---------------------------------------------------------------------------
+# P1-A / P1-B（初审打回）：space_id 合法化 + 不静默覆盖既有内容
+# ---------------------------------------------------------------------------
+
+
+def test_space_init_default_name_produces_valid_space_id_and_page_list_works(tmp_path):
+    """P1-A：默认名（目录名）必须补 `space_` 前缀；否则 page list/verify 一律不可用。"""
+
+    root = tmp_path / "plain-dir"
+
+    code, receipt = _run("space", "init", str(root))
+    assert code == 0 and receipt["status"] == "committed"
+    assert receipt["result"]["space_id"] == "space_plain-dir"
+
+    code, listed = _run("page", "list", str(root))
+    assert code == 0 and listed["status"] == "ok"
+    code, verified = _run("verify", str(root))
+    assert code == 0 and verified["result"]["usable"] is True
+
+
+def test_space_init_name_without_prefix_gets_space_prefix(tmp_path):
+    root = tmp_path / "named-demo"
+
+    code, receipt = _run("space", "init", str(root), "--name", "demo")
+
+    assert code == 0
+    assert receipt["result"]["space_id"] == "space_demo"
+
+
+def test_space_init_invalid_prefixed_name_is_usage_error(tmp_path):
+    """已带前缀的名字保留原样但仍过 `validate_space_id`：非法字符不静默改写。"""
+
+    root = tmp_path / "bad-name"
+
+    code, receipt = _run("space", "init", str(root), "--name", "space_bad name")
+
+    assert code == 3
+    assert receipt["status"] == "rejected"
+    assert receipt["error"]["code"] == "usage_error"
+    assert receipt["error"]["details"]["detail_code"] == "invalid_space_id"
+    assert not (root / ".wiki").exists(), "校验失败必须发生在任何写入之前"
+
+
+def test_space_init_rejects_existing_files_without_force(tmp_path):
+    """P1-B：目录里已有用户文件 → 拒绝且一个字节都不改（PRECIOUS 场景）。"""
+
+    root = tmp_path / "precious"
+    root.mkdir()
+    (root / "index.md").write_bytes(b"PRECIOUS CONTENT\n")
+
+    code, receipt = _run("space", "init", str(root))
+
+    assert code == 1
+    assert receipt["error"]["code"] == "target_not_empty"
+    assert "index.md" in receipt["error"]["message"]
+    assert (root / "index.md").read_bytes() == b"PRECIOUS CONTENT\n"
+    assert not (root / ".wiki").exists()
+
+
+def test_space_init_force_writes_space_files_and_keeps_user_files(tmp_path):
+    root = tmp_path / "forced"
+    root.mkdir()
+    (root / "notes.md").write_bytes(b"USER NOTES\n")
+
+    code, receipt = _run("space", "init", str(root), "--name", "space_forced", "--force")
+
+    assert code == 0 and receipt["status"] == "committed"
+    assert receipt["result"]["forced"] is True
+    assert (root / ".wiki" / "space.json").is_file()
+    assert (root / "page.json").is_file()
+    assert (root / "index.md").read_bytes() == b""
+    assert (root / "notes.md").read_bytes() == b"USER NOTES\n"
+    # 强制初始化后的 Space 必须立刻可读
+    code, listed = _run("page", "list", str(root))
+    assert code == 0 and listed["result"]["space_id"] == "space_forced"
+
+
+def test_space_init_empty_existing_directory_is_normal_path(tmp_path):
+    root = tmp_path / "empty-dir"
+    root.mkdir()
+
+    code, receipt = _run("space", "init", str(root), "--name", "space_empty")
+
+    assert code == 0 and receipt["status"] == "committed"
+    assert (root / ".wiki" / "space.json").is_file()
+
+
+def test_space_init_force_does_not_rewrite_existing_space_identity(tmp_path):
+    """`--force` 只覆盖必需文件；既存 Space 的身份（space_id）不允许被改写。"""
+
+    root = _init_space(tmp_path)
+
+    code, receipt = _run("space", "init", str(root), "--name", "space_other", "--force")
+
+    assert code == 1
+    assert receipt["error"]["code"] == "target_not_empty"
+    assert "身份" in receipt["error"]["message"]
+
+
+def test_space_inspect_flags_invalid_space_id(tmp_path):
+    """P3-7：inspect 的 usable 与 verify 同口径——非法 space_id 不装成可用。"""
+
+    root = tmp_path / "bad-space"
+    root.mkdir()
+    fsfix.write_json(root, ".wiki/space.json", fsfix.space_meta(space_id="bad id"))
+    fsfix.write_json(root, "page.json", fsfix.page_meta(fsfix.ROOT_ID))
+    fsfix.write_text(root, "index.md", "根\n")
+
+    code, receipt = _run("space", "inspect", str(root))
+
+    assert code == 4
+    assert receipt["status"] == "invalid"
+    assert receipt["result"]["usable"] is False
+    assert receipt["result"]["space_id_valid"] is False
+    assert any("invalid_space_id" in note for note in receipt["result"]["notes"])
+
+    code, verified = _run("verify", str(root))
+    assert code == 4 and verified["status"] == "invalid"
+    assert "invalid_space_id" in {item["code"] for item in verified["result"]["errors"]}
+
+
 def test_space_inspect_reports_capability(tmp_path):
     root = _space(tmp_path)
 
@@ -294,6 +415,32 @@ def test_verify_reports_breadcrumb_separately(tmp_path):
     assert [item["code"] for item in result["breadcrumb"]] == ["post_publish_mixed_state"]
 
 
+def test_verify_lists_placeholders_for_unreadable_bytes(tmp_path, monkeypatch):
+    """P2-C：占位/不可读必须出现在 `placeholders`（正文与附件两个族码都要收）。"""
+
+    from arca_wiki import fsops as fsops_mod
+
+    root = _space(tmp_path)
+    real = fsops_mod.read_guarded
+
+    def guarded(directory, value, **kwargs):
+        if str(value).endswith(("alpha/index.md", "alpha/files/report.md")):
+            raise fsops_mod.PathGuardError(
+                fsops_mod.E_OFFLINE_PLACEHOLDER, "模拟云占位", str(value)
+            )
+        return real(directory, value, **kwargs)
+
+    monkeypatch.setattr(fsops_mod, "read_guarded", guarded)
+    code, receipt = _run("verify", str(root))
+
+    assert code == 4
+    result = receipt["result"]
+    assert result["usable"] is False
+    codes = {item["code"] for item in result["placeholders"]}
+    assert codes == {"bytes_unavailable", "file_bytes_unavailable"}
+    assert {item["object_id"] for item in result["placeholders"]} >= {fsfix.FILE_ID}
+
+
 # ---------------------------------------------------------------------------
 # snapshot（显式版本法）
 # ---------------------------------------------------------------------------
@@ -315,6 +462,37 @@ def test_snapshot_create_appends_ledger_row_with_command_trigger(tmp_path):
     # 账本是权威：行在、可解释
     view = S.FilesystemStore.open(root).ledger.view()
     assert view.head.snap_id == result["snap_id"]
+
+
+def test_snapshot_create_goes_through_snapshot_into_store(tmp_path, monkeypatch):
+    """P3-6：CLI 与 MCP/arca 共用同一份快照动作（`actions.snapshot_into_store`）。"""
+
+    import arca_wiki.cli as cli_module
+    from arca_wiki import actions
+
+    root = _space(tmp_path)
+    calls: list[dict] = []
+    real = actions.snapshot_into_store
+
+    def spy(*args, **kwargs):
+        calls.append(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cli_module, "snapshot_into_store", spy)
+    code, receipt = _run("snapshot", "create", str(root), "--label", "one")
+
+    assert code == 0 and len(calls) == 1
+    assert calls[0]["label"] == "one"
+    assert json.loads(calls[0]["trigger"]) == {"kind": "command", "label": "one"}
+
+    # 直接调用同一动作：语义哈希必须与 CLI 结果一致（证明 CLI 没有第二份组合逻辑）
+    store = S.FilesystemStore.open(root)
+    document, record, _ = real(
+        store, str(root), label="two", trigger='{"kind":"command","label":"two"}'
+    )
+    assert document.semantic_hash == receipt["result"]["semantic_hash"]
+    assert record.label == "two"
+    assert (root / ".wiki" / "ledger.jsonl").is_file()
 
 
 def test_snapshot_create_with_parent_links_to_head(tmp_path):
@@ -547,9 +725,10 @@ def test_pin_add_object_requires_digest_shape(tmp_path):
 
     code, receipt = _run("pin", "add", str(root), "--object", "not-a-digest", "--reason", "x")
 
-    assert code == 1
-    assert receipt["error"]["code"] == "invalid_tree"
-    assert receipt["error"]["details"]["detail_code"] == "pins_invalid"
+    # P3-5：用户输入形状错误统一 usage_error（不是「树非法」）
+    assert code == 3
+    assert receipt["error"]["code"] == "usage_error"
+    assert "64 位" in receipt["error"]["message"]
 
 
 def test_pin_add_requires_exactly_one_target(tmp_path):

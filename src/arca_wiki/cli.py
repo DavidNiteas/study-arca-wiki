@@ -32,12 +32,15 @@ from arca_forge.typer_ext import receipt_command, run_app
 from arca_wiki import PROTOCOL_VERSION, TOOL_ID, __version__
 from arca_wiki import fsops
 from arca_wiki import store as S
+from arca_wiki.actions import snapshot_into_store
 from arca_wiki.adapters.filesystem import backend, layout
 from arca_wiki.adapters.filesystem.errors import AdapterRejected, LoadResult, StructureError
 from arca_wiki.core.content import ast
 from arca_wiki.core.content.page import PROFILE_PLAIN, PROFILE_RICH
+from arca_wiki.core.errors import InvalidId
+from arca_wiki.core.identity.ids import validate_space_id
 from arca_wiki.core.space.invariants import validate_space
-from arca_wiki.snapshot import SnapshotDocument, diff as diff_snapshots, snapshot_document
+from arca_wiki.snapshot import SnapshotDocument, diff as diff_snapshots
 from arca_wiki.snapshot.errors import SnapshotError
 
 #: 新 Space 的根 PageId（与物理层 `init_space` 的默认同形；一个 Space 单根）
@@ -311,21 +314,48 @@ _CAPABILITIES: dict[str, Any] = {
 # ---------------------------------------------------------------------------
 
 
-def _space_init(directory: str, name: str) -> dict[str, Any]:
-    """`space init` 的实现体：拒绝覆盖 + 布局初始化 + gitignore 状态。"""
+def _space_id_for(name: str, root: str) -> str:
+    """`--name`/目录名 → 合法 `space_id`（P1.6-P1-A）。
+
+    规则：名字先 `slugify` 规范化；不带 `space_` 前缀的补上；**已带前缀的保留原样**
+    但仍过 `validate_space_id`（非法字符 → `usage_error`，不静默改写用户给的 ID）。
+    """
+
+    raw = (name or Path(root).name or "").strip()
+    if raw.startswith("space_"):
+        candidate = raw
+    else:
+        slug = fsops.slugify_title(raw)
+        if not slug:  # 非 ASCII 名字：slugs 丢弃后无可用字符 → 稳定短哈希兜底
+            slug = "s" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+        candidate = f"space_{slug}"
+    try:
+        return validate_space_id(candidate)
+    except InvalidId as exc:
+        raise ForgeError(
+            ErrorCode.usage_error,
+            f"space_id 非法：{exc}",
+            {"space_id": candidate, "detail_code": "invalid_space_id"},
+        ) from exc
+
+
+def _space_init(directory: str, name: str, force: bool) -> dict[str, Any]:
+    """`space init` 的实现体：身份规范化 + 拒绝覆盖 + 布局初始化 + gitignore 状态。"""
 
     root = _root(directory)
     meta_path = Path(root) / layout.SPACE_DIR / layout.SPACE_META_NAME
-    if meta_path.exists():
+    if meta_path.exists() and not force:
         raise ForgeError(
             ErrorCode.target_not_empty,
-            f"目录已是 Space（{layout.space_meta_rel()} 在场），拒绝覆盖",
+            f"目录已是 Space（{layout.space_meta_rel()} 在场），拒绝覆盖；"
+            "重建必需文件请显式 --force",
             {"path": root},
         )
     existed = (Path(root) / layout.SPACE_GITIGNORE_NAME).exists()
-    space_id = (name or fsops.slugify_title(Path(root).name) or "space").strip()
-    meta = backend.init_space(root, space_id=space_id, root_page_id=ROOT_PAGE_ID)
-    return {
+    meta = backend.init_space(
+        root, space_id=_space_id_for(name, root), root_page_id=ROOT_PAGE_ID, force=force
+    )
+    payload: dict[str, Any] = {
         "space_ref": root,
         "space_id": meta.space_id,
         "root_page_id": meta.root_page_id,
@@ -337,6 +367,9 @@ def _space_init(directory: str, name: str) -> dict[str, Any]:
         ],
         "gitignore": "kept" if existed else "written",
     }
+    if force:
+        payload["forced"] = True
+    return payload
 
 
 @space_app.command("init")
@@ -344,21 +377,32 @@ def _space_init(directory: str, name: str) -> dict[str, Any]:
 @cli_errors
 def space_init(
     directory: str = typer.Argument(..., help="Space 根目录（不存在则创建）"),
-    name: str = typer.Option("", "--name", help="space_id（默认取目录名 slug）"),
+    name: str = typer.Option("", "--name", help="space_id 候选（自动补 space_ 前缀）"),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        help="目标目录已有文件时仍初始化（只写 Space 必需文件，不动其它文件）",
+    ),
 ) -> tuple[str, dict]:
     """布局初始化（`.wiki/space.json` + 根页）+ `.gitignore` 落盘（已有文件不覆盖）。"""
 
-    return "committed", _space_init(directory, name)
+    return "committed", _space_init(directory, name, force)
 
 
 @space_app.command("inspect")
 @receipt_command("space inspect")
 @cli_errors
 def space_inspect(directory: str = typer.Argument(..., help="Space 根目录")) -> tuple[str, dict]:
-    """能力声明直出（契约 Adapter §1：接口存在 ≠ 当前可用）。"""
+    """能力声明直出（契约 Adapter §1：接口存在 ≠ 当前可用；space_id 非法即不可用）。"""
 
     capability = backend.inspect(_root(directory))
-    return ("ok" if capability.usable else "unavailable"), capability.to_dict()
+    if capability.usable:
+        status = "ok"
+    elif capability.has_space_meta and not capability.space_id_valid:
+        status = "invalid"  # 与 verify 同口径：invalid_space_id 不装成可用
+    else:
+        status = "unavailable"
+    return status, capability.to_dict()
 
 
 # ---------------------------------------------------------------------------
@@ -499,9 +543,12 @@ def file_copy_out(
 # ---------------------------------------------------------------------------
 
 
+#: `verify.placeholders` 收录的诊断码（P2-C：修复「死字段」——实测占位走的是附件族码）。
+_PLACEHOLDER_CODES = frozenset({"bytes_unavailable", "file_bytes_unavailable", "file_missing"})
+
+
 def _verify_report(result: LoadResult, core: list[Any]) -> tuple[bool, dict[str, Any]]:
     """`verify` 的报告正文：结构 + 清单哈希 + 面包屑/占位单列（core 复算做摘要）。"""
-
     core_errors = [item for item in core if item.severity == "error"]
     usable = bool(result.usable and not core_errors)
     payload = {
@@ -526,8 +573,13 @@ def _verify_report(result: LoadResult, core: list[Any]) -> tuple[bool, dict[str,
         "breadcrumb": [
             item.to_dict() for item in result.notices if item.code == "post_publish_mixed_state"
         ],
+        # 占位/不可读两族：`bytes_unavailable`（正文/元信息，StructureError 的 detail_code）、
+        # `file_bytes_unavailable` / `file_missing`（附件清单字节缺失或不可读，P2-C）。
+        # 三者都是「证据链断口」——必须与占位同列，不能藏在 errors 里被一眼扫过。
         "placeholders": [
-            item.to_dict() for item in result.violations if item.code == "bytes_unavailable"
+            item.to_dict()
+            for item in result.violations
+            if item.code in _PLACEHOLDER_CODES
         ],
         "notices": [item.to_dict() for item in result.notices],
     }
@@ -557,51 +609,6 @@ def _trigger(label: str) -> str:
     return json.dumps({"kind": "command", "label": label}, separators=(",", ":"), ensure_ascii=False)
 
 
-def _materialize_blobs(store: S.FilesystemStore, root: str, result: LoadResult) -> dict[str, str]:
-    """附件字节先行入 CAS（幂等）：快照账本行是提交点，字节必须先可寻址。"""
-
-    digests: dict[str, str] = {}
-    for file_id, record in sorted(result.model.files.items()):
-        relative = result.file_paths.get(file_id, "")
-        if not relative:
-            raise ForgeError(
-                ErrorCode.file_not_found, f"文件没有物理绑定：{file_id}", {"file_id": file_id}
-            )
-        data = layout.read_bytes_required(root, relative, subject=file_id)
-        actual = hashlib.sha256(data).hexdigest()
-        if actual != record.sha256:
-            raise ForgeError(
-                ErrorCode.object_corrupt,
-                f"{file_id} 字节与清单 sha256 不符（声明 {record.sha256[:12]}，实测 {actual[:12]}）",
-                {"file_id": file_id},
-            )
-        digests[file_id] = store.cas.put(data)
-    return digests
-
-
-def _create_snapshot(
-    store: S.FilesystemStore, root: str, label: str, parent: str | None
-) -> tuple[Any, SnapshotDocument, str]:
-    """快照动作：严格读 → 文档 → 字节入 CAS（附件先行）→ 账本追加（提交点）。"""
-
-    model = backend.load_space_model(root)  # 严格入口：坏树 / 未闭合发布都拒绝
-    read = backend.load_space(root)  # 只为取本次读取的一致性等级（不进语义哈希）
-    document = snapshot_document(
-        model, parent=parent, trigger=_trigger(label), consistency=read.consistency
-    )
-    store.cas.put(document.document_bytes)
-    _materialize_blobs(store, root, read)
-    record = store.ledger.append_snapshot(
-        snap_id=document.snap_id,
-        label=label,
-        trigger=_trigger(label),
-        semantic_hash=document.semantic_hash,
-        recovery_payload=S.RecoveryPayload(**document.payload()),
-        parent=parent,
-    )
-    return record, document, read.consistency
-
-
 @snapshot_app.command("create")
 @receipt_command("snapshot create")
 @cli_errors
@@ -615,7 +622,13 @@ def snapshot_create(
     if len(label) > MAX_LABEL_CHARS:
         raise ForgeError(ErrorCode.usage_error, f"label 超过 {MAX_LABEL_CHARS} 字符")
     root = _root(directory)
-    record, document, consistency = _create_snapshot(_store(root).create(), root, label, parent)
+    document, record, read = snapshot_into_store(
+        _store(root).create(),
+        root,
+        label=label,
+        trigger=_trigger(label),
+        parent=parent,
+    )
     return "committed", {
         "snap_id": record.snap_id,
         "seq": record.seq,
@@ -625,7 +638,7 @@ def snapshot_create(
         "semantic_hash": record.semantic_hash,
         "document_digest": document.document_digest,
         "objects": len(document.objects),
-        "consistency": consistency,
+        "consistency": read.consistency,
     }
 
 
@@ -770,6 +783,12 @@ def pin_add(
 
     if bool(snapshot) == bool(object_id):
         raise ForgeError(ErrorCode.usage_error, "必须且只能给 --snapshot 或 --object 之一")
+    if object_id is not None and not S.is_digest(object_id):
+        # P3-5：用户输入形状错误统一报 usage_error（不是「树非法」）
+        raise ForgeError(
+            ErrorCode.usage_error,
+            f"--object 必须是 64 位小写 hex sha256：{object_id!r}",
+        )
     target = (
         S.PinTarget(S.TARGET_SNAPSHOT, snapshot)
         if snapshot

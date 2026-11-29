@@ -31,6 +31,7 @@ from ...core.content.file import FileRecord
 from ...core.content.page import PROFILE_PLAIN, PROFILE_RICH, PageRecord
 from ...core.content.relation import KIND_FILE, KIND_PAGE, parse_reference
 from ...core.errors import Violation
+from ...core.identity.ids import is_valid_id
 from ...core.space import model as space_model
 from ...core.space.invariants import validate_space
 from ... import fsops
@@ -134,6 +135,8 @@ class AdapterCapability:
     space_ref: str = ""
     usable: bool = False
     has_space_meta: bool = False
+    space_id: str = ""
+    space_id_valid: bool = True
     managed_scope: tuple[str, ...] = MANAGED_ENTRIES
     readable: tuple[str, ...] = READABLE_OPS
     readable_implemented: tuple[str, ...] = READABLE_IMPLEMENTED
@@ -155,6 +158,8 @@ class AdapterCapability:
             "space_ref": self.space_ref,
             "usable": self.usable,
             "has_space_meta": self.has_space_meta,
+            "space_id": self.space_id,
+            "space_id_valid": self.space_id_valid,
             "managed_scope": list(self.managed_scope),
             "readable": list(self.readable),
             "readable_implemented": list(self.readable_implemented),
@@ -180,21 +185,38 @@ class AdapterCapability:
 
 
 def inspect(space_ref: str) -> AdapterCapability:
-    """声明本后端在**这个卷/这个目录**上的实际能力（不夸大）。"""
+    """声明本后端在**这个卷/这个目录**上的实际能力（不夸大）。
+
+    P1.6-P3-7：`usable` 与 `verify` 同口径——`space.json` 里的 `space_id` 必须过
+    `core.identity.ids` 校验（命名空间前缀 + 安全字符集）。非法 id 不算可用，
+    诊断码 `invalid_space_id` 写进 `notes`（`space inspect` 依此报 `invalid`）。
+    """
 
     root = fsops.strip_long_prefix(str(space_ref))
     exists = os.path.isdir(fsops.to_api_path(root))
     has_meta = False
+    space_id = ""
+    space_id_valid = True
+    problems: list[str] = []
     if exists:
         try:
-            layout.read_space_meta(root)
+            meta = layout.read_space_meta(root)
             has_meta = True
+            space_id = meta.space_id
+            if not is_valid_id(space_id, "space"):
+                space_id_valid = False
+                problems.append(
+                    f"invalid_space_id: {space_id!r} 不是合法 Space ID"
+                    "（需 space_ 前缀 + 字母数字/下划线/连字符）"
+                )
         except (StructureError, fsops.PathGuardError):
             has_meta = False
     return AdapterCapability(
         space_ref=root,
-        usable=bool(exists and has_meta),
+        usable=bool(exists and has_meta and space_id_valid),
         has_space_meta=has_meta,
+        space_id=space_id,
+        space_id_valid=space_id_valid,
         writable=("save_space",),
         block_anchors={PROFILE_PLAIN: False, PROFILE_RICH: True},
         consistency=dict(consistency.CONSISTENCY_CAPABILITY),
@@ -226,6 +248,7 @@ def inspect(space_ref: str) -> AdapterCapability:
             "Windows 不 fsync 目录（打不开目录句柄），崩溃语义依赖 NTFS 元数据日志",
             "部分发布失败按 indeterminate 语义回报（write_indeterminate + 已发布前缀清单），"
             "并在 .wiki/.incomplete-publish.json 留面包屑供下一次 load 报告混合态",
+            *problems,
         ),
     )
 
@@ -1405,13 +1428,60 @@ def space_meta_of(root: str) -> layout.SpaceMeta:
     return layout.read_space_meta(fsops.strip_long_prefix(str(root)))
 
 
-def init_space(root: str, *, space_id: str, root_page_id: str) -> layout.SpaceMeta:
-    """初始化一个空 Space（只写 `.wiki/space.json` 与根 `page.json`/空 `index.md`）。
+def init_conflicts(root: str) -> tuple[str, ...]:
+    """`init_space` 默认拒绝的既有条目（**隐藏条目不算**：`.gitignore`/`.wiki` 等）。
 
-    契约 §2：空正文也要有权威表示（空 `index.md`），根目录同时是挂载点与根 Page。
+    只扫顶层：`init_space` 只写根级必需文件，深层内容由调用方自行判断。
     """
 
     space_ref = fsops.strip_long_prefix(str(root))
+    if not os.path.isdir(fsops.to_api_path(space_ref)):
+        return ()
+    conflicts = [
+        entry.name for entry in fsops.iter_children(space_ref) if not entry.name.startswith(".")
+    ]
+    return tuple(sorted(conflicts))
+
+
+def init_space(
+    root: str, *, space_id: str, root_page_id: str, force: bool = False
+) -> layout.SpaceMeta:
+    """初始化一个空 Space（只写 `.wiki/space.json` 与根 `page.json`/空 `index.md`）。
+
+    契约 §2：空正文也要有权威表示（空 `index.md`），根目录同时是挂载点与根 Page。
+
+    **不改既有内容**（P1.6 初审 P1-B）：
+
+    - 默认：目标目录含任何非隐藏既有条目 → 拒绝 `target_not_empty`（消息列出冲突项），
+      一个字节都不写；
+    - `force=True`：显式承担「把该目录当 Space 根」的风险。此时**只写 Space 必需文件**
+      （`.wiki/space.json`、根 `page.json`、根 `index.md`、`.gitignore`），
+      其它非 Space 文件/目录一律不动；已存在 Space 的 `space_id` **不允许被改写**。
+    """
+
+    space_ref = fsops.strip_long_prefix(str(root))
+    if not force:
+        conflicts = init_conflicts(space_ref)
+        if conflicts:
+            preview = ", ".join(conflicts[:5]) + ("…" if len(conflicts) > 5 else "")
+            raise AdapterRejected(
+                "target_not_empty",
+                f"目标目录已有 {len(conflicts)} 个既有条目（{preview}），拒绝把已有内容当空 Space 初始化",
+                hints=(
+                    "确认该目录就是 Space 根目录请显式 --force：只写 Space 必需文件，不动你的其它文件",
+                ),
+            )
+    existing: layout.SpaceMeta | None = None
+    try:
+        existing = layout.read_space_meta(space_ref)
+    except StructureError:
+        existing = None
+    if existing is not None and existing.space_id != space_id:
+        raise AdapterRejected(
+            "target_not_empty",
+            f"目标已是 Space（{existing.space_id}），拒绝改写其身份为 {space_id}（--force 不改写身份）",
+            object_id=existing.space_id,
+        )
     _ensure_root(space_ref)
     layout.ensure_space_gitignore(space_ref)  # P1.4-D-10：建立即落盘（既有文件不覆盖）
     meta = layout.SpaceMeta(space_id=space_id, root_page_id=root_page_id)
@@ -1445,6 +1515,7 @@ __all__ = [
     "MANAGED_ENTRIES",
     "READABLE_OPS",
     "inbound_references",
+    "init_conflicts",
     "init_space",
     "inspect",
     "load_space",
