@@ -257,36 +257,27 @@ def _check_relations(model: SpaceModel, found: list[Violation]) -> None:
 
 
 def _check_aliases(model: SpaceModel, found: list[Violation]) -> None:
-    # scope → alias → 声明者
-    groups: dict[str, dict[str, list[str]]] = {}
-    for record in model.aliases:
-        groups.setdefault(record.scope, {}).setdefault(record.alias, []).append(record.target)
-    page_scope = groups.setdefault(model.space_id, {})
-    for record in _sorted_pages(model):
-        for alias in record.aliases:
-            page_scope.setdefault(alias, []).append(f"page:{record.page_id}")
-
-    for scope in sorted(groups):
-        for alias in sorted(groups[scope]):
-            claimants = groups[scope][alias]
-            if len(claimants) < 2:
-                continue
+    claims = alias_claims(model)
+    for scope, alias in sorted(claims):
+        claimants = claims[(scope, alias)]
+        if len(claimants) < 2:
+            continue
+        found.append(
+            _v(
+                "alias_conflict",
+                f"同一 scope({scope}) 内 alias 重复：{alias!r} 声明者 {sorted(claimants)}",
+                f"{scope}:{alias}",
+            )
+        )
+        root = model.pages.get(model.root_page_id)
+        if root is not None and alias in root.aliases:
             found.append(
                 _v(
-                    "alias_conflict",
-                    f"同一 scope({scope}) 内 alias 重复：{alias!r} 声明者 {sorted(claimants)}",
+                    "root_alias_conflict",
+                    f"根页声明的别名 {alias!r} 在 scope({scope}) 内被其他对象占用",
                     f"{scope}:{alias}",
                 )
             )
-            root = model.pages.get(model.root_page_id)
-            if root is not None and alias in root.aliases:
-                found.append(
-                    _v(
-                        "root_alias_conflict",
-                        f"根页声明的别名 {alias!r} 在 scope({scope}) 内被其他对象占用",
-                        f"{scope}:{alias}",
-                    )
-                )
 
     for record in model.aliases:
         try:
@@ -305,6 +296,25 @@ def _check_aliases(model: SpaceModel, found: list[Violation]) -> None:
                     SEVERITY_UNRESOLVED,
                 )
             )
+
+
+def alias_claims(model: SpaceModel) -> dict[tuple[str, str], tuple[str, ...]]:
+    """(scope, alias) → 声明者列表。**写入面与校验面共用这一份口径**。
+
+    `Page.aliases` 没有 scope 字段，按 Space scope（`model.space_id`）计入；
+    `AliasRecord.scope` 原样使用。声明者用 `page:<id>` / AliasRecord 的 target 表示。
+
+    唯一性判定（`alias_conflict`）就在这个集合上做：命令层 `AddAlias`/`CreatePage(aliases=)`
+    必须先查同一份 claims，否则「写入放行、校验报错」两边打架（终修轮 C2）。
+    """
+
+    claims: dict[tuple[str, str], list[str]] = {}
+    for record in model.aliases:
+        claims.setdefault((record.scope, record.alias), []).append(record.target)
+    for record in _sorted_pages(model):
+        for alias in record.aliases:
+            claims.setdefault((model.space_id, alias), []).append(f"page:{record.page_id}")
+    return {key: tuple(value) for key, value in claims.items()}
 
 
 def validate_space(model: SpaceModel) -> list[Violation]:

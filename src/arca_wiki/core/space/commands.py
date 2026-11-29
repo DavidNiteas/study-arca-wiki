@@ -30,12 +30,13 @@ from ..content import ast
 from ..content.alias import AliasRecord, validate_alias
 from ..content.file import DEFAULT_MEDIA_TYPE, FileRecord, validate_file
 from ..content.page import CONTENT_PROFILES, PROFILE_PLAIN, PageRecord, validate_page
-from ..content.relation import RelationRecord, validate_relation
-from ..errors import CommandRejected, InvalidOrder, OrderExhausted, Violation, errors
+from ..content.relation import KIND_FILE, KIND_PAGE, RelationRecord, parse_reference, validate_relation
+from ..errors import CommandRejected, InvalidOrder, InvalidReference, OrderExhausted, Violation, errors
 from ..identity import ids as ids_module
 from ..identity.ids import validate_id
-from ..identity.order import between_order, validate_order
+from ..identity.order import between_order, equidistant_orders, validate_order
 from . import model as space_model
+from .invariants import alias_claims
 from .model import SpaceModel, children, replace_space
 
 # ---------------------------------------------------------------------------
@@ -127,6 +128,29 @@ class ReorderFileIds:
 
 
 @dataclass(frozen=True)
+class RemoveFileFromPage:
+    """删除一个附属文件：从 owner 的 `file_ids` 移除成员，**并删除 FileRecord**。
+
+    为什么必须同时删记录：契约 §4 规定 `file_ids` 是「成员由 owner 派生」的有序视图，
+    只把成员摘掉而留 FileRecord 会让 `file_ownership_mismatch` /
+    `file_not_listed_by_owner` 两条不变量立刻变红。「让文件变成无主悬挂」不是本框架的
+    合法状态（终修轮裁定），所以本命令的语义就是「删除文件」，由前置条件保证安全。
+
+    前置（与 `RemovePage` 的引用保护对称）：
+
+    - File 存在，且确实列在 owner 的 `file_ids` 里；
+    - **无入边引用**：没有 Relation 端点指向它、没有其他页把它列进 `file_ids`、
+      没有正文 AST 块引用它（owner 自己正文里的图片/附件引用也算）；
+    - 任一引用存在即拒绝，且不产生任何副作用。
+
+    契约 §6 的「移除原 File」路径走本命令语义：`PromoteFile(keep_file=False)` 内部会先
+    做同样的删除，再建 Page。
+    """
+
+    file_id: str
+
+
+@dataclass(frozen=True)
 class PromoteFile:
     """File → Page（契约 §6 promote_file）：新 PageId，原 File 默认保留。"""
 
@@ -198,6 +222,7 @@ Command = (
     | PutFile
     | TransferFile
     | ReorderFileIds
+    | RemoveFileFromPage
     | PromoteFile
     | ProjectPage
     | AddRelation
@@ -363,19 +388,54 @@ def _file_position(record: PageRecord, position: int | None) -> int:
     return position
 
 
-def _file_referenced(model: SpaceModel, file_id: str) -> bool:
-    """文件是否仍被引用（Relation / 其他页的 file_ids / 正文 AST 块）。"""
+def _inbound_file_references(
+    model: SpaceModel, file_id: str, *, ignore_owner_page_id: str | None = None
+) -> list[str]:
+    """文件的外部引用清单（空 = 无引用，可安全删除）。
 
-    reference = f"file:{file_id}"
+    `ignore_owner_page_id`：忽略该页 `file_ids` 里的这条成员（删除/提升时这条成员正是
+    待移除项，不该把自己算成「被引用」——旧实现漏了这个例外，导致 keep_file=False
+    成了恒拒的死分支，终修轮 C3 修复）。
+    """
+
+    blocked: list[str] = []
     for record in model.relations:
-        if record.source == reference or record.target == reference:
-            return True
+        for raw in (record.source, record.target):
+            try:
+                ref = parse_reference(raw)
+            except InvalidReference:
+                blocked.append(f"relation:{record.relation_id}(未解析端点)")
+                break
+            if ref.kind == KIND_FILE and ref.id == file_id:
+                blocked.append(f"relation:{record.relation_id}")
+                break
     for record in model.pages.values():
-        if file_id in record.file_ids:
-            return True
+        if file_id in record.file_ids and record.page_id != ignore_owner_page_id:
+            blocked.append(f"page:{record.page_id}.file_ids")
         if isinstance(record.content, ast.Document) and file_id in ast.file_ids_in_document(record.content):
-            return True
-    return False
+            blocked.append(f"page:{record.page_id}.content")
+    return blocked
+
+
+def _alias_claim_conflicts(model: SpaceModel, scope: str, aliases: Sequence[str]) -> list[str]:
+    """按 `invariants.alias_claims` 的同一口径检查别名占用（终修轮 C2）。
+
+    `Page.aliases` 没有 scope 字段，按 Space scope 计入；`AliasRecord` 按自身 scope。
+    写入面必须与校验面同口径，否则会出现「写入通过、校验报错」的假成功。
+    """
+
+    claims = alias_claims(model)
+    conflicts: list[str] = []
+    seen: set[str] = set()
+    for alias in aliases:
+        if alias in seen:
+            conflicts.append(f"{alias!r} 在同一次写入中重复声明")
+            continue
+        seen.add(alias)
+        claimants = claims.get((scope, alias))
+        if claimants:
+            conflicts.append(f"{alias!r} 已被 {sorted(claimants)} 占用")
+    return conflicts
 
 
 def _with_revision(page: PageRecord, revision: str, **changes: Any) -> PageRecord:
@@ -432,6 +492,14 @@ def apply_command(
         _check_id(page_id, "page", field_name="page_id")
         if page_id in model.pages:
             _reject("duplicate_id", f"PageId 已存在：{page_id}", object_id=page_id)
+        alias_payload = tuple(command.aliases)
+        conflicts = _alias_claim_conflicts(model, model.space_id, alias_payload)
+        if conflicts:
+            _reject(
+                "alias_conflict",
+                f"新建页的别名与既有别名冲突：{'; '.join(conflicts)}",
+                object_id=page_id,
+            )
         order = command.order if command.order is not None else _append_order(model, parent.page_id)
         if command.order is not None:
             _check_order_available(model, parent.page_id, order)
@@ -443,7 +511,7 @@ def apply_command(
             content_profile=command.content_profile,
             content=command.content,
             file_ids=(),
-            aliases=tuple(command.aliases),
+            aliases=alias_payload,
             revision=revisions.next(),
         )
         _reject_violations(validate_page(record), object_id=page_id)
@@ -499,15 +567,11 @@ def apply_command(
                 f"重排必须传完整同级集合：现有 {sorted(current_ids)}，传入 {sorted(requested)}",
                 object_id=parent.page_id,
             )
-        slots = sorted(record.order for record in group)
-        if len(set(slots)) != len(slots):
-            _reject(
-                "invalid_tree",
-                "同级 order 已冲突，请先修复（同一组 order 必须唯一）",
-                object_id=parent.page_id,
-            )
+        # 显式重排一律重编号：把同级组压缩为等距序列，间隙随之恢复（终修轮 C3-P2-4）。
+        # 契约 Page §2「间隙不足时对该同级组确定性重编号」——这是那条路径的公开入口。
+        new_orders = equidistant_orders(len(requested))
         updated = dict(model.pages)
-        for page_id, order in zip(requested, slots):
+        for page_id, order in zip(requested, new_orders):
             record = updated[page_id]
             if record.order != order:
                 updated[page_id] = _with_revision(record, revisions.next(), order=order)
@@ -515,6 +579,7 @@ def apply_command(
             replace_space(model, pages=updated),
             command_name="reorder_pages",
             affected={"pages": tuple(requested), "parents": (parent.page_id,)},
+            notes=("同级 order 已按等距序列重编号（契约 Page §2），间隙恢复可继续间隙插入",),
         )
 
     if isinstance(command, RenamePage):
@@ -683,10 +748,15 @@ def apply_command(
         new_model = space_model.with_page(model, page)
         notes = ["原 File 保留；FileId 不会变成 PageId（契约 §6）"]
         if not command.keep_file:
-            if _file_referenced(new_model, record.file_id):
+            # 「移除原 File」：先按与 RemoveFileFromPage 相同的前置删文件，再建 Page。
+            # 旧实现把 owner 自己 file_ids 里的这条成员也算作引用 → 恒拒（死分支，终修轮 C3）。
+            blocked = _inbound_file_references(
+                new_model, record.file_id, ignore_owner_page_id=record.owner_page_id
+            )
+            if blocked:
                 _reject(
-                    "usage_error",
-                    "File 仍被引用，不得随提升删除（契约 §3 不变量）",
+                    "invalid_tree",
+                    f"File 仍被引用 {sorted(blocked)}，不得随提升删除（契约 §3 不变量）",
                     object_id=record.file_id,
                 )
             owner = _require_page(new_model, record.owner_page_id)
@@ -694,7 +764,7 @@ def apply_command(
                 owner, revisions.next(), file_ids=tuple(item for item in owner.file_ids if item != record.file_id)
             )
             new_model = space_model.without_file(space_model.with_page(new_model, updated_owner), record.file_id)
-            notes.append("原 File 已移除（无引用）")
+            notes.append("原 File 已删除（无引用，记录与成员同时移除）")
         return commit(
             new_model,
             command_name="promote_file",
@@ -737,6 +807,7 @@ def apply_command(
             locations_note="投影字节由 Backend 落盘后回填 locations（core 不落地）",
             source_page_id=record.page_id,
             source_revision=record.revision,
+            projected=True,
         )
         _reject_violations(validate_file(file_record), object_id=file_id)
         position = _file_position(record, command.position)
@@ -749,6 +820,32 @@ def apply_command(
             command_name="project_page",
             affected={"files": (file_id,), "pages": (record.page_id,)},
             notes=("投影不成为正文权威；原 Page 未改内容", *notes),
+        )
+
+    if isinstance(command, RemoveFileFromPage):
+        record = _require_file(model, command.file_id)
+        owner = _require_page(model, record.owner_page_id)
+        if record.file_id not in owner.file_ids:
+            _reject(
+                "invalid_tree",
+                f"{owner.page_id} 的 file_ids 未列出该文件（成员由 owner 派生，不得凭空移除）",
+                object_id=record.file_id,
+            )
+        blocked = _inbound_file_references(model, record.file_id, ignore_owner_page_id=owner.page_id)
+        if blocked:
+            _reject(
+                "invalid_tree",
+                f"仍被引用 {sorted(blocked)}；不得静默删除被引用文件（契约 §3）",
+                object_id=record.file_id,
+            )
+        remaining = tuple(item for item in owner.file_ids if item != record.file_id)
+        updated_owner = _with_revision(owner, revisions.next(), file_ids=remaining)
+        new_model = space_model.without_file(space_model.with_page(model, updated_owner), record.file_id)
+        return commit(
+            new_model,
+            command_name="remove_file_from_page",
+            affected={"files": (record.file_id,), "pages": (owner.page_id,)},
+            notes=("成员与 FileRecord 同时移除：file_ids 是 owner 派生视图，不留无主悬挂",),
         )
 
     if isinstance(command, AddRelation):
@@ -785,13 +882,14 @@ def apply_command(
     if isinstance(command, AddAlias):
         record = AliasRecord(scope=command.scope, alias=command.alias, target=command.target)
         _reject_violations(validate_alias(record), object_id=f"{command.scope}:{command.alias}")
-        for existing in model.aliases:
-            if existing.scope == command.scope and existing.alias == command.alias:
-                _reject(
-                    "alias_conflict",
-                    f"同一 scope({command.scope}) 内 alias 已存在：{command.alias!r}",
-                    object_id=f"{command.scope}:{command.alias}",
-                )
+        # 与 invariants 同口径：既有 AliasRecord 与 Page.aliases（space scope）都算占用（终修轮 C2）
+        conflicts = _alias_claim_conflicts(model, command.scope, (command.alias,))
+        if conflicts:
+            _reject(
+                "alias_conflict",
+                f"同一 scope({command.scope}) 内别名已被占用：{'; '.join(conflicts)}",
+                object_id=f"{command.scope}:{command.alias}",
+            )
         return commit(
             replace_space(model, aliases=model.aliases + (record,)),
             command_name="add_alias",
@@ -834,26 +932,48 @@ def apply_command(
                 f"仍有附属文件 {[item.file_id for item in owned]}；须先移交或显式删除",
                 object_id=record.page_id,
             )
-        reference = f"page:{record.page_id}"
-        inbound = [
-            item.relation_id
-            for item in model.relations
-            if item.target == reference and not item.source.startswith(reference)
-        ]
+        # 入边判定：解析端点后比对 PageId，**不做前缀匹配**（终修轮 C1）。
+        # 自环 page_a → page_a 也是入边：引用仍在，不能删。
+        inbound: list[str] = []
+        outbound_ids: list[str] = []
+        for item in model.relations:
+            try:
+                target = parse_reference(item.target)
+            except InvalidReference:
+                # 端点不可解析（unresolved）：保守拦截，不假设它不指向本页
+                inbound.append(item.relation_id)
+                continue
+            if target.kind == KIND_PAGE and target.id == record.page_id:
+                inbound.append(item.relation_id)
+                continue
+            try:
+                source = parse_reference(item.source)
+            except InvalidReference:
+                continue
+            if source.kind == KIND_PAGE and source.id == record.page_id:
+                outbound_ids.append(item.relation_id)
         if inbound:
             _reject(
                 "invalid_tree",
-                f"仍被关系引用 {inbound}；不得静默删除被引用对象",
+                f"仍被关系引用 {sorted(inbound)}；不得静默删除被引用对象",
                 object_id=record.page_id,
             )
-        alias_refs = [item for item in model.aliases if item.target == reference]
+        alias_refs: list[str] = []
+        for item in model.aliases:
+            try:
+                ref = parse_reference(item.target)
+            except InvalidReference:
+                alias_refs.append(f"{item.scope}:{item.alias}")
+                continue
+            if ref.kind == KIND_PAGE and ref.id == record.page_id:
+                alias_refs.append(f"{item.scope}:{item.alias}")
         if alias_refs:
             _reject(
                 "invalid_tree",
-                f"仍被 alias 指向 {[f'{item.scope}:{item.alias}' for item in alias_refs]}",
+                f"仍被 alias 指向 {sorted(alias_refs)}",
                 object_id=record.page_id,
             )
-        outbound = tuple(item for item in model.relations if item.source == reference)
+        outbound = tuple(item for item in model.relations if item.relation_id in set(outbound_ids))
         new_model = space_model.without_page(
             replace_space(model, relations=tuple(item for item in model.relations if item not in outbound)),
             record.page_id,

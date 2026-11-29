@@ -53,6 +53,7 @@ class FileRecord:
     locations_note: str | None = None
     source_page_id: str | None = None
     source_revision: str | None = None
+    projected: bool = False
 
     schema: ClassVar[str] = FILE_SCHEMA
 
@@ -74,6 +75,8 @@ class FileRecord:
             data["source_page_id"] = self.source_page_id
         if self.source_revision is not None:
             data["source_revision"] = self.source_revision
+        if self.projected:
+            data["projected"] = True
         return data
 
 
@@ -166,5 +169,14 @@ def validate_file(record: FileRecord) -> list[Violation]:
             validate_id(record.source_page_id, "page")
         except InvalidId as exc:
             found.append(_violation("invalid_source_page_id", str(exc), object_id))
+
+    if not isinstance(record.projected, bool):
+        found.append(
+            _violation(
+                "invalid_projected_flag",
+                f"projected 必须是 bool（投影产物标记）：{record.projected!r}",
+                object_id,
+            )
+        )
 
     return found

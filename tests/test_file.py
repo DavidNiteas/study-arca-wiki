@@ -91,3 +91,42 @@ def test_filename_is_not_an_id():
     assert first.file_id == renamed.file_id
     assert first.sha256 == renamed.sha256
     assert not hasattr(FileRecord, "from_filename")
+
+
+def test_projected_flag_defaults_false_and_is_omitted():
+    """C4/D14：投影产物用 projected=True 与用户附件区分；普通文件不写该字段。"""
+
+    uploaded = fx.file_record()
+    assert uploaded.projected is False
+    assert "projected" not in uploaded.to_dict()
+
+
+def test_projected_flag_serializes_when_true():
+    projected = FileRecord(
+        file_id="file_1",
+        owner_page_id="page_a",
+        filename="a.md",
+        media_type="text/markdown",
+        size=1,
+        sha256=fx.SHA,
+        revision="rev-1",
+        locations_note="投影字节由 Backend 落盘",
+        projected=True,
+    )
+    assert validate_file(projected) == []
+    assert projected.to_dict()["projected"] is True
+
+
+def test_projected_flag_must_be_bool():
+    projected = FileRecord(
+        file_id="file_1",
+        owner_page_id="page_a",
+        filename="a.md",
+        media_type="text/markdown",
+        size=1,
+        sha256=fx.SHA,
+        revision="rev-1",
+        locations_note="x",
+        projected="yes",  # type: ignore[arg-type]
+    )
+    assert "invalid_projected_flag" in fx.codes(validate_file(projected))

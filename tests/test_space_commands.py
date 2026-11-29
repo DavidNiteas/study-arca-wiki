@@ -320,7 +320,9 @@ def test_promote_file_cannot_drop_referenced_file():
             model,
             cmds.PromoteFile(file_id=file_id, title="报告", parent_id="page_root", keep_file=False),
         )
-    assert excinfo.value.code == "usage_error"
+    # 与 RemoveFileFromPage/RemovePage 的引用保护共用同一码（终修轮 C3 统一口径）
+    assert excinfo.value.code == "invalid_tree"
+    assert file_id in model.files
 
 
 def test_project_page_records_source_and_sha256():
@@ -512,3 +514,219 @@ def test_commands_keep_space_valid_after_sequence():
     for step in steps:
         model, _ = cmds.apply_command(model, step, revisions=revisions, id_source=ids)
         assert validate_space(model) == [], step
+
+
+# ---------------------------------------------------------------------------
+# 终修轮 C1：RemovePage 入边判定（精确解析，不用前缀匹配）
+# ---------------------------------------------------------------------------
+
+
+def test_remove_page_rejects_inbound_reference_from_prefix_similar_page():
+    """C1 复现：`page_ab → page_a` 的入边必须拦截（旧实现 startswith 前缀匹配漏判）。"""
+
+    model = fx.space(
+        [
+            fx.page("page_root", None, "000000"),
+            fx.page("page_a", "page_root", "000100"),
+            fx.page("page_ab", "page_root", "000200"),
+        ],
+        "page_root",
+        relations=[fx.relation("rel_1", "page:page_ab", "page:page_a", "references")],
+    )
+    with pytest.raises(CommandRejected) as excinfo:
+        apply(model, cmds.RemovePage(page_id="page_a"))
+    assert excinfo.value.code == "invalid_tree"
+    assert "rel_1" in excinfo.value.message
+
+
+def test_remove_page_rejects_self_reference():
+    """C1：自环 page_a → page_a 也按入边拦截（旧实现把它当「出边」放行）。"""
+
+    model = fx.space(
+        [
+            fx.page("page_root", None, "000000"),
+            fx.page("page_a", "page_root", "000100"),
+        ],
+        "page_root",
+        relations=[fx.relation("rel_self", "page:page_a", "page:page_a", "references")],
+    )
+    with pytest.raises(CommandRejected) as excinfo:
+        apply(model, cmds.RemovePage(page_id="page_a"))
+    assert excinfo.value.code == "invalid_tree"
+    assert "rel_self" in excinfo.value.message
+
+
+# ---------------------------------------------------------------------------
+# 终修轮 C2：alias 冲突写入面与 invariants 同口径（Page.aliases 也占名）
+# ---------------------------------------------------------------------------
+
+
+def test_add_alias_conflicts_with_page_declared_alias():
+    model = fx.space(
+        [
+            fx.page("page_root", None, "000000"),
+            fx.page("page_a", "page_root", "000100", aliases=("旧名",)),
+        ],
+        "page_root",
+    )
+    with pytest.raises(CommandRejected) as excinfo:
+        apply(model, cmds.AddAlias(scope=fx.SPACE_ID, alias="旧名", target="page:page_root"))
+    assert excinfo.value.code == "alias_conflict"
+
+
+def test_create_page_with_conflicting_alias_is_rejected():
+    model = fx.space(
+        [
+            fx.page("page_root", None, "000000"),
+            fx.page("page_a", "page_root", "000100", aliases=("旧名",)),
+        ],
+        "page_root",
+    )
+    with pytest.raises(CommandRejected) as excinfo:
+        apply(model, cmds.CreatePage(parent_id="page_root", title="新页", aliases=("旧名",)))
+    assert excinfo.value.code == "alias_conflict"
+
+
+def test_create_page_with_free_alias_is_accepted():
+    model = fx.space(
+        [
+            fx.page("page_root", None, "000000"),
+            fx.page("page_a", "page_root", "000100", aliases=("旧名",)),
+        ],
+        "page_root",
+    )
+    new_model, receipt = apply(model, cmds.CreatePage(parent_id="page_root", title="新页", aliases=("新别名",)))
+    created = receipt.affected["pages"][0]
+    assert new_model.pages[created].aliases == ("新别名",)
+    assert is_valid_space(new_model)
+
+
+# ---------------------------------------------------------------------------
+# 终修轮 C3-P2-3：RemoveFileFromPage + PromoteFile(keep_file=False) 走通
+# ---------------------------------------------------------------------------
+
+
+def _space_with_file():
+    model = fx.simple_space()
+    model, receipt = apply(
+        model,
+        cmds.PutFile(owner_page_id="page_a", filename="r.md", media_type="text/markdown", size=3, sha256=fx.SHA),
+    )
+    return model, receipt.affected["files"][0]
+
+
+def test_remove_file_from_page_removes_member_and_file_record():
+    model, file_id = _space_with_file()
+    new_model, receipt = apply(model, cmds.RemoveFileFromPage(file_id=file_id))
+    assert receipt.command == "remove_file_from_page"
+    assert new_model.pages["page_a"].file_ids == ()
+    assert file_id not in new_model.files  # 成员与 File 记录同时移除（不留悬挂）
+    assert is_valid_space(new_model)
+    with pytest.raises(CommandRejected) as excinfo:
+        apply(new_model, cmds.RemoveFileFromPage(file_id=file_id))
+    assert excinfo.value.code == "file_not_found"
+
+
+def test_remove_file_from_page_rejects_referenced_file():
+    model, file_id = _space_with_file()
+    model, _ = apply(model, cmds.AddRelation(source="page:page_root", target=f"file:{file_id}", type="references"))
+    with pytest.raises(CommandRejected) as excinfo:
+        apply(model, cmds.RemoveFileFromPage(file_id=file_id))
+    assert excinfo.value.code == "invalid_tree"
+    assert file_id in model.files  # 拒绝时不产生任何副作用
+
+
+def test_promote_file_keep_file_false_removes_file_without_prestep():
+    """C3 复现：无任何引用时 keep_file=False 必须走通（旧实现死分支恒拒）。"""
+
+    model, file_id = _space_with_file()
+    new_model, receipt = apply(
+        model, cmds.PromoteFile(file_id=file_id, title="报告", parent_id="page_root", keep_file=False)
+    )
+    page_id = receipt.affected["pages"][0]
+    assert page_id in new_model.pages
+    assert file_id not in new_model.files
+    assert new_model.pages["page_a"].file_ids == ()
+    assert is_valid_space(new_model)
+
+
+# ---------------------------------------------------------------------------
+# 终修轮 C3-P2-4：ReorderPages 真正重编号（order 逃生口）
+# ---------------------------------------------------------------------------
+
+
+def test_reorder_pages_renumbers_full_tail_then_append_works():
+    model = fx.space(
+        [fx.page("page_root", None, "000000"), fx.page("page_a", "page_root", "999999")], "page_root"
+    )
+    with pytest.raises(CommandRejected) as excinfo:
+        apply(model, cmds.CreatePage(parent_id="page_root", title="追加"))
+    assert excinfo.value.code == "order_exhausted"
+
+    reordered, _ = apply(model, cmds.ReorderPages(parent_id="page_root", ordered_page_ids=("page_a",)))
+    assert reordered.pages["page_a"].order == "000000"  # 重编号后间隙恢复
+    appended, _ = apply(reordered, cmds.CreatePage(parent_id="page_root", title="追加"))
+    assert len(children(appended, "page_root")) == 2
+    assert is_valid_space(appended)
+
+
+def test_reorder_pages_compresses_to_equidistant_but_keeps_order():
+    model = fx.space(
+        [
+            fx.page("page_root", None, "000000"),
+            fx.page("page_a", "page_root", "000000"),
+            fx.page("page_b", "page_root", "500000"),
+            fx.page("page_c", "page_root", "900000"),
+        ],
+        "page_root",
+    )
+    reordered, _ = apply(
+        model, cmds.ReorderPages(parent_id="page_root", ordered_page_ids=("page_c", "page_a", "page_b"))
+    )
+    assert [record.page_id for record in children(reordered, "page_root")] == [
+        "page_c",
+        "page_a",
+        "page_b",
+    ]
+    assert [record.order for record in children(reordered, "page_root")] == [
+        "000000",
+        "333333",
+        "666666",
+    ]
+
+
+def test_reorder_renumber_keeps_identity_content_and_references():
+    model = fx.judgment_start()
+    model, _ = apply(model, cmds.AddRelation(source="page:page_a", target="page:page_b", type="references"))
+    before_pages = {page_id: (record.title, record.content) for page_id, record in model.pages.items()}
+    before_relations = tuple((item.relation_id, item.source, item.target) for item in model.relations)
+
+    reordered, _ = apply(
+        model, cmds.ReorderPages(parent_id="page_root", ordered_page_ids=("page_c", "page_a"))
+    )
+
+    assert set(reordered.pages) == set(model.pages)  # PageId 一个不变
+    for page_id, (title, content) in before_pages.items():
+        assert reordered.pages[page_id].title == title
+        assert reordered.pages[page_id].content == content
+    assert tuple((item.relation_id, item.source, item.target) for item in reordered.relations) == before_relations
+    assert is_valid_space(reordered)
+
+
+# ---------------------------------------------------------------------------
+# 终修轮 C4：投影产物与用户附件可区分
+# ---------------------------------------------------------------------------
+
+
+def test_project_page_marks_record_as_projected():
+    model = fx.judgment_start()
+    new_model, receipt = apply(model, cmds.ProjectPage(page_id="page_b", format="markdown"))
+    projected = new_model.files[receipt.affected["files"][0]]
+    assert projected.projected is True
+    assert projected.source_page_id == "page_b"
+
+
+def test_uploaded_file_is_not_marked_projected():
+    model, file_id = _space_with_file()
+    assert model.files[file_id].projected is False
+    assert "projected" not in model.files[file_id].to_dict()
