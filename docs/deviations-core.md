@@ -274,3 +274,20 @@ D-11 需要 warning 档，而 core 原先把 severity 域钉死为 `error|unreso
 | 暂存残留清理入口 | `.wiki/.stage-*` / `objects/.staging/*` 仍只报告（P14-11） | P1.8 |
 | `added_by` 审计字段 | `wiki-pins/v1` 未加操作者字段（会改 schema） | P1.7 |
 | `compress` 命令面 | 账本 `append_compress` 已有原语，CLI 未开放压缩动作 | P1.7 |
+
+## P1.6 返修轮（初审打回：2×P1 / 2×P2 / 3×P3）
+
+> 初审打回 2×P1 + 2×P2 + 3×P3；经理逐条裁定后返修。先红后绿记录见交付报告。
+
+| 编号 | 判据（返修后的事实） | 落点 / 测试 |
+|---|---|---|
+| **P1-A** | `space init` 的 space_id 合法化双保险：名字先 `slugify` 规范化，不带 `space_` 前缀的补上；**已带前缀的保留原样**但仍过 `validate_space_id`（非法字符 → `usage_error`）。任何成功路径产出的 space_id 必过 `core.identity.ids` 校验 | `cli.py::_space_id_for`；测试 3 条（默认名→page list 可用 / `--name demo`→`space_demo` / `space_bad name`→usage_error） |
+| **P1-B** | `space init` 不再静默覆盖：目标目录含**任何非隐藏既有条目** → `target_not_empty`（消息列出冲突项，一个字节不写）；`--force` 显式放行且**只写 Space 必需文件**（`.wiki/space.json`、根 `page.json`/`index.md`、`.gitignore`），其它文件不动；既存 Space 的 `space_id` 不被 `--force` 改写。隐藏条目（`.gitignore`/`.wiki`）不触发拒绝 | `backend.py::init_conflicts`/`init_space(force=)`、`cli.py::_space_init`；测试 4 条（PRECIOUS 拒 / force 保留用户文件 / 空目录正常 / force 不改身份） |
+| **P2-C** | `verify.placeholders` 不再只收 `bytes_unavailable`：族码集合 `{bytes_unavailable, file_bytes_unavailable, file_missing}`（正文/元信息 + 附件两族），均为证据链断口 | `cli.py::_PLACEHOLDER_CODES`；测试 1 条（云占位 → 两个族码都列出） |
+| **P2-D** | `copy_out` 受管域比较改 `os.path.normcase`（Windows 大小写不敏感）：`.wiki\OBJECTS\x` 不再绕过检查 | `fs_impl.py::_copy_target`；测试 1 条（大小写变体目标拒） |
+| **P3-5** | `pin add --object` 的摘要形状由 CLI 前置校验，错误码 `usage_error`（用户输入错误统一）；`pins_invalid` 仍保留给「pins.json 数据损坏」 | `cli.py::pin_add`；断言更新 1 条 |
+| **P3-6** | 快照动作组合提取为 `arca_wiki.actions.snapshot_into_store(...)`（严格读 → 投影 → 文档/附件字节入 CAS → 账本追加）与 `materialize_blobs(...)`；CLI 只做参数与回执。**为何单列 `actions.py` 而非 `snapshot/` 包**：`snapshot` 只准依赖 core（架构闸门），动作必须同时触达 adapters+store | `src/arca_wiki/actions.py`；测试 1 条（CLI 经 spy 走同一函数 + 直接调用语义哈希一致） |
+| **P3-7** | `space inspect` 的 `usable` 接入 space_id 校验（与 `verify` 同口径）：新增 `AdapterCapability.space_id/space_id_valid`，非法 id 报 `invalid_space_id`（notes）且 status=`invalid`，不再 `usable=true` | `backend.py::inspect`、`cli.py::space_inspect`；测试 1 条 |
+| **P3-8** | 双扫描 TOCTOU（严格读与一致性读之间外部写者）**登记 backlog**，本批不改 | P1.7 / P1.9 |
+
+新增细节码 `snapshot_blob_mismatch`（附件字节与清单 sha256/size 不符，映射 `object_corrupt`→退出码 4）。
