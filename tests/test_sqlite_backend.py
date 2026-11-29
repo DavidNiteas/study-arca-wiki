@@ -329,6 +329,26 @@ def test_save_rejects_oversize_blob(tmp_path):
     assert not db.exists()
 
 
+def test_save_rejects_multiple_spaces_and_preserves_rows(tmp_path):
+    db = tmp_path / "space.db"
+    conn = sqlite_schema.connect(str(db), create=True)
+    try:
+        conn.execute("INSERT INTO spaces VALUES (?, 'page_root', 'rev-old')", (SPACE,))
+        conn.execute("INSERT INTO spaces VALUES ('space_other', 'page_root', 'rev-1')")
+    finally:
+        conn.close()
+    with pytest.raises(AdapterRejected) as info:
+        save(db)
+    assert info.value.code == "invalid_tree"
+    assert "只承载一个 Space" in info.value.message
+    conn = sqlite_schema.connect(str(db))
+    try:
+        rows = conn.execute("SELECT space_id FROM spaces ORDER BY space_id").fetchall()
+    finally:
+        conn.close()
+    assert [row["space_id"] for row in rows] == ["space_other", SPACE]  # 两行原样保留
+
+
 def test_save_rejects_foreign_space(tmp_path):
     db = tmp_path / "space.db"
     save(db)
@@ -428,7 +448,9 @@ def test_foreign_keys_enforced_on_each_connection(tmp_path):
 
 def test_parent_first_order_puts_parents_before_children(tmp_path):
     model = make_model()
-    ordered = SB._parent_first(model.pages)
+    disordered = dict(reversed(list(model.pages.items())))
+    assert list(disordered) == [B, C, A, ROOT]  # 反序输入：子先父后
+    ordered = SB._parent_first(disordered)
     placed: set[str] = set()
     for record in ordered:
         if record.parent_id is not None:

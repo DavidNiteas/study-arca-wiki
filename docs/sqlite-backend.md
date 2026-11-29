@@ -138,7 +138,9 @@ CREATE TABLE IF NOT EXISTS cas_blobs (
    - 页仍按**父先序**插入（`_parent_first`），环/悬空父尽早暴露。
 3. 条件写：`expected_revision` 在事务内比较 `spaces.revision`，不符即
    `revision_conflict`（一字节不改）；目标库不存在时条件写不能凭空成立，同样拒绝。
-4. 目标库若已属于另一个 Space → `invalid_tree`（对齐目录后端「拒绝覆盖别人的 Space」）。
+4. 目标库若已属于另一个 Space → `invalid_tree`（对齐目录后端「拒绝覆盖别人的 Space」）；
+   `spaces` 多行（>1）同样在写入口以 `SELECT count(*)` 前置拒绝（P19-8 / D4 终修），
+   删除仍按 `WHERE space_id` 限定，不跨 Space 误删。
 5. 返回值 `SaveResult.consistency = "transaction-atomic"`（写入侧标签，不是读取等级）。
 
 ### 3.2 load_space
@@ -161,6 +163,18 @@ CREATE TABLE IF NOT EXISTS cas_blobs (
 `file_blobs` + `cas_blobs` + `snapshots` + `pins` 全部在同一个 `.db` 文件里；
 `journal_mode=DELETE` 不产生旁文件。验收：复制 `.db` 后 `load_space` 的修订、
 正文、文件字节与 `semantic_hash` 均一致（`test_sqlite_acceptance.py`）。
+
+**WAL/DELETE 取舍（P19-11）**：选 `DELETE`（回滚日志）是为了保住「一个 `.db` 即整个
+Space」这张王牌——WAL 会留下 `-wal`/`-shm` 旁文件，复制单文件就不再等于复制 Space，
+本批 P1-09 判据随之失效。代价：
+
+- 没有 WAL 的「读写并发」：写事务持 `EXCLUSIVE` 锁，其它写者排队；普通读不被阻塞
+  （实测 `journal_mode=DELETE` 下读仍可进行，只是与写提交互斥）。
+- 写放大/吞吐低于 WAL，适合「单写者 + 显式提交」的链基座，不适合高频并发写。
+
+P1.6+ 若出现并发读需求，可改为 `PRAGMA journal_mode=WAL`（一行连接级配置），但那是
+**语义变更**：必须同步改「单文件可移植」判据、关闭/检查点旁文件、并重新登记验收；
+本批不预支该变更。
 
 ## 4. 修订口径（P13-4）
 
@@ -196,6 +210,7 @@ CREATE TABLE IF NOT EXISTS cas_blobs (
 | **P19-5** | 一致性：写 `transaction-atomic`；读 `atomic=False` / `observed` 有条件 / 默认 `mixed` | 契约 §12.3 要求；SQLite 事务不覆盖库文件外部字节写者 | 已采纳 |
 | **P19-6** | 别名物理住址归一：页别名入库 `aliases`（Space scope），读回统一 `AliasRecord` | 语义合表与目录站同口径（page.json vs aliases.json 的同款归一）；diff 仍三维等价 | 已采纳 |
 | **P19-7** | `FileRecord.locations` 由库内位置派生（`{"kind":"sqlite-blobs","path":"<space>/<file>"}`）；原始宿主路径不进库 | 契约语义投影不保存宿主路径/修订；字节权威在 `file_blobs` | 已采纳 |
-| **P19-8** | 一个库文件只承载一个 Space（`spaces` 多行即结构错误） | P1.9 最小读写；跨 Space 需要显式命名空间，不在本批引入 | 已采纳 |
+| **P19-8** | 一个库文件只承载一个 Space（`spaces` 多行即结构错误；`save_space` 写入口 `count(*)>1` 前置拒绝） | P1.9 最小读写；跨 Space 需要显式命名空间，不在本批引入；写前拒绝避免多行库被静默压成单行（D4） | 已采纳 |
 | **P19-9** | 账本 `line_bytes` 为权威 + 展开列查询；CAS 整块 BLOB；pins 整表替换 | `read_ledger` 一套读口径不漂移；BLOB 后端的天然形态 | 已采纳 |
 | **P19-10** | 不落派生索引；`rebuild` 性质沿用 P14-14 | 路线图 P1.9 只要求最小读写；索引可重建性已在 P1.4 锁定 | 已采纳 |
+| **P19-11** | `journal_mode=DELETE`（非 WAL）：保单文件可移植（无 `-wal`/`-shm`）；代价是无 WAL 并发读、写事务 `EXCLUSIVE` 阻塞（读实测不被阻塞） | P1-09 判据「复制 `.db` 即整个 Space」依赖无旁文件；并发读需求未出现。改 WAL 需同步改单文件判据与验收 | 已采纳（D6 终修登记） |

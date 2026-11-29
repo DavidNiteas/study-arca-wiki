@@ -638,6 +638,13 @@ def save_space(
         conn = schema.connect(ref, create=True)
         conn.execute("BEGIN IMMEDIATE")
         conn.execute("PRAGMA defer_foreign_keys = ON")
+        space_count = int(conn.execute("SELECT count(*) FROM spaces").fetchone()[0])
+        if space_count > 1:
+            raise AdapterRejected(
+                "invalid_tree",
+                f"一个库文件只承载一个 Space，实际 {space_count} 个：拒绝写入（P19-8）",
+                hints=("先人工拆分/清理多余 spaces 行，再重新 load 确认",),
+            )
         existing = conn.execute("SELECT space_id, revision FROM spaces").fetchone()
         if existing is not None and str(existing["space_id"]) != model.space_id:
             raise AdapterRejected(
