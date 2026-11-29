@@ -7,7 +7,7 @@ name = "study-arca-wiki"
 version = "0.1.0"
 description = "Study Arca wiki substrate: Space/Page/File/Relation semantics, physical adapters, CAS snapshot chain + GC"
 requires-python = ">=3.11"
-dependencies = ["study-arca-forge>=0.1,<0.2"]
+dependencies = ["study-arca-forge>=0.1,<0.2", "rfc8785>=0.1.4,<0.2"]
 
 [project.scripts]
 aw = "arca_wiki.cli:main"
