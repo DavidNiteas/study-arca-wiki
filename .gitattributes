@@ -1,0 +1,4 @@
+# 默认一切文本走 LF：跨平台字节稳定是 skill 哈希 / 快照语义哈希的前提
+# （Windows 宿主 core.autocrlf=true 会把生成物 checkout 成 CRLF，直接破坏
+#  「生成物 == 现场渲染」与 content_sha256 的可复现性）
+* text=auto eol=lf

@@ -67,7 +67,7 @@ def snapshot_into_store(
     - `store` 只需 `FilesystemStore`（或任何提供 `cas.put` 与 `ledger.append_snapshot` 的同形门面）。
     """
 
-    model = backend.load_space_model(root)  # 严格入口：混合态/坏树直接拒
+    model = backend.load_space_model(root)  # 严格入口：坏树 / 未闭合发布直接拒（mixed 等级不拒）
     result = backend.load_space(root)  # 只为取本次读取的一致性等级（不进语义哈希）
     document = snapshot_document(
         model,

@@ -31,6 +31,7 @@ from arca_forge.typer_ext import receipt_command, run_app
 
 from arca_wiki import PROTOCOL_VERSION, TOOL_ID, __version__
 from arca_wiki import fsops
+from arca_wiki import skillpack
 from arca_wiki import store as S
 from arca_wiki.actions import snapshot_into_store
 from arca_wiki.adapters.filesystem import backend, layout
@@ -236,6 +237,9 @@ file_app = typer.Typer(add_completion=False, no_args_is_help=True, help="文件�
 snapshot_app = typer.Typer(add_completion=False, no_args_is_help=True, help="快照原语（显式版本法）")
 gc_app = typer.Typer(add_completion=False, no_args_is_help=True, help="GC 三段式（显式调用）")
 pin_app = typer.Typer(add_completion=False, no_args_is_help=True, help="pin 保护声明")
+skill_app = typer.Typer(
+    add_completion=False, no_args_is_help=True, help="skill 同源：渲染 / 注入 / 校验（三道防漂移）"
+)
 
 for _sub, _name in (
     (space_app, "space"),
@@ -245,6 +249,7 @@ for _sub, _name in (
     (snapshot_app, "snapshot"),
     (gc_app, "gc"),
     (pin_app, "pin"),
+    (skill_app, "skill"),
 ):
     app.add_typer(_sub, name=_name)
 
@@ -265,9 +270,9 @@ def version() -> tuple[str, dict]:
 @app.command("capabilities")
 @receipt_command("capabilities")
 def capabilities() -> tuple[str, dict]:
-    """能力声明（forge 协议握手入口）。"""
+    """能力声明（forge 协议握手入口；含 skill 同源握手块）。"""
 
-    return "ok", dict(_CAPABILITIES)
+    return "ok", _capabilities_payload()
 
 
 #: 能力声明正文（模块常量 = 单一事实源；命令体只负责产出回执）
@@ -282,6 +287,7 @@ _CAPABILITIES: dict[str, Any] = {
         "store": "implemented (P1.4)",
         "snapshot": "implemented (P1.5)",
         "cli": "implemented (P1.6)",
+        "skill": "implemented (P1.8)",
     },
     "commands": [
         "space init",
@@ -303,10 +309,29 @@ _CAPABILITIES: dict[str, Any] = {
         "pin add",
         "pin list",
         "pin remove",
+        "skill render",
+        "skill inject",
+        "skill verify",
     ],
     # MCP 桥派生时按此清单排除不可逆/人工确认动作（01 §2.6）
     "irreversible": ["gc apply", "gc purge", "pin remove"],
 }
+
+
+def _capabilities_payload() -> dict[str, Any]:
+    """能力面 = 静态声明 + 现场算出的 skill 握手块（命令面摘要不手写第二份）。
+
+    运行期防漂移的机器判定就在这一块：代理拿 `skill.commands_sha256` 与 skill 文案里的
+    戳比对，相等才继续（01 §2.1 三道防漂移·运行期）。
+    """
+
+    payload: dict[str, Any] = dict(_CAPABILITIES)
+    payload["skill"] = {
+        "name": skillpack.SKILL_NAME,
+        "commands_sha256": skillpack.commands_sha256(app),
+        "layouts": dict(skillpack.LAYOUTS),
+    }
+    return payload
 
 
 # ---------------------------------------------------------------------------
@@ -617,7 +642,7 @@ def snapshot_create(
     label: str = typer.Option(..., "--label", help="快照标签（进账本，≤160 字符）"),
     parent: str | None = typer.Option(None, "--parent", help="父快照（省略=自动接当前 head）"),
 ) -> tuple[str, dict]:
-    """语义投影 → 快照文档 → 字节入 CAS → 账本追加（严格入口：混合态即拒）。"""
+    """语义投影 → 快照文档 → 字节入 CAS → 账本追加（严格入口只拒坏树/未闭合发布；开放目录下 consistency=mixed 仍提交，无损证明需声明独占读窗口）。"""
 
     if len(label) > MAX_LABEL_CHARS:
         raise ForgeError(ErrorCode.usage_error, f"label 超过 {MAX_LABEL_CHARS} 字符")
@@ -843,6 +868,70 @@ def pin_remove(
         "count": len(remaining),
         "entries": [entry.to_dict() for entry in remaining],
     }
+
+
+# ---------------------------------------------------------------------------
+# skill（同源：模板渲染 + 戳哈希 + 注入 / 校验）
+# ---------------------------------------------------------------------------
+
+
+@skill_app.command("render")
+@receipt_command("skill render")
+@cli_errors
+def skill_render(
+    out: str = typer.Option(
+        "", "--out", help="把渲染产物写进 <out>/arca-wiki/（省略=只在内存渲染并报告）"
+    ),
+    check: bool = typer.Option(
+        False, "--check", help="只校验包内已提交产物是否等于现场渲染（不一致 → render_stale）"
+    ),
+) -> tuple[str, dict]:
+    """渲染 SKILL.md（戳 tool_version / protocol_version / commands_sha256）；--check 做构建期防漂移。"""
+
+    if out and check:
+        raise ForgeError(ErrorCode.usage_error, "--out 与 --check 不能同时给")
+    if out:
+        return "committed", skillpack.render_to(out, app)
+    report = skillpack.render_report(app)
+    if check and not report["fresh"]:
+        raise ForgeError(
+            ErrorCode.operation_conflict,
+            "包内生成物与现场渲染不一致（render_stale）："
+            "改了模板或命令面却没重新渲染；跑 aw skill render --out <pkg>/resources/skills",
+            {"detail_code": "render_stale", **report},
+            status="invalid",
+        )
+    return "ok", report
+
+
+@skill_app.command("inject")
+@receipt_command("skill inject")
+@cli_errors
+def skill_inject(
+    target: str = typer.Option(
+        "project",
+        "--target",
+        "-t",
+        help="布局名 project|user，或显式目录（渲染并注入 <target>/arca-wiki/）",
+    ),
+    force: bool = typer.Option(False, "--force", help="目标已存在时覆盖（默认拒绝）"),
+) -> Any:
+    """渲染并注入本 skill，写 `.forge-skill.json` 元数据（默认拒绝覆盖，--force 覆盖）。"""
+
+    return skillpack.inject(target, app, force=force)
+
+
+@skill_app.command("verify")
+@receipt_command("skill verify")
+@cli_errors
+def skill_verify(
+    target: str = typer.Option(
+        "project", "--target", "-t", help="布局名 project|user，或显式目录"
+    ),
+) -> Any:
+    """重算 content_sha256 + 比对协议/命令面戳 + 索引结构；任一漂移即 invalid。"""
+
+    return skillpack.verify(target, app)
 
 
 def main(argv: list[str] | None = None) -> int:

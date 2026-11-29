@@ -1,0 +1,101 @@
+# arca-wiki
+
+> **生成物，勿手改。** 本文件由 `aw skill render --out src/arca_wiki/resources/skills`
+> 从 `resources/skill-templates/arca-wiki/SKILL.md.tmpl` 渲染；命令表与
+> `commands_sha256` 来自运行中的 typer 命令树。改了模板或命令面后必须重新渲染
+> （`tests/test_skill_render.py` 会拦住「生成物 ≠ 现场渲染」）。
+
+`arca-wiki`（`aw`）是 Study Arca 家族的**承载层**工具：管 Space / Page / File /
+Relation、快照链（CAS + 追加式账本）、GC、pin。它**不认识业务语义**——claim /
+cycle / WorkPackage 是上层 `study-arca`（`sa`）的事。
+
+## 先读哪一节
+
+| 你的问题 | 读这里 |
+|---|---|
+| 我该不该用这个工具？ | §1 适用范围 |
+| 会话刚开始，要不要先握手？ | §2 接手协议（**必读**） |
+| 某条命令的参数是什么？ | §3 命令面 |
+| 回执里的 status / code / 退出码怎么读？ | §4 回执解读 |
+| skill 与工具版本对不上怎么办？ | §2、§5 |
+
+## 0. 版本戳（渲染写入，勿手改）
+
+| 戳 | 值 |
+|---|---|
+| tool | `$tool_id` |
+| tool_version | `$tool_version` |
+| protocol_version | `$protocol_version` |
+| commands_sha256 | `$commands_sha256` |
+
+## 1. 适用范围
+
+用 `aw` 当且仅当你需要**物理层操作**：建 / 读 Space、列页、读正文、取文件字节、
+打快照、对账快照差异、GC、pin 保护。
+
+操作面优先级（01 §2.6）：**先找 `sa` 的业务操作**（登记来源、改 claim、跑 cycle 等），
+`sa` 没有提供的机制才动用 `aw` 的操作面。业务回滚绑业务快照，物理回滚走 `aw`。
+
+## 2. 接手协议（会话开始先做这一步）
+
+1. 跑 `aw capabilities`，取回执里的 `result.protocol_version` 与
+   `result.skill.commands_sha256`。
+2. 与本文件 §0 的戳逐项比对：
+   - `protocol_version` **相等** → 继续；
+   - **不相等** → **停手**。协议词表可能已变，不要执行任何写命令；
+     先对齐版本（重装工具 + `aw skill inject --force` 重注入本 skill），再重新握手。
+3. `commands_sha256` **相等** → 本 skill 的命令面是当前的；
+   **不相等** → 本 skill 已过期（工具加了 / 改了命令或参数），
+   同样 `aw skill inject --force` 重注入后再开工。
+4. 要机器判定时跑 `aw skill verify --target <布局>`：`status=ok` 且
+   `result.checks` 全为 `match` 才算通过。失败先读
+   `error.details.detail_code`，按 §5 处置。
+
+## 3. 命令面
+
+下表由 `aw skill render` 从 typer 命令树**生成**（不是手写）：命令名、参数、说明
+都是当前工具的真身；`commands_sha256` 就是这张表的规范化 JSON 摘要。
+
+$command_table
+
+## 4. 回执解读
+
+每条命令都向 stdout 写**恰好一行** JSON（`forge.cli-receipt/1`），人类可读诊断只走 stderr。
+不要从 stdout 之外的地方找结论，也不要解析 stderr。
+
+| 字段 | 怎么读 |
+|---|---|
+| `status` | 写路径：`committed` / `rejected` / `indeterminate` / `partial`；读路径：`ok` / `unavailable` / `invalid` |
+| `error.code` | 家族错误码词表（全集见 `aw capabilities` 的 `result.error_codes`） |
+| `error.details.detail_code` | 域内细节码（比 `code` 更细，排障先看它） |
+| `warnings` | 不影响结论、但要人看一眼的提示 |
+| `timing` | `started_at` / `duration_ms` |
+
+退出码四档：`0` 成功 · `1` 拒绝 · `2` 部分未知（`partial` / `indeterminate`）·
+`3` 调用错（用法 / 协议 / 能力）· `4` 内部或数据损坏。
+
+写路径的三条纪律：`committed` 才代表落盘成功；`rejected` 表示一个字节都没写；
+`partial` / `indeterminate` **必须**先查证再重试（不要盲目重跑）。
+
+## 5. 防漂移与排障
+
+本 skill 有三道防线，全部从同一份事实（模板 + 命令树）推导，不存第二份真相：
+
+| 层 | 在哪发生 | 怎么被发现 |
+|---|---|---|
+| 构建期 | 渲染时把 `commands_sha256` 与两个版本号戳进本文件 | `aw skill render --check` 报 `render_stale`；测试拦「生成物 ≠ 现场渲染」 |
+| 运行期 | 会话开始比对 `aw capabilities` | `protocol_version` 失配 → 停手（§2） |
+| 导出期 | 注入目标重算哈希 | `aw skill verify` 报 `skill_outdated` / `content_sha256_mismatch` |
+
+排障顺序：先 `aw skill verify --target <布局>`，看 `result.checks`，再读
+`error.details.detail_code`：
+
+1. `protocol_mismatch` → 工具协议升级了：对齐工具与 skill 版本后再开工（**不要**先跑命令）。
+2. `skill_outdated` → 工具命令面或模板变了：`aw skill inject --force` 重注入。
+3. `content_sha256_mismatch` → 目标文件被改过或注入不完整：**先别信这份 skill**，
+   `--force` 重注入；重注入后仍不符则说明包内产物与元数据自相矛盾（工具 bug，报上来）。
+4. `files_mismatch` / `skill_index_mismatch` → 结构不自洽，同上按重注入处理。
+
+注入布局（`--target` 取值）：`project` = `<cwd>/.agents/skills`（项目级，默认），
+`user` = `~/.agents/skills`（用户全局）；也可以直接给显式目录。
+`--force` 是**覆盖**语义：先删旧目录再写，避免残留文件污染 `content_sha256`。
