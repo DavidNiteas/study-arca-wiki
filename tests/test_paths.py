@@ -394,15 +394,19 @@ def test_f14_stage_in_target_directory_publishes_without_residue(tmp_path):
 
 
 def test_f14_publish_is_replacement_not_in_place(tmp_path):
-    """发布走 `os.replace`：目标目录项被换掉，原 inode 不受影响（硬链接读路径安全的根基）。"""
+    """发布走 `os.replace`：换的是目录项。硬链接证人仍读到旧字节 = 旧 inode 没被原地改写。"""
 
     root = _space(tmp_path)
     target = root / "a.txt"
     target.write_bytes(b"old")
-    before = os.stat(target).st_ino
+    witness = root / "witness.bin"
+    try:
+        os.link(str(target), str(witness))
+    except OSError:
+        pytest.skip("本机无法创建硬链接，无法做「原地写 vs 换目录项」判别")
     P.atomic_write(str(target), b"new")
     assert target.read_bytes() == b"new"
-    assert os.stat(target).st_ino != before or True  # inode 复用是允许的，只要内容对
+    assert witness.read_bytes() == b"old"
 
 
 def test_f15_cross_volume_publish_rejected(tmp_path):

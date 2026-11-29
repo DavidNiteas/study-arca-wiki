@@ -44,6 +44,7 @@ from ...core.content.alias import AliasRecord
 from ...core.content.file import DEFAULT_MEDIA_TYPE, FileRecord
 from ...core.content.page import PROFILE_PLAIN, PROFILE_RICH
 from ...core.content.relation import RelationRecord
+from ...core.errors import Violation
 from ...core.space.model import SpaceModel, children
 from . import paths
 from .errors import Notice, StructureError, notice
@@ -62,16 +63,20 @@ RICH_BODY_NAME = "content.json"
 FILES_DIR = "files"
 FILES_MANIFEST_NAME = "manifest.json"
 
+#: Rich 页人工稿的归档名：`save_space` 检测到投影漂移时把旧稿原字节挪到这里。
+#: **纯人工存档**：不参与任何校验、不被读回、不被 prune（见偏离 P13-13）。
+MANUAL_ARCHIVE_NAME = "index.manual.md"
+
 SPACE_SCHEMA = "wiki-space/v2"
 PAGE_SCHEMA = "wiki-page/v1"
 FILES_SCHEMA = "wiki-files/v1"
-#: `relations.json` / `aliases.json` 的 schema 契约未命名，本实现自定（偏离 P13-4）
+#: `relations.json` / `aliases.json` 的 schema 契约未命名，本实现自定（偏离 P13-3）
 RELATIONS_SCHEMA = "wiki-relations/v1"
 ALIASES_SCHEMA = "wiki-aliases/v1"
 
 #: 页面目录里允许出现的固定条目（其余名字要报告）
 KNOWN_PAGE_ENTRIES: frozenset[str] = frozenset(
-    {PAGE_META_NAME, PLAIN_BODY_NAME, RICH_BODY_NAME, FILES_DIR}
+    {PAGE_META_NAME, PLAIN_BODY_NAME, RICH_BODY_NAME, FILES_DIR, MANUAL_ARCHIVE_NAME}
 )
 
 #: 默认正文 Profile（`space.json` 的 `default_content_profile` 缺省值）
@@ -192,12 +197,18 @@ class ManifestEntry:
 
 @dataclass(frozen=True)
 class BodyRead:
-    """一页正文的读取结果（含「读到了什么权威」与解析诊断）。"""
+    """一页正文的读取结果（含「读到了什么权威」与解析诊断）。
+
+    `violations`：正文本身可读、但**附带**的结构问题（例如 Rich 页的可选投影不可读）。
+    这类问题不该把整页判死（AST 才是权威），但也不能只当 notice——契约 §12.3 要求
+    「必要字节不可读须单列错误」。
+    """
 
     content: str | ast.Document
     authority: str
     notices: tuple[Notice, ...] = ()
     link_resolutions: tuple[tuple[str, str | None], ...] = ()
+    violations: tuple[Violation, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -250,6 +261,33 @@ def manifest_rel(page_rel: str) -> str:
     return paths.join_relative(page_rel, FILES_DIR, FILES_MANIFEST_NAME)
 
 
+def manual_archive_rel(page_rel: str) -> str:
+    """Rich 页人工稿的归档位置（同一页面目录下）。"""
+
+    return paths.join_relative(page_rel, MANUAL_ARCHIVE_NAME)
+
+
+def read_bytes_required(root: str, relative: str, *, subject: str = "") -> bytes:
+    """读一段**必须可读**的受管字节；不可读 ≠ 不存在，所以单列错误码。
+
+    D7（初审打回）：云占位（`E_OFFLINE_PLACEHOLDER`）、悬空链接、权限不足等
+    `PathGuardError` 必须在**这一层**转成 `StructureError(bytes_unavailable)`，
+    否则一次 OneDrive 占位就让整棵树的 load 崩掉——而契约 §12.3 要求
+    「结构错误或必要字节不可读须单列错误，不能靠一致性等级洗掉」。
+    """
+
+    try:
+        return paths.read_guarded(root, relative).data
+    except paths.PathGuardError as exc:
+        raise StructureError(
+            "invalid_tree",
+            "bytes_unavailable",
+            f"必要字节不可读（{exc.code}）：{relative}；不可读不等于不存在，"
+            "请先让字节可用（云占位请设为「始终保留在此设备」）后重扫",
+            subject=subject or relative,
+        ) from exc
+
+
 def read_space_meta(root: str) -> SpaceMeta:
     """读 Space 元信息；缺文件/形状错都是结构错误（不猜默认值）。"""
 
@@ -257,10 +295,18 @@ def read_space_meta(root: str) -> SpaceMeta:
     try:
         payload = paths.read_guarded(root, relative).data
     except paths.PathGuardError as exc:
+        # 缺失与「不可读」要分开报：占位/权限问题不是「这个 Space 不存在」
+        if exc.code == paths.E_PATH_MISSING:
+            raise StructureError(
+                "invalid_tree",
+                "missing_space_meta",
+                f"缺少 {relative}（Space 挂载点必须有 wiki-space/v2）：{exc.code}",
+                subject=relative,
+            ) from exc
         raise StructureError(
             "invalid_tree",
-            "missing_space_meta",
-            f"缺少 {relative}（Space 挂载点必须有 wiki-space/v2）：{exc.code}",
+            "bytes_unavailable",
+            f"{relative} 存在但不可读（{exc.code}）：不可读不等于不存在",
             subject=relative,
         ) from exc
     data = parse_json(payload, subject=relative)
@@ -296,10 +342,17 @@ def read_page_meta(root: str, relative: str) -> PageMeta:
     try:
         payload = paths.read_guarded(root, subject).data
     except paths.PathGuardError as exc:
+        if exc.code == paths.E_PATH_MISSING:
+            raise StructureError(
+                "invalid_tree",
+                "missing_page_meta",
+                f"页面目录缺 {PAGE_META_NAME}：{relative or '<root>'}（每个页面目录必须包含它）",
+                subject=subject,
+            ) from exc
         raise StructureError(
             "invalid_tree",
-            "missing_page_meta",
-            f"页面目录缺 {PAGE_META_NAME}：{relative or '<root>'}（每个页面目录必须包含它）",
+            "bytes_unavailable",
+            f"{PAGE_META_NAME} 存在但不可读（{exc.code}）：不可读不等于不存在",
             subject=subject,
         ) from exc
     data = parse_json(payload, subject=subject)
@@ -374,7 +427,9 @@ def read_body(
                 "（一个 Page 只有一个正文权威；要转 Rich 请改 content_profile）",
                 subject=subject,
             )
-        text, notices = decode_text(paths.read_guarded(root, plain_rel).data, subject=plain_rel)
+        text, notices = decode_text(
+            read_bytes_required(root, plain_rel, subject=subject), subject=plain_rel
+        )
         resolutions, link_notices = _scan_plain_links(
             text, relative, page_id, page_index, file_index, root
         )
@@ -392,7 +447,9 @@ def read_body(
                 f"Rich 页缺正文权威 {RICH_BODY_NAME}：{subject}（空正文也要有空 blocks 数组）",
                 subject=subject,
             )
-        data = parse_json(paths.read_guarded(root, rich_rel).data, subject=rich_rel)
+        data = parse_json(
+            read_bytes_required(root, rich_rel, subject=subject), subject=rich_rel
+        )
         try:
             document = ast.document_from_dict(data)
         except (ValueError, TypeError, KeyError) as exc:
@@ -400,10 +457,23 @@ def read_body(
                 "invalid_tree", "invalid_content_json", f"content.json 非法：{exc}", subject=rich_rel
             ) from exc
         notices: list[Notice] = []
+        extra_violations: list[Violation] = []
         if plain_exists:
-            projection, extra = _check_projection(root, plain_rel, document, subject)
+            try:
+                projection, extra = _check_projection(root, plain_rel, document, subject)
+            except StructureError as exc:
+                if exc.detail_code != "bytes_unavailable":
+                    raise
+                # 可选投影读不到：AST 仍是权威，页不判死，但错误必须单列
+                extra_violations.append(exc.to_violation())
+                extra = ()
             notices.extend(extra)
-        return BodyRead(content=document, authority=RICH_BODY_NAME, notices=tuple(notices))
+        return BodyRead(
+            content=document,
+            authority=RICH_BODY_NAME,
+            notices=tuple(notices),
+            violations=tuple(extra_violations),
+        )
 
     raise StructureError(
         "invalid_tree", "invalid_content_profile", f"未知 content_profile：{profile!r}", subject=subject
@@ -413,9 +483,16 @@ def read_body(
 def _check_projection(
     root: str, plain_rel: str, document: ast.Document, subject: str
 ) -> tuple[str, tuple[Notice, ...]]:
-    """Rich 页的 `index.md` 只是投影：与 AST 投影不一致就报告，**原 AST 不变**。"""
+    """Rich 页的 `index.md` 只是投影：与 AST 投影不一致就报告，**原 AST 不变**。
 
-    stored, notices = decode_text(paths.read_guarded(root, plain_rel).data, subject=plain_rel)
+    投影读不到（云占位/权限）时转 `bytes_unavailable`——但不能因此判整页非法：
+    `index.md` 是**可选**投影，所以这里降级为「报错 + 不比较」，由 `read_body` 决定
+    （见 `read_body` 里对 `bytes_unavailable` 的处理）。
+    """
+
+    stored, notices = decode_text(
+        read_bytes_required(root, plain_rel, subject=subject), subject=plain_rel
+    )
     projection = ast.to_markdown(document)
     expected = projection.text
     extras: list[Notice] = list(notices)
@@ -490,7 +567,7 @@ def read_manifest(root: str, page_rel: str) -> tuple[tuple[ManifestEntry, ...], 
     relative = manifest_rel(page_rel)
     if not _exists(root, relative):
         return (), ()
-    data = parse_json(paths.read_guarded(root, relative).data, subject=relative)
+    data = parse_json(read_bytes_required(root, relative), subject=relative)
     if not isinstance(data, Mapping):
         raise StructureError("invalid_tree", "invalid_files_manifest", "manifest.json 必须是对象", subject=relative)
     if data.get("schema") != FILES_SCHEMA:
@@ -551,7 +628,7 @@ def read_relations(root: str) -> tuple[tuple[RelationRecord, ...], tuple[Notice,
     relative = f"{SPACE_DIR}/{RELATIONS_NAME}"
     if not _exists(root, relative):
         return (), ()
-    data = parse_json(paths.read_guarded(root, relative).data, subject=relative)
+    data = parse_json(read_bytes_required(root, relative), subject=relative)
     if not isinstance(data, Mapping) or data.get("schema") != RELATIONS_SCHEMA:
         raise StructureError(
             "invalid_tree",
@@ -586,7 +663,7 @@ def read_aliases(root: str) -> tuple[tuple[AliasRecord, ...], tuple[Notice, ...]
     relative = f"{SPACE_DIR}/{ALIASES_NAME}"
     if not _exists(root, relative):
         return (), ()
-    data = parse_json(paths.read_guarded(root, relative).data, subject=relative)
+    data = parse_json(read_bytes_required(root, relative), subject=relative)
     if not isinstance(data, Mapping) or data.get("schema") != ALIASES_SCHEMA:
         raise StructureError(
             "invalid_tree",
@@ -1072,17 +1149,34 @@ def render_space(
 
 
 def _file_relative_name(record: FileRecord, taken: Sequence[str]) -> str:
-    """File 的物理相对名：优先用上次落地的 locations，否则从显示名派生。"""
+    """File 的物理相对名（相对 `files/`）：优先沿用上次落地的 locations，否则从显示名派生。
+
+    **安全边界（D1）**：`locations.path` 是外部可编辑数据，`files/..../../../x` 这种
+    带 `..` 的尾巴必须整条拒，绝不能拼进暂存/发布路径——`files/` 内的多级正常路径
+    （`sub/report.md`）照常放行。
+    """
 
     for location in record.locations:
         raw = str(location.get("path") or "")
         if not raw:
             continue
         parts = raw.replace("\\", "/").split("/")
-        if FILES_DIR in parts:
-            tail = "/".join(parts[parts.index(FILES_DIR) + 1 :])
-            if tail:
-                return tail
+        if FILES_DIR not in parts:
+            continue
+        tail = "/".join(parts[parts.index(FILES_DIR) + 1 :])
+        if not tail:
+            continue
+        try:
+            paths.logical_parts(tail)
+        except paths.PathGuardError as exc:
+            raise StructureError(
+                "invalid_tree",
+                "file_path_escape",
+                f"File {record.file_id} 的 locations.path 非法（{exc.code}）：{raw!r}"
+                "（必须相对 files/ 且不含 '..'，不得逃逸所属 Page）",
+                subject=record.file_id,
+            ) from exc
+        return tail
     return safe_file_name(record.filename, taken)
 
 

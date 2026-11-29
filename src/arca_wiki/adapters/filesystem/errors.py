@@ -12,16 +12,28 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Iterable
 
 from ...core.errors import CommandRejected, Violation
+
+#: Adapter 契约 §2 的回执状态（`partial` 只用于显式分步批次，本层不产出）
+STATUS_COMMITTED = "committed"
+STATUS_REJECTED = "rejected"
+STATUS_INDETERMINATE = "indeterminate"
+
+#: 部分发布失败专用码（forge 词表里没有「写未知」这一档，见偏离 P13-15）
+WRITE_INDETERMINATE = "write_indeterminate"
 
 __all__ = [
     "AdapterRejected",
     "LoadResult",
     "Notice",
     "SaveResult",
+    "STATUS_COMMITTED",
+    "STATUS_INDETERMINATE",
+    "STATUS_REJECTED",
     "StructureError",
+    "WRITE_INDETERMINATE",
     "notice",
     "violation",
 ]
@@ -55,7 +67,32 @@ def notice(code: str, message: str, subject: str = "") -> Notice:
 
 
 class AdapterRejected(CommandRejected):
-    """带物理证据的拒绝（沿用 forge 词表的 code）。"""
+    """带物理证据的拒绝（沿用 forge 词表的 code）。
+
+    `status` 是 Adapter 契约 §2 的回执状态语义，**不是**错误码：
+
+    - `rejected`（默认）：能证明本次命令**没有任何发布**。
+    - `indeterminate`：写入可能已经部分生效而证据不足。这时 `published` 携带
+      「已发布前缀清单」（按发布顺序排好的相对路径），调用方必须**重新 load 判定实际状态**，
+      不得按号重试、也不得假设回滚已经发生。
+    """
+
+    status: str = STATUS_REJECTED
+    published: tuple[str, ...] = ()
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        object_id: str = "",
+        hints: tuple[str, ...] = (),
+        status: str = STATUS_REJECTED,
+        published: Iterable[str] = (),
+    ) -> None:
+        super().__init__(code, message, object_id=object_id, hints=hints)
+        self.status = status
+        self.published = tuple(published)
 
 
 class StructureError(AdapterRejected):

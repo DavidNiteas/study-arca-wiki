@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from dataclasses import dataclass, replace
 from typing import Any, Mapping, Sequence
@@ -33,7 +34,17 @@ from ...core.errors import Violation
 from ...core.space import model as space_model
 from ...core.space.invariants import validate_space
 from . import consistency, layout, paths
-from .errors import AdapterRejected, LoadResult, Notice, SaveResult, StructureError, notice, violation
+from .errors import (
+    STATUS_INDETERMINATE,
+    WRITE_INDETERMINATE,
+    AdapterRejected,
+    LoadResult,
+    Notice,
+    SaveResult,
+    StructureError,
+    notice,
+    violation,
+)
 
 ADAPTER_KIND = "local-directory"
 
@@ -46,7 +57,7 @@ MANAGED_ENTRIES = (
     layout.FILES_DIR,
 )
 
-#: 读取面（契约 Adapter §1）
+#: 读取面（契约 Adapter §1 声明的**接口面**）——接口存在 ≠ 当前可用，见下两段
 READABLE_OPS: tuple[str, ...] = (
     "get_page",
     "read_content",
@@ -59,6 +70,29 @@ READABLE_OPS: tuple[str, ...] = (
     "resolve_link",
     "resolve_alias",
     "inspect",
+)
+
+#: 本批**真的实现了**的读取能力：整树读取族 + 链接解析 + 元信息/能力查询。
+#: `load_space` 一次给全页/正文/文件清单/关系/别名，所以「整树族」是可用事实；
+#: 而**按 ID 粒度**的单项读取（get_page/read_content/get_file/list_*）还没有入口。
+READABLE_IMPLEMENTED: tuple[str, ...] = (
+    "inspect",
+    "load_space",
+    "resolve_link",
+    "space_meta_of",
+)
+
+#: 声明了接口但**尚未实现**的（P1.6 命令层接线后再挪进 implemented）。
+READABLE_PLANNED: tuple[str, ...] = (
+    "get_page",
+    "read_content",
+    "get_file",
+    "list_child_pages",
+    "list_files",
+    "list_relations",
+    "list_aliases",
+    "export_snapshot",
+    "resolve_alias",
 )
 
 #: 写入面（契约 §10 的逻辑操作；P1.3 只落全量物化，逐条命令在 P1.4 与 store 结合时开放）
@@ -99,6 +133,8 @@ class AdapterCapability:
     has_space_meta: bool = False
     managed_scope: tuple[str, ...] = MANAGED_ENTRIES
     readable: tuple[str, ...] = READABLE_OPS
+    readable_implemented: tuple[str, ...] = READABLE_IMPLEMENTED
+    readable_planned: tuple[str, ...] = READABLE_PLANNED
     writable: tuple[str, ...] = ()
     logical_write_ops: tuple[str, ...] = LOGICAL_WRITE_OPS
     content_profiles: tuple[str, ...] = (PROFILE_PLAIN, PROFILE_RICH)
@@ -118,6 +154,8 @@ class AdapterCapability:
             "has_space_meta": self.has_space_meta,
             "managed_scope": list(self.managed_scope),
             "readable": list(self.readable),
+            "readable_implemented": list(self.readable_implemented),
+            "readable_planned": list(self.readable_planned),
             "writable": list(self.writable),
             "logical_write_ops": list(self.logical_write_ops),
             "content_profiles": list(self.content_profiles),
@@ -178,10 +216,13 @@ def inspect(space_ref: str) -> AdapterCapability:
             "observed 有条件：调用方声明独占读窗口后仍需指纹未变 + 无受管写入",
             "open 目录默认等级 mixed：两轮哈希一致也不能排除中途改动再还原（契约 §12.3）",
             "条件写（expected_space_revision）不支持：无法证明没有外部写者 → capability_unsupported",
+            "readable 是契约 §1 的接口面；readable_implemented / readable_planned 才是实际可用性",
             "Plain 页的块锚点不承诺跨编辑稳定（core 契约 §1），Rich 页的 block.id 才是持久锚点",
             "P1.3 只开放全量物化写入；逐命令 apply 与 operation_id/恢复日志在 P1.4 落地",
             "云占位文件（OneDrive 等）读取前拒绝，不隐式触发下载",
             "Windows 不 fsync 目录（打不开目录句柄），崩溃语义依赖 NTFS 元数据日志",
+            "部分发布失败按 indeterminate 语义回报（write_indeterminate + 已发布前缀清单），"
+            "并在 .wiki/.incomplete-publish.json 留面包屑供下一次 load 报告混合态",
         ),
     )
 
@@ -274,6 +315,7 @@ def _load(space_ref: str, baseline: Baseline | None, *, verify_files: bool) -> L
 
     scan = layout.scan_page_dirs(space_ref)
     notices.extend(scan.notices)
+    notices.extend(_breadcrumb_notices(space_ref))
 
     # --- 1. page.json（身份与元信息）--------------------------------------
     metas: dict[str, layout.PageMeta] = {}
@@ -381,6 +423,8 @@ def _load(space_ref: str, baseline: Baseline | None, *, verify_files: bool) -> L
             violations.append(exc.to_violation())
             body = None
         notices.extend([] if body is None else list(body.notices))
+        if body is not None:
+            violations.extend(body.violations)
         owned = tuple(
             entry.file_id
             for entry in _manifest_order(space_ref, page_dir.relative)
@@ -794,17 +838,22 @@ def save_space(
         )
     meta = space_meta or existing_meta or layout.SpaceMeta(model.space_id, model.root_page_id)
 
+    # 目录分配只做一次：save 的归档检测与渲染必须看到同一份绑定
+    paths_map = layout.assign_page_paths(model, page_paths)
     resolved = _resolve_blobs(model, space_ref, blobs)
     outputs, render_notices = layout.render_space(
-        model, page_paths=page_paths, space_meta=meta, file_bytes=resolved
+        model, page_paths=paths_map, space_meta=meta, file_bytes=resolved
     )
     notices.extend(render_notices)
+    # 投影漂移 → 旧人工稿另存（不覆盖、不丢弃），新投影照常写 index.md
+    outputs.update(_manual_projection_archives(space_ref, model, paths_map, outputs, notices))
 
     _ensure_root(space_ref)
 
     window = tracker.begin_write()
     removed: list[str] = []
     published: list[str] = []
+    staged: dict[str, str] = {}
     try:
         staged = _stage_all(space_ref, window.stage_dir, outputs)
         published = _publish_all(space_ref, staged, outputs)
@@ -817,12 +866,17 @@ def save_space(
                     "按 §12.2：证据不足时该次操作应冻结为 indeterminate，保留人工修改，不要按日志强制覆盖",
                     "本批没有 operation_id/恢复日志，调用方须重新 load 判定实际状态",
                 ),
+                status=STATUS_INDETERMINATE,
+                published=published,
             )
         if prune:
             removed = _prune(space_ref, outputs, notices)
+            removed.extend(_prune_empty_dirs(space_ref, removed, outputs, notices))
         else:
             notices.extend(_stale_notices(space_ref, outputs))
+        _clear_publish_breadcrumb(space_ref)
     except BaseException:
+        _cleanup_staged(staged)
         tracker.end_write(window, committed=False)
         raise
     tracker.end_write(window, committed=True)
@@ -837,19 +891,177 @@ def save_space(
     )
 
 
+#: 部分发布失败时留下的面包屑（**不是**恢复日志：只记「上次写入没闭合」和已发布前缀）
+BREADCRUMB_NAME = ".incomplete-publish.json"
+BREADCRUMB_SCHEMA = "wiki-publish-breadcrumb/v1"
+
+
+def breadcrumb_rel() -> str:
+    return f"{layout.SPACE_DIR}/{BREADCRUMB_NAME}"
+
+
+def _write_publish_breadcrumb(space_ref: str, relative: str, published: Sequence[str]) -> None:
+    payload = layout.dump_json(
+        {
+            "schema": BREADCRUMB_SCHEMA,
+            "failed_at": relative,
+            "published": list(published),
+            "note": "上一次受管写入中途失败：已发布的条目可能已生效，请重新 load 判定实际状态；"
+            "本文件不是恢复日志，不提供幂等或回滚保证（P1.4 由 operation_id 取代）",
+        }
+    )
+    try:
+        paths.atomic_write(
+            os.path.join(space_ref, layout.SPACE_DIR, BREADCRUMB_NAME), payload
+        )
+    except (paths.PathGuardError, OSError):
+        pass  # 面包屑是尽力而为：写不出来不能掩盖真正的失败原因
+
+
+def _read_publish_breadcrumb(space_ref: str) -> dict[str, Any] | None:
+    relative = breadcrumb_rel()
+    try:
+        raw = paths.read_guarded(space_ref, relative).data
+    except paths.PathGuardError:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return {"schema": None, "unparsable": True}
+    return data if isinstance(data, dict) else {"schema": None, "unparsable": True}
+
+
+def _breadcrumb_notices(space_ref: str) -> list[Notice]:
+    """上一次受管写入没闭合 → 报告混合态（**只报告，不自动修复**）。
+
+    D5（初审打回）：部分发布失败时物理事实就是「混合态」，靠回执信息诚实（indeterminate
+    + 已发布前缀清单）+ 这一次 load 的显式报告，而不是假装 rejected 或悄悄重放。
+    """
+
+    data = _read_publish_breadcrumb(space_ref)
+    if data is None:
+        return []
+    if data.get("unparsable"):
+        return [
+            notice(
+                "post_publish_mixed_state",
+                f"{breadcrumb_rel()} 存在但无法解析：上次受管写入可能未闭合，请人工核对后删除该文件",
+                "",
+            )
+        ]
+    published = data.get("published") or []
+    return [
+        notice(
+            "post_publish_mixed_state",
+            f"上次受管写入在 {data.get('failed_at')!r} 处失败，已发布 {len(published)} 条"
+            f"（{list(published)[:3]}…）：磁盘可能是混合态，请核对后再写入；"
+            f"确认后删除 {breadcrumb_rel()}",
+            str(data.get("failed_at") or ""),
+        )
+    ]
+
+
+def _clear_publish_breadcrumb(space_ref: str) -> None:
+    relative = breadcrumb_rel()
+    try:
+        paths.resolve_inside(space_ref, relative, writing=True)
+    except paths.PathGuardError:
+        return
+    try:
+        os.unlink(paths.to_api_path(os.path.join(space_ref, layout.SPACE_DIR, BREADCRUMB_NAME)))
+    except OSError:  # pragma: no cover - 清不掉不影响正确性
+        pass
+
+
+def _manual_projection_archives(
+    space_ref: str,
+    model: Any,
+    paths_map: Mapping[str, str],
+    outputs: Mapping[str, bytes],
+    notices: list[Notice],
+) -> dict[str, bytes]:
+    """Rich 页的 `index.md` 若与**将要写入**的投影不一致，把旧稿另存为 `index.manual.md`。
+
+    契约 §12.1 第 4 行：「Rich 页仅改 index.md 是投影偏离，原 AST 不变；报告并允许另存差异，
+    不自动覆盖人工稿」。load 已经只报告不动字节；save 是显式写入动作，所以在这里
+    既写新投影、也**保留**人工稿（原字节照存，不重新编码）。
+    """
+
+    archives: dict[str, bytes] = {}
+    for page_id, record in model.pages.items():
+        if record.content_profile != PROFILE_RICH or not isinstance(record.content, ast.Document):
+            continue
+        relative = paths_map.get(page_id, "")
+        body_rel = layout.plain_body_rel(relative)
+        new_projection = outputs.get(body_rel)
+        if new_projection is None:
+            continue
+        try:
+            existing = paths.read_guarded(space_ref, body_rel).data
+        except paths.PathGuardError:
+            continue  # 没有投影文件（可选）或读不到 → 无可归档
+        if existing == new_projection or not existing.strip():
+            continue
+        archive_rel = layout.manual_archive_rel(relative)
+        try:
+            previous = paths.read_guarded(space_ref, archive_rel).data
+        except paths.PathGuardError:
+            previous = None
+        if previous is not None and previous != existing:
+            notices.append(
+                notice(
+                    "manual_archive_replaced",
+                    f"{archive_rel} 已存在且内容不同：本次把当前人工稿写入该存档（旧存档被替换）",
+                    page_id,
+                )
+            )
+        notices.append(
+            notice(
+                "projection_drift",
+                f"Rich 页 {page_id} 的 {layout.PLAIN_BODY_NAME} 与将写投影不一致："
+                f"人工稿已另存 {archive_rel}（不覆盖、不丢弃），index.md 按 AST 重新投影",
+                page_id,
+            )
+        )
+        archives[archive_rel] = existing
+    return archives
+
+
 def _resolve_blobs(
     model: Any, space_ref: str, blobs: Mapping[str, bytes] | None
 ) -> dict[str, bytes]:
-    """补齐 File 字节：显式给 > 既有物理位置回读 > 拒绝（不留半套）。"""
+    """补齐 File 字节并**按声明校验**：显式给 > 既有物理位置回读 > 拒绝（不留半套）。
+
+    D3（初审打回）：`blobs` 是调用方给的字节，必须与 `FileRecord.sha256`/`size` 一致——
+    否则「写进去的字节」与「清单声明的身份」对不上，下一次 load 立刻 `file_hash_mismatch`，
+    等于受管写入自己制造损坏。校验发生在**任何写入之前**。
+    """
 
     provided = dict(blobs or {})
+    unknown = sorted(set(provided) - set(model.files))
+    if unknown:
+        raise AdapterRejected(
+            "invalid_tree",
+            f"blobs 里的 FileId 不在模型中：{unknown[:5]}（不写无主字节）",
+            object_id=unknown[0],
+        )
     resolved: dict[str, bytes] = {}
     missing: list[str] = []
+    mismatched: list[str] = []
     for file_id, record in model.files.items():
         if file_id in provided:
-            resolved[file_id] = provided[file_id]
+            payload = provided[file_id]
+            actual_sha = hashlib.sha256(payload).hexdigest()
+            if actual_sha != record.sha256 or len(payload) != record.size:
+                mismatched.append(
+                    f"{file_id}: 声明 {record.sha256[:12]}/{record.size}B，"
+                    f"实测 {actual_sha[:12]}/{len(payload)}B"
+                )
+                continue
+            resolved[file_id] = payload
             continue
         found = None
+        found_sha = ""
         for location in record.locations:
             raw = str(location.get("path") or "")
             if not raw:
@@ -858,11 +1070,24 @@ def _resolve_blobs(
                 found = paths.read_guarded(space_ref, raw).data
             except paths.PathGuardError:
                 continue
+            found_sha = hashlib.sha256(found).hexdigest()
             break
         if found is None:
             missing.append(file_id)
-        else:
-            resolved[file_id] = found
+            continue
+        if found_sha != record.sha256 or len(found) != record.size:
+            mismatched.append(
+                f"{file_id}: 声明 {record.sha256[:12]}/{record.size}B，"
+                f"既有字节 {found_sha[:12]}/{len(found)}B"
+            )
+            continue
+        resolved[file_id] = found
+    if mismatched:
+        raise AdapterRejected(
+            "invalid_tree",
+            f"{len(mismatched)} 个 File 的字节与声明不符（sha256/size 不一致，拒绝写半套）：{mismatched[:3]}",
+            hints=("先修正 FileRecord 的 sha256/size，或显式接纳新字节（契约 §12.1 第 4 行）",),
+        )
     if missing:
         raise AdapterRejected(
             "invalid_tree",
@@ -879,17 +1104,56 @@ def _ensure_root(space_ref: str) -> None:
         raise AdapterRejected("invalid_tree", f"Space 根目录不可建：{space_ref}（{exc}）") from exc
 
 
+def _safe_parts(relative: str) -> tuple[str, ...]:
+    """产物相对路径 → 分段（**任何**可疑形态直接拒：`..`/绝对/盘符/保留名）。
+
+    D1（初审打回）：暂存与发布都必须用这份分段拼物理路径，绝不能直接
+    `os.path.join(dir, relative)`——`relative` 里带 `..` 时会写到目录之外。
+    """
+
+    try:
+        return paths.logical_parts(relative)
+    except paths.PathGuardError as exc:
+        raise AdapterRejected(
+            "invalid_tree",
+            f"产物路径非法（{exc.code}）：{relative!r}（不得含 '..' 或逃逸 Space）",
+            object_id=relative,
+        ) from exc
+
+
 def _stage_all(space_ref: str, stage_dir: str, outputs: Mapping[str, bytes]) -> dict[str, str]:
-    """把每个产物的字节写进暂存区（同卷）；返回 相对路径 → 暂存文件路径。"""
+    """把每个产物的字节写进暂存区（同卷）；返回 相对路径 → 暂存文件路径。
+
+    先过**写路径防护**（目标侧：重解析点/硬链接/越界），再落暂存字节；
+    暂存路径由 `_safe_parts` 逐段拼出来，物理上不可能跑出 `stage_dir`。
+    """
 
     staged: dict[str, str] = {}
-    try:
-        for relative in sorted(outputs, key=_publish_key):
-            target = os.path.join(stage_dir, relative.replace("/", os.sep))
-            staged[relative] = paths.stage_bytes(target, outputs[relative])
-    except BaseException:
-        raise
+    for relative in sorted(outputs, key=_publish_key):
+        parts = _safe_parts(relative)
+        try:
+            paths.resolve_inside(
+                space_ref, relative, writing=True, expect="any", may_be_missing=True
+            )
+        except paths.PathGuardError as exc:
+            raise AdapterRejected(
+                "invalid_tree",
+                f"写入路径被防护拒绝（{exc.code}）：{relative}",
+                object_id=relative,
+            ) from exc
+        target = os.path.join(stage_dir, *parts)
+        staged[relative] = paths.stage_bytes(target, outputs[relative])
     return staged
+
+
+def _cleanup_staged(staged: Mapping[str, str]) -> None:
+    """失败清理：把还没发布出去的暂存文件删掉（发布的已由 `os.replace` 消费）。"""
+
+    for path in staged.values():
+        try:
+            os.unlink(paths.to_api_path(path))
+        except OSError:
+            continue
 
 
 def _publish_key(relative: str) -> tuple[int, str]:
@@ -918,11 +1182,30 @@ def _verify_postimages(space_ref: str, outputs: Mapping[str, bytes]) -> list[str
 
 
 def _publish_all(space_ref: str, staged: Mapping[str, str], outputs: Mapping[str, bytes]) -> list[str]:
-    """逐项发布：先建父目录，再过写路径防护，最后同卷 `os.replace`。"""
+    """逐项发布：**先审计**（写路径防护）→ 再建父目录 → 最后同卷 `os.replace`。
+
+    审计必须在 `os.makedirs` 之前（D1）：否则越界路径连目录都先被创建出来了。
+    发布中途失败按 §12.2 的 `indeterminate` 语义回报（D5）：附「已发布前缀清单」，
+    并在 `.wiki/.incomplete-publish.json` 留面包屑，下次 load 报 `post_publish_mixed_state`。
+    """
 
     published: list[str] = []
     for relative in sorted(outputs, key=_publish_key):
-        target = os.path.join(space_ref, relative.replace("/", os.sep))
+        parts = _safe_parts(relative)
+        try:
+            paths.resolve_inside(
+                space_ref, relative, writing=True, expect="any", may_be_missing=True
+            )
+        except paths.PathGuardError as exc:
+            raise AdapterRejected(
+                "invalid_tree",
+                f"写入路径被防护拒绝（{exc.code}）：{relative}",
+                object_id=relative,
+                hints=(f"此前已发布的条目：{published}" if published else "尚无条目发布",),
+                status=STATUS_INDETERMINATE if published else "rejected",
+                published=published,
+            ) from exc
+        target = os.path.join(space_ref, *parts)
         parent = os.path.dirname(target)
         try:
             os.makedirs(paths.to_api_path(parent), exist_ok=True)
@@ -931,14 +1214,20 @@ def _publish_all(space_ref: str, staged: Mapping[str, str], outputs: Mapping[str
                 "invalid_tree", f"页面目录不可建：{parent}（{exc}）"
             ) from exc
         try:
-            paths.resolve_inside(space_ref, relative, writing=True, expect="any", may_be_missing=True)
+            paths.publish_staged(staged[relative], target)
         except paths.PathGuardError as exc:
+            _write_publish_breadcrumb(space_ref, relative, published)
             raise AdapterRejected(
-                "invalid_tree",
-                f"写入路径被防护拒绝（{exc.code}）：{relative}",
+                WRITE_INDETERMINATE,
+                f"发布中途失败（{exc.code}）：{relative}",
                 object_id=relative,
+                hints=(
+                    f"状态 = indeterminate（不是 rejected）：此前已发布的 {len(published)} 条可能已生效",
+                    "请重新 load 判定实际状态（不得按号重试，也不得假设已回滚）",
+                ),
+                status=STATUS_INDETERMINATE,
+                published=published,
             ) from exc
-        paths.publish_staged(staged[relative], target)
         published.append(relative)
     return published
 
@@ -981,7 +1270,7 @@ def _stale_notices(space_ref: str, outputs: Mapping[str, bytes]) -> list[Notice]
 
 
 def _prune(space_ref: str, outputs: Mapping[str, bytes], notices: list[Notice]) -> list[str]:
-    """显式清理受管产物（只删固定布局里的文件名，不动用户自己的文件、不删空目录）。"""
+    """显式清理受管产物（只删固定布局里的文件名，不动用户自己的文件、不删非空目录）。"""
 
     removed: list[str] = []
     for relative in _managed_existing(space_ref, outputs):
@@ -997,6 +1286,69 @@ def _prune(space_ref: str, outputs: Mapping[str, bytes], notices: list[Notice]) 
             removed.append(relative)
         except OSError as exc:
             notices.append(notice("prune_failed", f"清理失败（{exc}）：{relative}", relative))
+    return removed
+
+
+def _prune_empty_dirs(
+    space_ref: str,
+    removed_files: Sequence[str],
+    outputs: Mapping[str, bytes],
+    notices: list[Notice],
+) -> list[str]:
+    """把本次 prune **自己删空**的页面目录逐级 `rmdir`（D2 初审打回）。
+
+    为什么必须做：`scan_page_dirs` 把每个子目录都当页面目录看，一个空的 `alpha/beta/`
+    会让下一次 load 报 `missing_page_meta` → 整棵树不可用。`MovePage + save(prune=True)`
+    于是产出**不可用树**，而目录搬迁本来就是 `save_space` 的自然义务。
+
+    范围刻意收窄（不替用户做决定）：
+
+    - 候选 = 「本次删掉过受管文件的目录」及其祖先，且**模型不再占用**该目录；
+    - 领域外的空目录（用户自己的空 `drafts/` 之类）根本不在候选里，永不被删；
+    - 非空（还有非受管条目）→ 保留并报 `prune_dir_kept`。
+    """
+
+    keep = {
+        paths.join_relative(*relative.split("/")[: -1]) for relative in outputs if "/" in relative
+    }
+    candidates: list[str] = []
+    for relative in removed_files:
+        parts = relative.split("/")[:-1]
+        for depth in range(len(parts), 0, -1):
+            candidate = "/".join(parts[:depth])
+            if candidate not in keep and candidate not in candidates:
+                candidates.append(candidate)
+    removed: list[str] = []
+    for relative in sorted(candidates, key=lambda item: (-item.count("/"), item)):
+        if relative in keep:
+            continue
+        try:
+            paths.resolve_inside(space_ref, relative, writing=True, expect="dir")
+        except paths.PathGuardError as exc:
+            notices.append(
+                notice("prune_skipped", f"目录清理被防护拒绝（{exc.code}）：{relative}", relative)
+            )
+            continue
+        directory = paths.to_api_path(os.path.join(space_ref, *relative.split("/")))
+        try:
+            entries = os.listdir(directory)
+        except OSError as exc:
+            notices.append(notice("prune_failed", f"目录不可读（{exc}）：{relative}", relative))
+            continue
+        if entries:
+            notices.append(
+                notice(
+                    "prune_dir_kept",
+                    f"目录非空（含非受管条目），保留：{relative}（{sorted(entries)[:3]}…）",
+                    relative,
+                )
+            )
+            continue
+        try:
+            os.rmdir(directory)
+            removed.append(relative)
+        except OSError as exc:
+            notices.append(notice("prune_failed", f"目录删除失败（{exc}）：{relative}", relative))
     return removed
 
 
