@@ -16,4 +16,52 @@
 
 from __future__ import annotations
 
-__all__: list[str] = []
+from .backend import (
+    ADAPTER_KIND,
+    AdapterCapability,
+    Baseline,
+    inbound_references,
+    init_space,
+    inspect,
+    load_space,
+    load_space_model,
+    requirements_met,
+    save_space,
+    space_meta_of,
+)
+from .consistency import (
+    LEVEL_ATOMIC,
+    LEVEL_MIXED,
+    LEVEL_OBSERVED,
+    ConsistencyTracker,
+    ReadWindow,
+    WriteWindow,
+)
+from .errors import AdapterRejected, LoadResult, Notice, SaveResult, StructureError
+from .paths import PathGuardError
+
+__all__ = [
+    "ADAPTER_KIND",
+    "AdapterCapability",
+    "AdapterRejected",
+    "Baseline",
+    "ConsistencyTracker",
+    "LEVEL_ATOMIC",
+    "LEVEL_MIXED",
+    "LEVEL_OBSERVED",
+    "LoadResult",
+    "Notice",
+    "PathGuardError",
+    "ReadWindow",
+    "SaveResult",
+    "StructureError",
+    "WriteWindow",
+    "inbound_references",
+    "init_space",
+    "inspect",
+    "load_space",
+    "load_space_model",
+    "requirements_met",
+    "save_space",
+    "space_meta_of",
+]

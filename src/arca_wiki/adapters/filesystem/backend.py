@@ -1,0 +1,1037 @@
+"""本地目录后端的操作映射（契约 §10）、合法性检查（§11）与手工编辑处置（§12.1）。
+
+本模块是「物理事实 → core 记录」的唯一翻译层，三件事各自独立可测：
+
+1. **能力声明**（`inspect`）：诚实到「做不到就说做不到」——本地开放目录给不出
+   `atomic`（要卷快照），也给不出条件写（要证明没有外部写者）。
+2. **读取**（`load_space`）：整棵树 → `SpaceModel` + 诊断/报告。手工编辑不是操作日志，
+   所以这里只按身份比较**当前状态**；有基线时才额外报「移动/缺失」。
+3. **写入**（`save_space`）：全量物化。P1.3 只落 §12.2 的骨架——独占写窗口检测、
+   暂存-发布两阶段、同卷校验；`operation_id`/恢复日志留 P1.4 与 store 结合时升级。
+
+**不做的事**（越界即违约）：
+
+- 不按名字选赢家：两个目录带同一 PageId → `model=None`，列出全部位置
+  （契约 §12.1 第 2 行）。
+- 不把「扫描不到」当删除：缺失只报告 + 列出入向引用，不传播删除（第 5 行）。
+- 不按大小/同名/同哈希猜 FileId：manifest 没登记的字节就是未登记（第 4 行）。
+- 不静默丢弃声明外语法：`convert_markdown` 的 degradations 全部进 notices。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from dataclasses import dataclass, replace
+from typing import Any, Mapping, Sequence
+
+from ...core.content import ast
+from ...core.content.file import FileRecord
+from ...core.content.page import PROFILE_PLAIN, PROFILE_RICH, PageRecord
+from ...core.content.relation import KIND_FILE, KIND_PAGE, parse_reference
+from ...core.errors import Violation
+from ...core.space import model as space_model
+from ...core.space.invariants import validate_space
+from . import consistency, layout, paths
+from .errors import AdapterRejected, LoadResult, Notice, SaveResult, StructureError, notice, violation
+
+ADAPTER_KIND = "local-directory"
+
+#: 受管范围：这些相对路径归适配器管（其余条目一律不删、不当结构）
+MANAGED_ENTRIES = (
+    layout.SPACE_DIR,
+    layout.PAGE_META_NAME,
+    layout.PLAIN_BODY_NAME,
+    layout.RICH_BODY_NAME,
+    layout.FILES_DIR,
+)
+
+#: 读取面（契约 Adapter §1）
+READABLE_OPS: tuple[str, ...] = (
+    "get_page",
+    "read_content",
+    "get_file",
+    "list_child_pages",
+    "list_files",
+    "list_relations",
+    "list_aliases",
+    "export_snapshot",
+    "resolve_link",
+    "resolve_alias",
+    "inspect",
+)
+
+#: 写入面（契约 §10 的逻辑操作；P1.3 只落全量物化，逐条命令在 P1.4 与 store 结合时开放）
+LOGICAL_WRITE_OPS: tuple[str, ...] = (
+    "create_page",
+    "move_page",
+    "reorder_pages",
+    "write_content",
+    "put_file",
+    "promote_file",
+    "export_snapshot",
+)
+
+#: 发布优先级（越小越先发布）：先字节，再清单，最后结构索引
+_PUBLISH_ORDER = {
+    layout.FILES_MANIFEST_NAME: 2,
+    layout.PLAIN_BODY_NAME: 3,
+    layout.RICH_BODY_NAME: 3,
+    layout.PAGE_META_NAME: 4,
+    layout.RELATIONS_NAME: 5,
+    layout.ALIASES_NAME: 5,
+    layout.SPACE_META_NAME: 6,
+}
+
+
+# ---------------------------------------------------------------------------
+# 能力声明（契约 Adapter §1）
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class AdapterCapability:
+    """`inspect(space_ref)` 的返回。接口存在不等于当前可用——按实际卷/部署声明。"""
+
+    kind: str = ADAPTER_KIND
+    space_ref: str = ""
+    usable: bool = False
+    has_space_meta: bool = False
+    managed_scope: tuple[str, ...] = MANAGED_ENTRIES
+    readable: tuple[str, ...] = READABLE_OPS
+    writable: tuple[str, ...] = ()
+    logical_write_ops: tuple[str, ...] = LOGICAL_WRITE_OPS
+    content_profiles: tuple[str, ...] = (PROFILE_PLAIN, PROFILE_RICH)
+    block_anchors: Mapping[str, bool] | None = None
+    consistency: Mapping[str, object] | None = None
+    conditional_write: str = "unsupported"
+    atomic_commit_scope: str = ""
+    byte_limits: Mapping[str, object] | None = None
+    preconditions: tuple[str, ...] = ()
+    notes: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "space_ref": self.space_ref,
+            "usable": self.usable,
+            "has_space_meta": self.has_space_meta,
+            "managed_scope": list(self.managed_scope),
+            "readable": list(self.readable),
+            "writable": list(self.writable),
+            "logical_write_ops": list(self.logical_write_ops),
+            "content_profiles": list(self.content_profiles),
+            "block_anchors": dict(self.block_anchors or {}),
+            "consistency": dict(self.consistency or {}),
+            "conditional_write": self.conditional_write,
+            "atomic_commit_scope": self.atomic_commit_scope,
+            "byte_limits": dict(self.byte_limits or {}),
+            "preconditions": list(self.preconditions),
+            "notes": list(self.notes),
+        }
+
+    def declares_observed(self) -> bool:
+        level = (self.consistency or {}).get("observed")
+        return level is not None and level is not False
+
+    def supports_atomic(self) -> bool:
+        return bool((self.consistency or {}).get("atomic"))
+
+
+def inspect(space_ref: str) -> AdapterCapability:
+    """声明本后端在**这个卷/这个目录**上的实际能力（不夸大）。"""
+
+    root = paths.strip_long_prefix(str(space_ref))
+    exists = os.path.isdir(paths.to_api_path(root))
+    has_meta = False
+    if exists:
+        try:
+            layout.read_space_meta(root)
+            has_meta = True
+        except (StructureError, paths.PathGuardError):
+            has_meta = False
+    return AdapterCapability(
+        space_ref=root,
+        usable=bool(exists and has_meta),
+        has_space_meta=has_meta,
+        writable=("save_space",),
+        block_anchors={PROFILE_PLAIN: False, PROFILE_RICH: True},
+        consistency=dict(consistency.CONSISTENCY_CAPABILITY),
+        conditional_write="unsupported",
+        atomic_commit_scope=(
+            "单文件 os.replace（同卷）；整树不支持原子切换，外部文件浏览器可见中间态（契约 §12.2）"
+        ),
+        byte_limits={
+            "segment_bytes": paths.SEGMENT_MAX_BYTES,
+            "path_soft_chars": paths.PATH_SOFT_LIMIT,
+            "path_hard_chars": paths.PATH_HARD_LIMIT,
+            "long_path_prefix": True,
+            "file_bytes": None,
+        },
+        preconditions=(
+            "Space 根目录已存在且含 .wiki/space.json（写入时由调用方显式初始化）",
+            "暂存目录必须与 Space 同卷（跨卷 os.replace 必失败）",
+            "读写全程走 paths 四段式防护：逻辑校验 → 逐组件重解析点审计 → 句柄身份复核 → 同卷发布",
+        ),
+        notes=(
+            "atomic 不支持：需要单时刻只读卷快照（VSS/LVM/只读挂载）",
+            "observed 有条件：调用方声明独占读窗口后仍需指纹未变 + 无受管写入",
+            "open 目录默认等级 mixed：两轮哈希一致也不能排除中途改动再还原（契约 §12.3）",
+            "条件写（expected_space_revision）不支持：无法证明没有外部写者 → capability_unsupported",
+            "Plain 页的块锚点不承诺跨编辑稳定（core 契约 §1），Rich 页的 block.id 才是持久锚点",
+            "P1.3 只开放全量物化写入；逐命令 apply 与 operation_id/恢复日志在 P1.4 落地",
+            "云占位文件（OneDrive 等）读取前拒绝，不隐式触发下载",
+            "Windows 不 fsync 目录（打不开目录句柄），崩溃语义依赖 NTFS 元数据日志",
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# 基线（最近一次已确认的清单）
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Baseline:
+    """「最近一次已确认的 Space 清单」。有基线才做移动/缺失比较（§12.1 第 1 行）。"""
+
+    model: Any
+    page_paths: Mapping[str, str]
+    file_paths: Mapping[str, str]
+
+    @classmethod
+    def of(cls, result: LoadResult) -> "Baseline":
+        if result.model is None:
+            raise AdapterRejected("invalid_tree", "不可用结果不能当基线（model=None）")
+        return cls(
+            model=result.model,
+            page_paths=dict(result.page_paths),
+            file_paths=dict(result.file_paths),
+        )
+
+
+# ---------------------------------------------------------------------------
+# 读取
+# ---------------------------------------------------------------------------
+
+
+def load_space(
+    root: str,
+    *,
+    baseline: Baseline | LoadResult | None = None,
+    tracker: consistency.ConsistencyTracker | None = None,
+    trusted_window: bool | None = None,
+    verify_files: bool = True,
+) -> LoadResult:
+    """扫描整棵树 → `LoadResult`。**默认只读**（契约 §12.1：「扫描默认只读」）。"""
+
+    space_ref = paths.strip_long_prefix(str(root))
+    if tracker is None:
+        tracker = consistency.ConsistencyTracker(
+            space_ref, trusted_window=bool(trusted_window)
+        )
+    elif trusted_window is not None:
+        tracker.trusted_window = bool(trusted_window)
+    window = tracker.begin_read()
+    try:
+        result = _load(space_ref, _as_baseline(baseline), verify_files=verify_files)
+    finally:
+        outcome = tracker.end_read(window)
+    return replace(result, consistency=outcome.level, consistency_reason=outcome.reason)
+
+
+def load_space_model(root: str, **kwargs: Any) -> Any:
+    """`load_space` 的严格版：不可用就拒绝（回执码 `invalid_tree`），否则返回模型。"""
+
+    result = load_space(root, **kwargs)
+    if result.model is None or result.errors:
+        detail = "; ".join(f"{item.code}: {item.message}" for item in result.errors[:5])
+        raise AdapterRejected(
+            "invalid_tree",
+            f"物理树不可用（{len(result.errors)} 条结构错误）：{detail}",
+            hints=tuple(item.message for item in result.notices[:3]),
+        )
+    return result.model
+
+
+def _as_baseline(value: Baseline | LoadResult | None) -> Baseline | None:
+    if value is None or isinstance(value, Baseline):
+        return value
+    return Baseline.of(value)
+
+
+def _load(space_ref: str, baseline: Baseline | None, *, verify_files: bool) -> LoadResult:
+    violations: list[Violation] = []
+    notices: list[Notice] = []
+    page_paths: dict[str, str] = {}
+    file_paths: dict[str, str] = {}
+
+    try:
+        meta = layout.read_space_meta(space_ref)
+    except StructureError as exc:
+        violations.append(exc.to_violation())
+        return _result(space_ref, None, page_paths, file_paths, violations, notices)
+
+    scan = layout.scan_page_dirs(space_ref)
+    notices.extend(scan.notices)
+
+    # --- 1. page.json（身份与元信息）--------------------------------------
+    metas: dict[str, layout.PageMeta] = {}
+    for page_dir in scan.page_dirs:
+        try:
+            metas[page_dir.relative] = layout.read_page_meta(space_ref, page_dir.relative)
+        except StructureError as exc:
+            violations.append(exc.to_violation())
+
+    by_id: dict[str, list[str]] = {}
+    for relative, page_meta in metas.items():
+        by_id.setdefault(page_meta.page_id, []).append(relative)
+    duplicates = {page_id: rels for page_id, rels in by_id.items() if len(rels) > 1}
+    if duplicates:
+        for page_id, rels in sorted(duplicates.items()):
+            notices.append(
+                notice(
+                    "duplicate_page_id",
+                    f"同一 PageId 出现在 {len(rels)} 个位置：{sorted(rels)}"
+                    "（拒绝形成有效快照；只能显式复制并分配新 ID）",
+                    page_id,
+                )
+            )
+        notices.append(
+            notice(
+                "snapshot_refused",
+                "存在重复身份，本次扫描不产出可用快照（契约 §12.1 第 2 行）",
+                meta.space_id,
+            )
+        )
+        return _result(space_ref, None, page_paths, file_paths, violations, notices)
+
+    # 根页必须在根目录
+    if "" not in metas:
+        violations.append(
+            violation(
+                "root_page_missing",
+                f"Space 根目录没有 {layout.PAGE_META_NAME}（根目录同时是挂载点和根 Page，契约 §3）",
+                space_ref,
+            )
+        )
+
+    # --- 2. 索引（parent 由物理位置派生）----------------------------------
+    page_index = {relative: page_meta.page_id for relative, page_meta in metas.items()}
+    if meta.root_page_id not in page_index.values():
+        notices.append(
+            notice(
+                "root_page_mismatch",
+                f"space.json 的 root_page_id={meta.root_page_id} 不在物理树中"
+                f"（实际根目录页：{page_index.get('', '') or '<缺失>'}）",
+                meta.root_page_id,
+            )
+        )
+
+    file_index: dict[tuple[str, str], str] = {}
+    file_records: dict[str, FileRecord] = {}
+    for page_dir in scan.page_dirs:
+        page_rel = page_dir.relative
+        page_id = page_index.get(page_rel, "")
+        try:
+            entries, _ = layout.read_manifest(space_ref, page_rel)
+        except StructureError as exc:
+            violations.append(exc.to_violation())
+            continue
+        for entry in entries:
+            space_rel = layout.space_relative_file_path(page_rel, entry.path)
+            file_index[(page_rel, entry.path.replace("\\", "/"))] = entry.file_id
+            file_paths[entry.file_id] = space_rel
+        for record in _build_file_records(
+            space_ref, page_rel, page_id, entries, violations, notices, verify_files=verify_files
+        ):
+            file_records[record.file_id] = record
+
+    # --- 3. 正文 -----------------------------------------------------------------
+    page_records = []
+    for page_dir in scan.page_dirs:
+        page_meta = metas.get(page_dir.relative)
+        if page_meta is None:
+            continue  # page.json 非法已在上面报过
+        parent_rel = page_dir.parent_relative
+        if parent_rel is None:
+            parent_id = None
+        elif parent_rel in metas:
+            parent_id = metas[parent_rel].page_id
+        else:
+            parent_id = None
+            violations.append(
+                violation(
+                    "page_parent_not_page",
+                    f"页面目录的父目录不是页面目录（缺 page.json）：{parent_rel!r}；"
+                    "父链断裂，该页按无父处理（不猜父）",
+                    page_meta.page_id,
+                )
+            )
+        try:
+            body = layout.read_body(
+                space_ref,
+                page_dir.relative,
+                page_meta.content_profile,
+                page_id=page_meta.page_id,
+                page_index=page_index,
+                file_index=file_index,
+            )
+        except StructureError as exc:
+            violations.append(exc.to_violation())
+            body = None
+        notices.extend([] if body is None else list(body.notices))
+        owned = tuple(
+            entry.file_id
+            for entry in _manifest_order(space_ref, page_dir.relative)
+            if entry.file_id in file_records
+        )
+        content = "" if body is None else body.content
+        record = PageRecord(
+            page_id=page_meta.page_id,
+            parent_id=parent_id,
+            order=page_meta.order,
+            title=page_meta.title,
+            content_profile=page_meta.content_profile,
+            content=content,
+            file_ids=owned,
+            aliases=page_meta.aliases,
+            revision=_page_revision(page_meta, content, space_ref, page_dir.relative),
+        )
+        for extra in page_meta.extras:
+            notices.append(
+                notice(
+                    "page_meta_extra_field",
+                    f"page.json 有契约外字段 {extra!r}：core 记录无对应位，下次 save 不会保留",
+                    page_meta.page_id,
+                )
+            )
+        page_records.append(record)
+        page_paths[page_meta.page_id] = page_dir.relative
+
+    # --- 4. relations / aliases ---------------------------------------------------
+    try:
+        relations, _ = layout.read_relations(space_ref)
+    except StructureError as exc:
+        violations.append(exc.to_violation())
+        relations = ()
+    try:
+        aliases, _ = layout.read_aliases(space_ref)
+    except StructureError as exc:
+        violations.append(exc.to_violation())
+        aliases = ()
+
+    # --- 5. 装配 + core 不变量 ---------------------------------------------------
+    model = None
+    if page_records:
+        try:
+            model = space_model.build_space(
+                meta.space_id,
+                meta.root_page_id,
+                page_records,
+                files=file_records.values(),
+                relations=relations,
+                aliases=aliases,
+                revision=_space_revision(page_records, relations, aliases),
+            )
+        except ValueError as exc:  # build_space 只拒绝重复 ID（已单独报告）
+            violations.append(violation("invalid_tree", f"聚合装配失败：{exc}", space_ref))
+            model = None
+    if model is not None:
+        violations.extend(validate_space(model))
+
+    # --- 6. 基线比较（移动 / 缺失；默认不动历史）---------------------------------
+    if baseline is not None and model is not None:
+        notices.extend(_compare_with_baseline(baseline, model, page_paths, file_paths))
+
+    if model is not None:
+        violations = _with_inbound_references(violations, model)
+
+    return _result(space_ref, model, page_paths, file_paths, violations, notices)
+
+
+def _with_inbound_references(
+    violations: Sequence[Violation], model: Any
+) -> list[Violation]:
+    """给「缺失字节」类诊断补上入向引用清单（§12.1 第 5 行：报告缺失并列出谁在引用）。
+
+    补在装配之后是因为入向引用要看到整棵树才能算准；这一层只加证据，不改判定。
+    """
+
+    enriched: list[Violation] = []
+    for item in violations:
+        if item.code == "file_missing" and item.object_id in model.files:
+            refs = inbound_references(model, KIND_FILE, item.object_id)
+            enriched.append(
+                violation(
+                    item.code,
+                    f"{item.message}；入向引用 {list(refs)} 需人工处置（不传播删除）",
+                    item.object_id,
+                    severity=item.severity,
+                )
+            )
+        elif item.code == "file_unregistered":
+            enriched.append(item)
+        else:
+            enriched.append(item)
+    return enriched
+
+
+def _result(
+    space_ref: str,
+    model: Any,
+    page_paths: Mapping[str, str],
+    file_paths: Mapping[str, str],
+    violations: Sequence[Violation],
+    notices: Sequence[Notice],
+) -> LoadResult:
+    return LoadResult(
+        space_ref=space_ref,
+        model=model,
+        page_paths=dict(page_paths),
+        file_paths=dict(file_paths),
+        violations=tuple(violations),
+        notices=tuple(notices),
+    )
+
+
+def _manifest_order(space_ref: str, page_rel: str) -> tuple[layout.ManifestEntry, ...]:
+    try:
+        entries, _ = layout.read_manifest(space_ref, page_rel)
+    except StructureError:
+        return ()
+    return entries
+
+
+def _build_file_records(
+    space_ref: str,
+    page_rel: str,
+    page_id: str,
+    entries: Sequence[layout.ManifestEntry],
+    violations: list[Violation],
+    notices: list[Notice],
+    *,
+    verify_files: bool,
+) -> list[FileRecord]:
+    """manifest 声明 vs 实际字节：不一致就报告，**不按大小/同名/同哈希推断 FileId**。"""
+
+    built: list[FileRecord] = []
+    listed = {entry.path.replace("\\", "/") for entry in entries}
+    for entry in entries:
+        space_rel = layout.space_relative_file_path(page_rel, entry.path)
+        actual_sha = entry.sha256
+        actual_size = entry.size
+        if verify_files:
+            try:
+                payload = paths.read_guarded(space_ref, space_rel)
+            except paths.PathGuardError as exc:
+                code = (
+                    "file_missing" if exc.code == paths.E_PATH_MISSING else "file_bytes_unavailable"
+                )
+                violations.append(
+                    violation(
+                        code,
+                        f"manifest 登记的字节不可用（{exc.code}）：{space_rel}",
+                        entry.file_id,
+                    )
+                )
+            else:
+                actual_sha = hashlib.sha256(payload.data).hexdigest()
+                actual_size = len(payload.data)
+                if actual_sha != entry.sha256 or actual_size != entry.size:
+                    violations.append(
+                        violation(
+                            "file_hash_mismatch",
+                            f"manifest 与实际字节不符：{space_rel}"
+                            f"（声明 {entry.sha256[:12]}/{entry.size}B，"
+                            f"实际 {actual_sha[:12]}/{actual_size}B）",
+                            entry.file_id,
+                        )
+                    )
+        built.append(
+            FileRecord(
+                file_id=entry.file_id,
+                owner_page_id=page_id,
+                filename=entry.path.replace("\\", "/").split("/")[-1],
+                media_type=entry.media_type,
+                size=actual_size,
+                sha256=actual_sha,
+                locations=({"kind": "local-files", "path": space_rel},),
+                revision=f"rev-{actual_sha[:16]}",
+            )
+        )
+
+    # files/ 里没被 manifest 登记的实际字节 → 报告（不推断归属）
+    files_dir = layout.files_dir_rel(page_rel)
+    if _dir_exists(space_ref, files_dir):
+        try:
+            children = paths.iter_children(os.path.join(space_ref, files_dir))
+        except paths.PathGuardError:
+            children = []
+        for entry in children:
+            if entry.name == layout.FILES_MANIFEST_NAME or entry.name.startswith("."):
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                continue
+            if entry.name not in listed:
+                violations.append(
+                    violation(
+                        "file_unregistered",
+                        f"{files_dir}/{entry.name} 未在 manifest 登记（不按大小/同名推断 FileId）",
+                        page_id,
+                    )
+                )
+    return built
+
+
+def _dir_exists(root: str, relative: str) -> bool:
+    try:
+        paths.resolve_inside(root, relative, expect="dir")
+    except paths.PathGuardError:
+        return False
+    return True
+
+
+def _page_revision(
+    page_meta: layout.PageMeta, content: Any, space_ref: str, page_rel: str
+) -> str:
+    """Page 修订 = page.json + 正文权威 + files manifest 的规范摘要（契约 §9）。
+
+    用**逻辑内容**而不是磁盘字节：CRLF 归一与 mtime 都不该改变逻辑修订（§9「mtime 只用于
+    缓存，不作为逻辑版本」）。
+    """
+
+    digest = hashlib.sha256()
+    digest.update(layout.dump_json(page_meta.to_dict()))
+    digest.update(b"\0")
+    if isinstance(content, ast.Document):
+        digest.update(layout.dump_json(ast.document_to_dict(content)))
+    else:
+        digest.update(str(content).encode("utf-8"))
+    try:
+        entries, _ = layout.read_manifest(space_ref, page_rel)
+    except (StructureError, paths.PathGuardError):
+        entries = ()
+    for entry in entries:
+        digest.update(b"\0")
+        digest.update(layout.dump_json(entry.to_dict()))
+    return f"rev-{digest.hexdigest()[:16]}"
+
+
+def _space_revision(pages: Sequence[Any], relations: Sequence[Any], aliases: Sequence[Any]) -> str:
+    digest = hashlib.sha256()
+    for record in sorted(pages, key=lambda item: item.page_id):
+        digest.update(record.page_id.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(record.revision.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(str(record.parent_id).encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(record.order.encode("utf-8"))
+        digest.update(b"\0")
+    for relation in relations:
+        digest.update(layout.dump_json(relation.to_dict()))
+        digest.update(b"\0")
+    for alias in aliases:
+        digest.update(layout.dump_json(alias.to_dict()))
+        digest.update(b"\0")
+    return f"rev-{digest.hexdigest()[:16]}"
+
+
+# ---------------------------------------------------------------------------
+# 入向引用（「缺失不传播删除」的证据）
+# ---------------------------------------------------------------------------
+
+
+def inbound_references(model: Any, kind: str, object_id: str) -> tuple[str, ...]:
+    """列出指向某对象的引用（关系端点、file_ids、正文块引用、alias）。
+
+    `kind` 用 core 的引用种类（`page` / `file`）。返回的是**位置描述**，不是路径。
+    """
+
+    found: list[str] = []
+    for relation in model.relations:
+        for endpoint in (relation.source, relation.target):
+            try:
+                ref = parse_reference(endpoint)
+            except Exception:
+                continue
+            if ref.kind == kind and ref.id == object_id:
+                found.append(f"relation:{relation.relation_id}")
+                break
+    for page in model.pages.values():
+        if kind == KIND_FILE and object_id in page.file_ids:
+            found.append(f"page:{page.page_id}.file_ids")
+        if kind == KIND_FILE and isinstance(page.content, ast.Document):
+            if object_id in ast.file_ids_in_document(page.content):
+                found.append(f"page:{page.page_id}.content")
+        if kind == KIND_PAGE and isinstance(page.content, ast.Document):
+            for target in ast.link_targets(page.content):
+                try:
+                    ref = parse_reference(target)
+                except Exception:
+                    continue
+                if ref.kind == KIND_PAGE and ref.id == object_id:
+                    found.append(f"page:{page.page_id}.content")
+                    break
+        if kind == KIND_PAGE and isinstance(page.content, str):
+            if f"page:{object_id}" in page.content:
+                found.append(f"page:{page.page_id}.content")
+    for alias in model.aliases:
+        try:
+            ref = parse_reference(alias.target)
+        except Exception:
+            continue
+        if ref.kind == kind and ref.id == object_id:
+            found.append(f"alias:{alias.scope}:{alias.alias}")
+    return tuple(sorted(set(found)))
+
+
+def _compare_with_baseline(
+    baseline: Baseline,
+    model: Any,
+    page_paths: Mapping[str, str],
+    file_paths: Mapping[str, str],
+) -> list[Notice]:
+    notices: list[Notice] = []
+    for page_id, old_rel in sorted(baseline.page_paths.items()):
+        if page_id not in model.pages:
+            inbound = inbound_references(baseline.model, KIND_PAGE, page_id)
+            notices.append(
+                notice(
+                    "page_missing",
+                    f"上一份清单里的 Page 不再出现（不传播删除；入向引用 {list(inbound)} 需人工处置）",
+                    page_id,
+                )
+            )
+            continue
+        new_rel = page_paths.get(page_id, old_rel)
+        if new_rel != old_rel:
+            notices.append(
+                notice(
+                    "page_moved",
+                    f"页面目录位置变了但 PageId 未变：{old_rel or '<root>'} → {new_rel or '<root>'}"
+                    "（接纳为新位置；旧相对链接若断裂会进 unresolved）",
+                    page_id,
+                )
+            )
+    for file_id, old_rel in sorted(baseline.file_paths.items()):
+        if file_id not in model.files:
+            inbound = inbound_references(baseline.model, KIND_FILE, file_id)
+            notices.append(
+                notice(
+                    "file_missing",
+                    f"上一份清单里的 File 不再出现（不传播删除；入向引用 {list(inbound)} 需人工处置）",
+                    file_id,
+                )
+            )
+            continue
+        if file_paths.get(file_id, old_rel) != old_rel:
+            notices.append(
+                notice(
+                    "file_relocated",
+                    f"File 物理位置变了但 FileId 未变：{old_rel} → {file_paths.get(file_id)}",
+                    file_id,
+                )
+            )
+    return notices
+
+
+# ---------------------------------------------------------------------------
+# 写入（P1.3：全量物化 + 暂存-发布两阶段骨架）
+# ---------------------------------------------------------------------------
+
+
+def save_space(
+    model: Any,
+    root: str,
+    *,
+    page_paths: Mapping[str, str] | None = None,
+    blobs: Mapping[str, bytes] | None = None,
+    space_meta: layout.SpaceMeta | None = None,
+    tracker: consistency.ConsistencyTracker | None = None,
+    prune: bool = False,
+    expected_revision: str | None = None,
+) -> SaveResult:
+    """把模型全量物化到目录（§12.2 骨架：独占窗口 → 暂存 → 逐项发布 → 校后像）。
+
+    - `expected_revision` 非空即拒绝：本地开放目录给不出条件写保证（契约 §12.2）。
+    - `blobs`：FileId → 字节；缺的从既有物理位置回读，仍缺则拒绝（不写半套）。
+    - `prune=False`（默认）：磁盘上多余的受管产物只报告不删除（「扫描不到 ≠ 删除」）。
+    """
+
+    if expected_revision is not None:
+        raise AdapterRejected(
+            "capability_unsupported",
+            "本地目录后端无法证明没有外部写者，不能声明条件写（§12.2：不得用「写前再看一眼」"
+            "冒充原子比较并交换）",
+            hints=("若要条件写，需要独占窗口保证（卷级快照/事务后端）；本批返回 capability_unsupported",),
+        )
+
+    space_ref = paths.strip_long_prefix(str(root))
+    tracker = tracker or consistency.ConsistencyTracker(space_ref)
+    notices: list[Notice] = []
+
+    blocking = [item for item in validate_space(model) if item.severity == "error"]
+    if blocking:
+        raise AdapterRejected(
+            "invalid_tree",
+            f"模型有 {len(blocking)} 条结构错误，拒绝落盘："
+            + "; ".join(f"{item.code}: {item.message}" for item in blocking[:3]),
+            hints=("先用 core 的 apply_command 修正结构，或从物理树重新 load",),
+        )
+
+    existing_meta: layout.SpaceMeta | None = None
+    try:
+        existing_meta = layout.read_space_meta(space_ref)
+    except StructureError:
+        existing_meta = None
+    if existing_meta is not None and existing_meta.space_id != model.space_id:
+        raise AdapterRejected(
+            "invalid_tree",
+            f"目标目录已属于另一个 Space（{existing_meta.space_id}），拒绝覆盖",
+            object_id=existing_meta.space_id,
+        )
+    meta = space_meta or existing_meta or layout.SpaceMeta(model.space_id, model.root_page_id)
+
+    resolved = _resolve_blobs(model, space_ref, blobs)
+    outputs, render_notices = layout.render_space(
+        model, page_paths=page_paths, space_meta=meta, file_bytes=resolved
+    )
+    notices.extend(render_notices)
+
+    _ensure_root(space_ref)
+
+    window = tracker.begin_write()
+    removed: list[str] = []
+    published: list[str] = []
+    try:
+        staged = _stage_all(space_ref, window.stage_dir, outputs)
+        published = _publish_all(space_ref, staged, outputs)
+        if prune:
+            removed = _prune(space_ref, outputs, notices)
+        else:
+            notices.extend(_stale_notices(space_ref, outputs))
+    except BaseException:
+        tracker.end_write(window, committed=False)
+        raise
+    tracker.end_write(window, committed=True)
+    return SaveResult(
+        space_ref=space_ref,
+        published=tuple(published),
+        removed=tuple(removed),
+        notices=tuple(notices),
+        consistency=consistency.LEVEL_OBSERVED,
+        stage_dir=window.stage_dir,
+        blob_source=tuple(sorted(resolved)),
+    )
+
+
+def _resolve_blobs(
+    model: Any, space_ref: str, blobs: Mapping[str, bytes] | None
+) -> dict[str, bytes]:
+    """补齐 File 字节：显式给 > 既有物理位置回读 > 拒绝（不留半套）。"""
+
+    provided = dict(blobs or {})
+    resolved: dict[str, bytes] = {}
+    missing: list[str] = []
+    for file_id, record in model.files.items():
+        if file_id in provided:
+            resolved[file_id] = provided[file_id]
+            continue
+        found = None
+        for location in record.locations:
+            raw = str(location.get("path") or "")
+            if not raw:
+                continue
+            try:
+                found = paths.read_guarded(space_ref, raw).data
+            except paths.PathGuardError:
+                continue
+            break
+        if found is None:
+            missing.append(file_id)
+        else:
+            resolved[file_id] = found
+    if missing:
+        raise AdapterRejected(
+            "invalid_tree",
+            f"{len(missing)} 个 File 没有可用字节（save 不做全量物化时不得留半套）：{sorted(missing)[:5]}",
+            hints=("把这些 FileId 的字节放进 blobs，或先把既有物理文件放回原位置",),
+        )
+    return resolved
+
+
+def _ensure_root(space_ref: str) -> None:
+    try:
+        os.makedirs(paths.to_api_path(space_ref), exist_ok=True)
+    except OSError as exc:
+        raise AdapterRejected("invalid_tree", f"Space 根目录不可建：{space_ref}（{exc}）") from exc
+
+
+def _stage_all(space_ref: str, stage_dir: str, outputs: Mapping[str, bytes]) -> dict[str, str]:
+    """把每个产物的字节写进暂存区（同卷）；返回 相对路径 → 暂存文件路径。"""
+
+    staged: dict[str, str] = {}
+    try:
+        for relative in sorted(outputs, key=_publish_key):
+            target = os.path.join(stage_dir, relative.replace("/", os.sep))
+            staged[relative] = paths.stage_bytes(target, outputs[relative])
+    except BaseException:
+        raise
+    return staged
+
+
+def _publish_key(relative: str) -> tuple[int, str]:
+    name = relative.rsplit("/", 1)[-1]
+    priority = _PUBLISH_ORDER.get(name, 1)
+    return priority, relative
+
+
+def _publish_all(space_ref: str, staged: Mapping[str, str], outputs: Mapping[str, bytes]) -> list[str]:
+    """逐项发布：先建父目录，再过写路径防护，最后同卷 `os.replace`。"""
+
+    published: list[str] = []
+    for relative in sorted(outputs, key=_publish_key):
+        target = os.path.join(space_ref, relative.replace("/", os.sep))
+        parent = os.path.dirname(target)
+        try:
+            os.makedirs(paths.to_api_path(parent), exist_ok=True)
+        except OSError as exc:
+            raise AdapterRejected(
+                "invalid_tree", f"页面目录不可建：{parent}（{exc}）"
+            ) from exc
+        try:
+            paths.resolve_inside(space_ref, relative, writing=True, expect="any", may_be_missing=True)
+        except paths.PathGuardError as exc:
+            raise AdapterRejected(
+                "invalid_tree",
+                f"写入路径被防护拒绝（{exc.code}）：{relative}",
+                object_id=relative,
+            ) from exc
+        paths.publish_staged(staged[relative], target)
+        published.append(relative)
+    return published
+
+
+def _managed_existing(space_ref: str, outputs: Mapping[str, bytes]) -> list[str]:
+    """磁盘上存在但不该再存在的受管产物（只列，不删）。"""
+
+    stale: list[str] = []
+    known = set(outputs)
+    scan = layout.scan_page_dirs(space_ref)
+    for page_dir in scan.page_dirs:
+        relative = page_dir.relative
+        for name in (layout.PAGE_META_NAME, layout.PLAIN_BODY_NAME, layout.RICH_BODY_NAME):
+            candidate = paths.join_relative(relative, name)
+            if candidate in known:
+                continue
+            if _file_exists(space_ref, candidate):
+                stale.append(candidate)
+        manifest = layout.manifest_rel(relative)
+        if manifest not in known and _file_exists(space_ref, manifest):
+            stale.append(manifest)
+    for name in (layout.SPACE_META_NAME, layout.RELATIONS_NAME, layout.ALIASES_NAME):
+        candidate = f"{layout.SPACE_DIR}/{name}"
+        if candidate in known:
+            continue
+        if _file_exists(space_ref, candidate):
+            stale.append(candidate)
+    return sorted(set(stale))
+
+
+def _stale_notices(space_ref: str, outputs: Mapping[str, bytes]) -> list[Notice]:
+    return [
+        notice(
+            "stale_managed_artifact",
+            f"磁盘上有模型之外的受管产物（未删除；显式 prune 才会清理）：{item}",
+            item,
+        )
+        for item in _managed_existing(space_ref, outputs)
+    ]
+
+
+def _prune(space_ref: str, outputs: Mapping[str, bytes], notices: list[Notice]) -> list[str]:
+    """显式清理受管产物（只删固定布局里的文件名，不动用户自己的文件、不删空目录）。"""
+
+    removed: list[str] = []
+    for relative in _managed_existing(space_ref, outputs):
+        try:
+            paths.resolve_inside(space_ref, relative, writing=True)
+        except paths.PathGuardError as exc:
+            notices.append(
+                notice("prune_skipped", f"清理被防护拒绝（{exc.code}）：{relative}", relative)
+            )
+            continue
+        try:
+            os.unlink(paths.to_api_path(os.path.join(space_ref, relative.replace("/", os.sep))))
+            removed.append(relative)
+        except OSError as exc:
+            notices.append(notice("prune_failed", f"清理失败（{exc}）：{relative}", relative))
+    return removed
+
+
+def _file_exists(space_ref: str, relative: str) -> bool:
+    try:
+        paths.resolve_inside(space_ref, relative)
+    except paths.PathGuardError:
+        return False
+    return True
+
+
+# ---------------------------------------------------------------------------
+# 便捷入口
+# ---------------------------------------------------------------------------
+
+
+def space_meta_of(root: str) -> layout.SpaceMeta:
+    return layout.read_space_meta(paths.strip_long_prefix(str(root)))
+
+
+def init_space(root: str, *, space_id: str, root_page_id: str) -> layout.SpaceMeta:
+    """初始化一个空 Space（只写 `.wiki/space.json` 与根 `page.json`/空 `index.md`）。
+
+    契约 §2：空正文也要有权威表示（空 `index.md`），根目录同时是挂载点与根 Page。
+    """
+
+    space_ref = paths.strip_long_prefix(str(root))
+    _ensure_root(space_ref)
+    meta = layout.SpaceMeta(space_id=space_id, root_page_id=root_page_id)
+    payloads = {
+        layout.space_meta_rel(): layout.dump_json(meta.to_dict()),
+        layout.page_meta_rel(""): layout.dump_json(
+            layout.PageMeta(page_id=root_page_id).to_dict()
+        ),
+        layout.plain_body_rel(""): b"",
+    }
+    for relative, data in payloads.items():
+        paths.write_guarded(space_ref, relative, data)
+    return meta
+
+
+def requirements_met(capability: AdapterCapability, *, need_atomic: bool = False, need_conditional: bool = False) -> bool:
+    """调用方在动手前自检：声明的能力是否覆盖它想要的东西（不满足就自己拒绝）。"""
+
+    if need_atomic and not capability.supports_atomic():
+        return False
+    if need_conditional and capability.conditional_write != "supported":
+        return False
+    return capability.usable
+
+
+__all__ = [
+    "ADAPTER_KIND",
+    "AdapterCapability",
+    "Baseline",
+    "LOGICAL_WRITE_OPS",
+    "MANAGED_ENTRIES",
+    "READABLE_OPS",
+    "inbound_references",
+    "init_space",
+    "inspect",
+    "load_space",
+    "load_space_model",
+    "requirements_met",
+    "save_space",
+    "space_meta_of",
+]

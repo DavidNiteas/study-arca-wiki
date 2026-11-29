@@ -40,3 +40,25 @@
 | C4 | 见 D14。 |
 | C5 | 7 种声明外语法各自有独立 `degradation.kind`，原文进 `detail` 保留字段；`lossless` 仅当 degradations 与 unresolved 都为空时为真。 |
 | C6 | 架构闸门对相对导入按包解析成绝对名比对；`if not TYPE_CHECKING:` 不是守卫；文本黑名单覆盖 `eval`/`exec`/`compile`/`__import__`/`importlib`（用正则避免误判 `re.compile(`）。 |
+
+---
+
+# P1.3 · adapters/filesystem 偏离登记
+
+> 契约基准新增：`物理映射-本地目录.md`（主契约）、`契约-Adapter.md`、`01-目标与设计.md` §2.2、
+> `research/tech-deep-dive.md` §3（Windows 文件系统语义，四段式防护的实测来源）。
+> 编号沿用 `P13-n`，与 core 的 `Dn` 区分。
+
+| 编号 | 内容 | 理由 | 裁决 |
+|---|---|---|---|
+| **P13-1** | `load_space(root)` 返回 `LoadResult`（含 `model` / `page_paths` / `file_paths` / `violations` / `notices` / `consistency`），另给严格入口 `load_space_model(root) -> SpaceModel`（不可用即抛 `invalid_tree`） | 任务书草图写 `load_space(root) -> SpaceModel`，但 §12.1 要求逐现场报告、契约 Adapter §1 要求一致性等级与物理绑定——裸模型没有载体装这些证据。严格入口保证「要模型的人拿到的模型一定是可用的」 | 已采纳（P1.3）；`LoadResult.model is None` 专表「拒绝形成有效快照」（重复身份） |
+| **P13-2** | File/独立别名统一落 `.wiki/aliases.json`（`wiki-aliases/v1`），**不写进** `manifest.json` | 契约 §8 说「Page 别名保存在 page.json；File 别名可保存在 manifest」，后者是 *may*。若同一条别名既在 `manifest.aliases` 又在 `aliases.json`，core 的 `alias_claims` 会把同一个声明者数两遍，制造假 `alias_conflict`。单一物理家更安全 | 已采纳（P1.3）；`page.json.aliases` 仍是 Page 别名的唯一家（不进 `aliases.json`） |
+| **P13-3** | `relations.json` / `aliases.json` 的 schema 名自定为 `wiki-relations/v1` / `wiki-aliases/v1` | 契约 §2 只规定「登记在 `.wiki/relations.json` 的 relations 数组」，没给 schema 名 | 已采纳；读时严格比对，不在集合内报 `unsupported_schema` |
+| **P13-4** | Page/File 修订 = **内容派生哈希**：Page = `page.json` + 正文权威 + manifest 的规范摘要 → `rev-<16 hex>`；File = 实际字节 sha256 前 16 位 → `rev-<16 hex>` | 契约 §9 只要求「Page 修订由 page.json、正文权威和文件 manifest 共同计算」，未规定算法；D7 说真实修订由 Backend 提供。派生化让 `load → save → load` 的修订天然稳定，且 mtime 不参与（§9「mtime 只用于缓存」） | 已采纳（P1.3）；如需单调递增序号式修订，P1.4 与 store 结合时替换 |
+| **P13-5** | `save_space` 需要 File 字节（`blobs` 显式给，或从既有 `locations` 回读），缺字节即 `invalid_tree` 拒绝 | 全量物化若允许「只写 manifest 不写字节」，就会在磁盘上留下指向空气的清单——比不写更坏 | 已采纳（P1.3） |
+| **P13-6** | `inspect().writable` 只声明 `save_space`（全量物化）；`logical_write_ops` 另列契约 §10 的逻辑操作作为「方向声明」 | 逐命令 apply 需要 `operation_id` / 指纹 / 恢复日志（§12.2），那是 P1.4 与 store 结合的事；提前声明会变成假能力 | 已采纳（P1.3）；P1.4 落地后把 apply 加进 `writable` |
+| **P13-7** | Plain 正文的「重新解析」复用 core `convert_markdown` 做**诊断器**：`degradations` → `degraded_syntax` notice；解析出的 Link inline 用来解析本地相对链接 | 契约 §12.1 要求「超出声明的无损子集则报告，不自动丢弃语法」；core 已有这套声明与诊断，重复实现会漂移 | 已采纳（P1.3）；**不改写用户字节**（逻辑链接的规范化改写属导入动作，不在扫描期做） |
+| **P13-8** | 一致性指纹**不含目录 mtime**，只用「文件 (相对路径, mtime, size)」+「目录成员清单」 | NTFS 目录时间戳延迟更新：实测同一棵静止的树连读两遍，`.wiki` 等目录的 mtime 自己变了 → 会把「无变化」误判成「窗口内有改动」，反把 `observed` 变 `mixed`（保守方向没错，但会让等级永远掉到 `mixed`）。成员增减已由文件条目与目录清单覆盖 | 已采纳（P1.3）；P1.4 换成受管写变更计数后可再收紧 |
+| **P13-9** | 既有目录名不符合 §4.1 slug 形态时只报 `slug_not_conforming`，**不自动改名**；`assign_page_paths(existing=...)` 优先保留既有目录名 | 契约 §4.1「修改 slug 时登记旧别名」隐含「改 slug 是显式动作」；扫描期改名等于替用户做决定，还会打断外部链接 | 已采纳（P1.3） |
+| **P13-10** | 适配器拒绝的错误码：物理层用 tech-deep-dive §3.3.6 的 `E_*` 码（`E_PATH_ESCAPE` 等，`PathGuardError.code`）；结构错误用 `StructureError`（回执码 `invalid_tree` + 更具体的 `detail_code`） | forge 词表里没有 `E_PATH_*` 这一类细节码；两层码让 P1.6 既能映射退出码又不丢诊断 | 已采纳（P1.3）；P1.6 做映射时确认是否需要把 `E_*` 收进词表 |
+
