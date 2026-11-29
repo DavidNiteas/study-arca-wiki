@@ -26,7 +26,7 @@ import secrets
 from dataclasses import dataclass
 
 from ...core.errors import CommandRejected
-from . import paths
+from ... import fsops
 
 LEVEL_ATOMIC = "atomic"
 LEVEL_OBSERVED = "observed"
@@ -85,14 +85,14 @@ class TreeStamp:
 def stamp(root: str) -> TreeStamp:
     """扫一遍树取指纹（不跟随重解析点，不读文件内容）。"""
 
-    base = paths.strip_long_prefix(root)
+    base = fsops.strip_long_prefix(root)
     entries: list[tuple[str, int, int]] = []
     dirs: list[str] = []
 
     def walk(current: str, relative: str) -> None:
         try:
-            children = paths.iter_children(current)
-        except paths.PathGuardError:
+            children = fsops.iter_children(current)
+        except fsops.PathGuardError:
             return
         for entry in children:
             child_relative = f"{relative}/{entry.name}" if relative else entry.name
@@ -100,7 +100,7 @@ def stamp(root: str) -> TreeStamp:
                 info = entry.stat(follow_symlinks=False)
             except OSError:  # pragma: no cover - 扫描期被并发删除
                 continue
-            if paths.file_attributes(info) & paths.FILE_ATTRIBUTE_REPARSE_POINT:
+            if fsops.file_attributes(info) & fsops.FILE_ATTRIBUTE_REPARSE_POINT:
                 # 重解析点不展开（内部链接的读取由 paths 逐组件审计负责）
                 entries.append((child_relative, int(getattr(info, "st_mtime_ns", 0)), -1))
                 continue
@@ -174,7 +174,7 @@ class ConsistencyTracker:
     """
 
     def __init__(self, root: str, *, trusted_window: bool = False) -> None:
-        self.root = paths.strip_long_prefix(root)
+        self.root = fsops.strip_long_prefix(root)
         self.trusted_window = trusted_window
         self._counter = 0
         self._active_reads: dict[int, ReadWindow] = {}
@@ -237,7 +237,7 @@ class ConsistencyTracker:
         name = f".{os.path.basename(self.root) or 'space'}{_STAGE_MARKER}{os.getpid()}-{secrets.token_hex(4)}"
         stage_dir = os.path.join(parent, name)
         try:
-            os.makedirs(paths.to_api_path(stage_dir), exist_ok=True)
+            os.makedirs(fsops.to_api_path(stage_dir), exist_ok=True)
         except OSError as exc:
             raise CommandRejected(
                 "capability_unsupported", f"暂存目录不可建（{stage_dir}）：{exc}"
@@ -246,11 +246,11 @@ class ConsistencyTracker:
             seq=self._counter,
             root=self.root,
             stage_dir=stage_dir,
-            same_volume=paths.same_volume(stage_dir, self.root),
+            same_volume=fsops.same_volume(stage_dir, self.root),
             operation_id=operation_id,
         )
         if not window.same_volume:
-            shutil.rmtree(paths.to_api_path(stage_dir), ignore_errors=True)
+            shutil.rmtree(fsops.to_api_path(stage_dir), ignore_errors=True)
             raise CommandRejected(
                 "capability_unsupported",
                 f"暂存与 Space 不同卷（{stage_dir}）：跨卷无法原子替换（实测 EXDEV/winerror 17）",
@@ -264,7 +264,7 @@ class ConsistencyTracker:
         del self._active_writes[window.seq]
         if committed:
             self._write_generation += 1
-        shutil.rmtree(paths.to_api_path(window.stage_dir), ignore_errors=True)
+        shutil.rmtree(fsops.to_api_path(window.stage_dir), ignore_errors=True)
 
     # -- 观察 -------------------------------------------------------------
     @property

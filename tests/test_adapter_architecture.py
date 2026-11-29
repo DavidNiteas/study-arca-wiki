@@ -164,7 +164,11 @@ def test_core_does_not_import_adapters():
 
 def test_adapter_files_exist():
     names = {path.name for path in ADAPTERS.rglob("*.py")}
-    assert {"paths.py", "layout.py", "backend.py", "consistency.py", "errors.py"} <= names
+    assert {"layout.py", "backend.py", "consistency.py", "errors.py"} <= names
+    # P1.4：路径防护提升为共享内核 `arca_wiki/fsops.py`（adapters 与 store 共用），
+    # adapters 里不再保留 paths.py 副本。
+    assert (ROOT / "src" / "arca_wiki" / "fsops.py").is_file()
+    assert not (ADAPTERS / "filesystem" / "paths.py").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -199,8 +203,9 @@ def test_gate_accepts_legal_adapter_source():
         "import os\n"
         "import json\n"
         "import posixpath\n"
+        "from ... import fsops\n"
         "from ...core.errors import Violation\n"
-        "from . import paths\n"
+        "from . import layout\n"
     )
     assert layer_offenders(FILE, legal) == []
     assert dependency_offenders(FILE, legal) == []

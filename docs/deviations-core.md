@@ -94,4 +94,45 @@
 | **N7** | 「前层校验」缺少专门测试钉住（例如 `assign_page_paths` 对 `existing` 的非法路径、`render_space` 对 `locations` 逃逸的拒绝目前靠上层用例间接覆盖） | **P3 记录项**：给 `_safe_parts`/`_assert_safe_relative`/`_file_relative_name` 各补一条直接单测（现有 D1 组已覆盖端到端行为，不是空缺） |
 | **N9** | 文档两处待补句：① `SaveResult.consistency` 的 `per-file-atomic` 未说明「后像校验失败时该标签不成立」；② `inspect().notes` 未提「`readable_planned` 里的名字在 P1.6 前无入口」 | **P3 记录项**：并入 P1.6 文档轮一起写，避免现在就与 P1.6 措辞打架 |
 
+---
+
+# P1.4 · store 链基座偏离登记
+
+> 契约基准新增：`01-目标与设计.md` §2.4/§2.5（三级体系 / 快照=联合凭证 / 压缩=追加登记 /
+> GC 四类根 / 显式版本法）+ §4 判断 1 + `02-施工路线图.md` P1.4 行 +
+> `research/tech-deep-dive.md` §3（Windows 文件系统语义）+ `docs/store-crash-semantics.md`（本批新增）。
+> 编号沿用 `P14-n`，与 core 的 `Dn`、P1.3 的 `P13-n` 区分。
+
+| 编号 | 内容 | 理由 | 裁决 |
+|---|---|---|---|
+| **P14-1** | **结构调整**：`src/arca_wiki/adapters/filesystem/paths.py` 提升为 `src/arca_wiki/fsops.py`（顶层共享内核）；adapters 的 3 个源文件、3 个测试、1 个夹具与包导出一并改引用；`adapters/filesystem/paths.py` 删除 | **二选一裁定**：任务书允许 `arca_wiki/fsops.py` 或 `store/_fsops.py`。选**顶层**——`store` 不 import `adapters` 与 `adapters` 不 import `store` 同时是铁律，若放 `store/` 下，adapters 就必须反向 import store。依赖方向变成 `core ← fsops ← {adapters, store}`，两侧都能用且都不越界（`test_store_architecture.py::test_fsops_is_below_both_adapters_and_store`） | 已采纳（P1.4） |
+| **P14-2** | 账本行编码**钉死**：JSON 键排序 + 紧凑分隔（`(",",":")`）+ `ensure_ascii=False` + UTF-8 + `\n`；未知字段、缺字段一律拒绝（严格读）；`seq` 从 1 连续；`compress.folds` 编码为 `{"from_seq","to_seq"}`；`pin.target` 编码为 `{"kind","id"}` | 行字节本身是审计对象（`compress.audit_hashes` = 原行 sha256），任何编码自由度都会让审计哈希不可复现。契约只给 `folds:[A..B]` 的语义，未给 JSON 载体 | 已采纳（P1.4）；P1.5 若需字段扩展须先改这里并重发审计口径 |
+| **P14-3** | `recovery_payload` 形状由 store 钉死为 `{snapshot_document: <sha256>, objects: [<sha256>…]}` | 快照文档的语义投影归 P1.5，但 store 必须知道「这一行引用了池子里哪些对象」，否则 GC 无从算根。01 §2.5 只写字段名，未给内部形状 | 已采纳；P1.5 只要遵守该形状即可无缝接入 |
+| **P14-4** | 账本读的返回值是 `LedgerRead(records, lines, issues, trailing_partial_bytes, file_size)`，不是裸记录列表 | 审计哈希需要**原始行字节**；半行容错需要「有效前缀」的长度。裸记录列表装不下这两样 | 已采纳 |
+| **P14-5** | 追加前**截掉从未生效的半行尾段**（`truncate` 到 `effective_bytes`） | 不截就会把新行拼到半行后面 → 半行 + 新行一起变坏，丢掉一次有效追加。截掉的是从未生效的字节，不是历史（见 `store-crash-semantics.md` §3） | 已采纳；账本「永不重写」的解释据此收窄为「**有效记录**永不重写」 |
+| **P14-6** | 追加后**回读确认**该行生效，否则抛 `ledger_write_failed` | 崩溃语义要「完整或缺失」，写入面就必须给出可判定的回执，而不是「写进 OS 缓存就算成功」 | 已采纳；O(n) 回读，单写者 + 显式版本法下可接受 |
+| **P14-7** | `append_compress` 的 `audit_hashes` = 被折叠各**原始行**的 sha256；`chain_view` 校验失败时**不采信**该压缩（区间保持活跃） | 凭证失效时宁可多保护（对象留池）也不能误删；压缩是「登记」不是「删除」，失效就退化成未压缩 | 已采纳（P1.4） |
+| **P14-8** | GC 根 ④「压缩终态」口径钉死为：**所有** `compress` 记录的 `folded_into` 快照（含已被后续压缩折叠的老终态） | 01 §2.4 只写「压缩终态」未说是否含历史终态。不含则「老终态」无根可依，且四类根无法做到「每类独立可测」；含它则区间等价性的审计锚点永远可恢复（`test_gc.py` 的场景图） | 已采纳；如改口径须同步 01 §2.4 + `test_gc.py` |
+| **P14-9** | GC 计划 = `GcPlan`（orphans/`last_referenced_seq`/`roots_by_kind`/residue/missing/problems），`plan_hash = sha256(canonical_json(plan))`；canonical 用 store 内部最小规范化（键排序 + 紧凑 + 禁浮点） | P1.5 才落 rfc8785（JCS）。计划里刻意不出现浮点，而两套规范化对「字符串/整数/布尔/null/数组/对象」输出完全一致，所以 P1.5 换实现不破已发出的 plan-hash | 已采纳；`gc.canonical_json` 写明该等价性 |
+| **P14-10** | 新增诊断「被引用但池中缺失」：`GcPlan.missing` + `problems: missing_object:<sha256>` | 证据链断口必须可见——否则「对象被外部删了」会被误报成「没有孤儿，一切正常」。GC 不修不删，只报 | 已采纳 |
+| **P14-11** | `.wiki/objects/.staging/*` 与其它非规整条目计入 `inventory().residue`，**只报告不自动删**；GC apply 只搬对象 | 崩溃残留要可见；但 GC 只对对象域，顺手清别人的文件会破坏「GC 只回收孤儿对象」这条边界 | 已采纳；清理归调用方（`doctor`/手工） |
+| **P14-12** | trash 目录名用 **UTC 日期**；30 天保留期只提供 `expired_dates()` 计算，`purge` 必须显式调用 | 与 federation pin 的 `verified_at` 时区口径（UTC）一致，跨机器建 trash 不会隔天对不上；「不自动清 trash」是 01 §2.4 显式版本法的一部分 | 已采纳 |
+| **P14-13** | `CasStore.get(digest, verify=True)` **默认校验**；`verify=False` 是显式逃生口。新增 `put_stream`（1 MiB+ 流式，接口扩展）与 `digest_stream` | CAS 的立身之本是「读到的一定是那个摘要的字节」；大对象取证/性能场景需要能显式关掉重算。02 只要求 `put/get/verify`，流式是 01 §2.5「大对象不整块进内存」的落地 | 已采纳 |
+| **P14-14** | 新增 `MemoryCas` / `MemoryLedger` / `MemoryTrash`（接口参考实现，非测试替身）与 `FilesystemStore.rebuild_index() -> DerivedIndex`；**不落** SQLite 派生索引 | 02 P1.4 允许索引降级为可选。把「索引可重建」做成 `DerivedIndex.digest()` 可断言性质（同样三件套 → 同一指纹），P1.9 再换 SQLite 且复用同一组契约用例 | 已采纳（降级实现） |
+| **P14-15** | wiki 仓根 `.gitignore` 增 `.wiki/objects/`、`.wiki/trash/`、`.wiki/.stage-*`；`ledger.jsonl` / `pins.json` **不**忽略 | 01 §2.4 三级体系：文本域进 git（账本/pins），字节域不进（对象/trash），暂存文件两边都不该进。写成测试防漂移（含 `git check-ignore` 实检） | 已采纳；测试 `test_store_fs.py::test_gitignore_*` |
+| **P14-16** | 错误码双层：CAS（`object_missing`/`object_corrupt`/`object_unreadable`/`object_write_failed`）、账本（`ledger_half_line`/`ledger_invalid_json`/`ledger_compress_audit_mismatch`/`ledger_parent_mismatch`…）、pins（`pin_conflict`/`pin_not_found`/`pins_invalid`）、GC（`gc_plan_stale`/`gc_apply_incomplete`） | 沿用 P13-10 的双层码做法：域内细节码 + P1.6 映射 forge 词表；P1.6 冻结词表时再决定是否收编 | 已采纳；P1.6 映射项 |
+| **P14-17** | 账本读侧容忍 CRLF（`json` 容忍尾随空白），**写侧只写 LF** | 用户可能用编辑器动过文本域文件（文本域进 git，手工编辑是允许的）；但本库自己生成的字节必须 `\r` 计数为 0（P13 教训） | 已采纳 |
+| **P14-18** | `snap_id` 形态 `^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`；`label`/`trigger`/`reason` ≤200 字符；`semantic_hash` 与所有摘要必须是 64 位小写 hex | 与 core 的 ID 双档校验（D2）同精神：不透明但**可安全落文本行**（禁路径分隔符/控制字符）。写侧同口径校验，防止「写进去后读不回来」= 静默丢快照 | 已采纳 |
+| **P14-19** | 单写者：并发写不声明安全；`O_APPEND` 与「同内容幂等」只在单写者前提成立 | 01 §4 判断 1 已把边界收窄为「单机、单写者，协作走互操作层」；这里只是把它落到 store 的文档与 note 上 | 已采纳 |
+
+## P1.4 随批登记（不改码，归 backlog）
+
+| 项 | 内容 | 归属 |
+|---|---|---|
+| **P3-16**（P1.3 遗留） | manifest 每页读 3 次 / stamp 全树扫两次——性能优化不是 P1.4 范围，本批**不动** | 保留在 P3 backlog |
+| 暂存残留清理 | `.staging/*` 与 `.wiki/.stage-*` 目前只报告不清理（P14-11）；需要一个显式入口（`doctor` 或 `aw store clean`） | P1.6 / P1.8 |
+| trash 自动清理入口 | `expired_dates()` 只算日期，何时 `purge` 由调用方决定；`sa gc` 命令面在 P1.6 | P1.6 |
+| `Ledger.view()` 每次全量解析 | 单写者 + 显式动作下可接受；若 `sa log` 需要大账本，P1.9 用 SQLite 索引或增量游标 | P1.9 |
+| `FilesystemPins` 的 `added_by` | 01 §2.4 未要求操作者字段；审计字段统一在 P1.6 命令面加（会改 `wiki-pins/v1`，须同步 schema） | P1.6 |
+
 

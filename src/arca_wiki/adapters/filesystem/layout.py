@@ -46,7 +46,7 @@ from ...core.content.page import PROFILE_PLAIN, PROFILE_RICH
 from ...core.content.relation import RelationRecord
 from ...core.errors import Violation
 from ...core.space.model import SpaceModel, children
-from . import paths
+from ... import fsops
 from .errors import Notice, StructureError, notice
 
 # ---------------------------------------------------------------------------
@@ -242,29 +242,29 @@ def space_meta_rel() -> str:
 
 
 def page_meta_rel(page_rel: str) -> str:
-    return paths.join_relative(page_rel, PAGE_META_NAME)
+    return fsops.join_relative(page_rel, PAGE_META_NAME)
 
 
 def plain_body_rel(page_rel: str) -> str:
-    return paths.join_relative(page_rel, PLAIN_BODY_NAME)
+    return fsops.join_relative(page_rel, PLAIN_BODY_NAME)
 
 
 def rich_body_rel(page_rel: str) -> str:
-    return paths.join_relative(page_rel, RICH_BODY_NAME)
+    return fsops.join_relative(page_rel, RICH_BODY_NAME)
 
 
 def files_dir_rel(page_rel: str) -> str:
-    return paths.join_relative(page_rel, FILES_DIR)
+    return fsops.join_relative(page_rel, FILES_DIR)
 
 
 def manifest_rel(page_rel: str) -> str:
-    return paths.join_relative(page_rel, FILES_DIR, FILES_MANIFEST_NAME)
+    return fsops.join_relative(page_rel, FILES_DIR, FILES_MANIFEST_NAME)
 
 
 def manual_archive_rel(page_rel: str) -> str:
     """Rich 页人工稿的归档位置（同一页面目录下）。"""
 
-    return paths.join_relative(page_rel, MANUAL_ARCHIVE_NAME)
+    return fsops.join_relative(page_rel, MANUAL_ARCHIVE_NAME)
 
 
 def read_bytes_required(root: str, relative: str, *, subject: str = "") -> bytes:
@@ -277,8 +277,8 @@ def read_bytes_required(root: str, relative: str, *, subject: str = "") -> bytes
     """
 
     try:
-        return paths.read_guarded(root, relative).data
-    except paths.PathGuardError as exc:
+        return fsops.read_guarded(root, relative).data
+    except fsops.PathGuardError as exc:
         raise StructureError(
             "invalid_tree",
             "bytes_unavailable",
@@ -293,10 +293,10 @@ def read_space_meta(root: str) -> SpaceMeta:
 
     relative = space_meta_rel()
     try:
-        payload = paths.read_guarded(root, relative).data
-    except paths.PathGuardError as exc:
+        payload = fsops.read_guarded(root, relative).data
+    except fsops.PathGuardError as exc:
         # 缺失与「不可读」要分开报：占位/权限问题不是「这个 Space 不存在」
-        if exc.code == paths.E_PATH_MISSING:
+        if exc.code == fsops.E_PATH_MISSING:
             raise StructureError(
                 "invalid_tree",
                 "missing_space_meta",
@@ -340,9 +340,9 @@ def read_page_meta(root: str, relative: str) -> PageMeta:
 
     subject = page_meta_rel(relative)
     try:
-        payload = paths.read_guarded(root, subject).data
-    except paths.PathGuardError as exc:
-        if exc.code == paths.E_PATH_MISSING:
+        payload = fsops.read_guarded(root, subject).data
+    except fsops.PathGuardError as exc:
+        if exc.code == fsops.E_PATH_MISSING:
             raise StructureError(
                 "invalid_tree",
                 "missing_page_meta",
@@ -617,8 +617,8 @@ def read_manifest(root: str, page_rel: str) -> tuple[tuple[ManifestEntry, ...], 
             ) from exc
         # path 是相对 files/ 的路径，不允许逃逸所属 Page（契约 §6）
         try:
-            paths.logical_parts(entry.path)
-        except paths.PathGuardError as exc:
+            fsops.logical_parts(entry.path)
+        except fsops.PathGuardError as exc:
             raise StructureError(
                 "invalid_tree",
                 "file_path_escape",
@@ -882,7 +882,7 @@ def scan_page_dirs(root: str) -> ScanResult:
     """自顶向下扫页面目录；不进 `files/`、`.wiki/`，不展开重解析点。"""
 
     result = ScanResult()
-    base = paths.strip_long_prefix(root)
+    base = fsops.strip_long_prefix(root)
 
     def walk(current: str, relative: str, parent_relative: str | None) -> None:
         result.page_dirs.append(
@@ -894,8 +894,8 @@ def scan_page_dirs(root: str) -> ScanResult:
             )
         )
         try:
-            entries = paths.iter_children(current)
-        except paths.PathGuardError as exc:
+            entries = fsops.iter_children(current)
+        except fsops.PathGuardError as exc:
             result.notices.append(
                 notice(
                     "page_dir_unreadable",
@@ -906,7 +906,7 @@ def scan_page_dirs(root: str) -> ScanResult:
             result.skipped.append(relative)
             return
         names = [entry.name for entry in entries]
-        for group in paths.case_collisions(names):
+        for group in fsops.case_collisions(names):
             result.notices.append(
                 notice(
                     "slug_collision",
@@ -914,7 +914,7 @@ def scan_page_dirs(root: str) -> ScanResult:
                     relative or "<root>",
                 )
             )
-        for group in paths.normal_form_conflicts(names):
+        for group in fsops.normal_form_conflicts(names):
             result.notices.append(
                 notice(
                     "unicode_normalization_conflict",
@@ -923,24 +923,24 @@ def scan_page_dirs(root: str) -> ScanResult:
                 )
             )
         for entry in entries:
-            child_relative = paths.join_relative(relative, entry.name)
+            child_relative = fsops.join_relative(relative, entry.name)
             if entry.name.startswith("."):
                 continue  # .wiki / .stage-* / .DS_Store 等控制与临时条目
             if entry.name == FILES_DIR:
                 continue  # files/ 是附属文件区，绝不当作 Page
             if entry.is_dir(follow_symlinks=False):
-                tag = paths.reparse_tag(entry.path)
+                tag = fsops.reparse_tag(entry.path)
                 if tag:
                     result.skipped.append(child_relative)
                     result.notices.append(
                         notice(
                             "page_dir_unscanned",
-                            f"目录是重解析点（{paths.describe_reparse(tag)}），扫描不展开：{child_relative}",
+                            f"目录是重解析点（{fsops.describe_reparse(tag)}），扫描不展开：{child_relative}",
                             child_relative,
                         )
                     )
                     continue
-                if not paths.SLUG_RE.match(entry.name):
+                if not fsops.SLUG_RE.match(entry.name):
                     result.notices.append(
                         notice(
                             "slug_not_conforming",
@@ -993,11 +993,11 @@ def assign_page_paths(
             _assert_safe_relative(known_rel, page_id)
             candidate = posixpath.basename(known_rel)
         else:
-            candidate = paths.slugify_title(record.title) or paths.fallback_slug(page_id)
+            candidate = fsops.slugify_title(record.title) or fsops.fallback_slug(page_id)
         try:
-            paths.check_entry_name(candidate)
-        except paths.PathGuardError:
-            candidate = paths.fallback_slug(page_id)
+            fsops.check_entry_name(candidate)
+        except fsops.PathGuardError:
+            candidate = fsops.fallback_slug(page_id)
         occupied = {item.casefold() for item in used}
         if candidate.casefold() in occupied:
             stem, dot, ext = candidate.rpartition(".")
@@ -1018,13 +1018,13 @@ def assign_page_paths(
         used: list[str] = []
         for child in children(model, page_id):
             name = choose_name(child.page_id, used)
-            place(child.page_id, paths.join_relative(relative, name))
+            place(child.page_id, fsops.join_relative(relative, name))
 
     place(root_id, "")
     for page_id in model.pages:
         if page_id not in assigned:  # 不可达页也要有落点，否则 save 会静默丢页
-            base = paths.slugify_title(model.pages[page_id].title) or paths.fallback_slug(page_id)
-            assigned[page_id] = paths.join_relative("orphans", base)
+            base = fsops.slugify_title(model.pages[page_id].title) or fsops.fallback_slug(page_id)
+            assigned[page_id] = fsops.join_relative("orphans", base)
     return assigned
 
 
@@ -1034,8 +1034,8 @@ def _assert_safe_relative(relative: str, page_id: str) -> None:
             "invalid_tree", "invalid_page_path", f"非根页不能落在 Space 根：{page_id}", subject=page_id
         )
     try:
-        paths.logical_parts(relative)
-    except paths.PathGuardError as exc:
+        fsops.logical_parts(relative)
+    except fsops.PathGuardError as exc:
         raise StructureError(
             "invalid_tree", "invalid_page_path", f"页面路径不安全：{relative!r}（{exc.code}）", subject=page_id
         ) from exc
@@ -1049,9 +1049,9 @@ def safe_file_name(filename: str, taken: Iterable[str]) -> str:
     if not dot:
         stem, suffix = raw, ""
     try:
-        paths.check_entry_name(raw)
+        fsops.check_entry_name(raw)
         candidate = raw
-    except paths.PathGuardError:
+    except fsops.PathGuardError:
         cleaned = "".join(
             char if (char.isascii() and (char.isalnum() or char in "-_.")) else "-" for char in raw
         ).strip("-.")
@@ -1059,8 +1059,8 @@ def safe_file_name(filename: str, taken: Iterable[str]) -> str:
         if "." not in candidate and suffix:
             candidate = f"{candidate}.{suffix}"
         try:
-            paths.check_entry_name(candidate)
-        except paths.PathGuardError:
+            fsops.check_entry_name(candidate)
+        except fsops.PathGuardError:
             candidate = "file"
     occupied = {item.casefold() for item in taken}
     if candidate.casefold() not in occupied:
@@ -1143,7 +1143,7 @@ def render_space(
             )
             payload = (file_bytes or {}).get(file_id)
             if payload is not None:
-                outputs[paths.join_relative(files_dir_rel(relative), relative_file)] = payload
+                outputs[fsops.join_relative(files_dir_rel(relative), relative_file)] = payload
         outputs[manifest_rel(relative)] = dump_json(
             {"schema": FILES_SCHEMA, "files": [item.to_dict() for item in entries]}
         )
@@ -1184,8 +1184,8 @@ def _file_relative_name(record: FileRecord, taken: Sequence[str]) -> str:
         if not tail:
             continue
         try:
-            paths.logical_parts(tail)
-        except paths.PathGuardError as exc:
+            fsops.logical_parts(tail)
+        except fsops.PathGuardError as exc:
             raise StructureError(
                 "invalid_tree",
                 "file_path_escape",
@@ -1202,14 +1202,14 @@ def _ensure_trailing_newline(text: str) -> str:
 
 
 def space_relative_file_path(page_rel: str, name: str) -> str:
-    return paths.join_relative(files_dir_rel(page_rel), name)
+    return fsops.join_relative(files_dir_rel(page_rel), name)
 
 
 def _exists(root: str, relative: str) -> bool:
     try:
-        paths.resolve_inside(root, relative)
-    except paths.PathGuardError as exc:
-        if exc.code == paths.E_PATH_MISSING:
+        fsops.resolve_inside(root, relative)
+    except fsops.PathGuardError as exc:
+        if exc.code == fsops.E_PATH_MISSING:
             return False
         # 其他拒绝（末段是链接、名字非法…）都不能当「不存在」：往上抛，让 backend 报结构错误
         raise StructureError(

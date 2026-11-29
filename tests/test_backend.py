@@ -19,7 +19,7 @@ import pytest
 import fsfix
 from arca_wiki.adapters.filesystem import backend as B
 from arca_wiki.adapters.filesystem import layout as L
-from arca_wiki.adapters.filesystem import paths as P
+from arca_wiki import fsops as P
 from arca_wiki.adapters.filesystem.errors import AdapterRejected
 from arca_wiki.core.content import ast
 from arca_wiki.core.space import commands as cmds

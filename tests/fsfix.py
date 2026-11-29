@@ -85,7 +85,7 @@ def rmtree_force(path: Path | str) -> None:
 
     import shutil
 
-    from arca_wiki.adapters.filesystem import paths as _paths
+    from arca_wiki import fsops as _paths
 
     shutil.rmtree(_paths.to_api_path(str(path)), ignore_errors=True)
 

@@ -1,4 +1,11 @@
-"""四段式路径防护（`tech-deep-dive.md` §3.3 实测版的落地）。
+"""文件系统内核：四段式路径防护 + 受管写原语（`tech-deep-dive.md` §3.3 实测版的落地）。
+
+**位置说明（P1.4 结构调整）**：本模块原为 `arca_wiki/adapters/filesystem/paths.py`。
+P1.4 的 store 层（CAS 对象池 / 追加式账本 / pins / trash）需要同一套防护，而架构铁律
+禁止 `store` import `adapters`、也禁止 `adapters` import `store`——唯一能让两侧共用
+且不破坏依赖方向的位置是 **core 之上的共享内核** `arca_wiki/fsops.py`。
+依赖方向：`core`（零 I/O）← `fsops`（宿主原语 + 防护）← `adapters` / `store`。
+登记见 `docs/deviations-core.md` P14-1。
 
 为什么不是一句 `is_relative_to(root.resolve())`：实测（本机 Win11，`LongPathsEnabled=0`）
 显示那条老写法覆盖 junction/symlink/`..`/绝对路径/UNC，但**漏硬链接、漏 TOCTOU、
@@ -38,7 +45,7 @@ import secrets
 import stat as stat_module
 import unicodedata
 from dataclasses import dataclass
-from typing import Iterable, Sequence
+from typing import BinaryIO, Iterable, Sequence
 
 # ---------------------------------------------------------------------------
 # 错误码（与 tech-deep-dive §3.3.6 的建议码表一致，P1.6 映射为 forge 错误码）
@@ -733,3 +740,112 @@ def iter_children(path: str) -> Sequence[os.DirEntry]:
     except OSError as exc:
         raise PathGuardError(E_PATH_MISSING, f"目录不可读：{path}（{exc}）", path) from exc
     return sorted(entries, key=lambda entry: entry.name)
+
+
+# ---------------------------------------------------------------------------
+# P1.4 追加：store 需要的宿主原语（账本追加 / 尾修复 / trash 流转 / 目录原语）
+#
+# 这些**不是**路径防护的一部分，只是「受管层唯一的宿主入口」——store 不直接 import os
+# 也能完成追加、截尾、删文件。所有函数都走 `to_api_path`（长路径 `\\?\`）。
+# ---------------------------------------------------------------------------
+
+
+def ensure_dir(path: str) -> str:
+    """建目录（含中间层），返回 API 路径。"""
+
+    try:
+        os.makedirs(to_api_path(path), exist_ok=True)
+    except OSError as exc:
+        raise PathGuardError(E_PATH_INVALID, f"目录不可建：{path}（{exc}）", path) from exc
+    return to_api_path(path)
+
+
+def append_bytes(path: str, data: bytes) -> int:
+    r"""以 `O_APPEND` 追加字节，`fsync` 后返回写入长度。
+
+    语义约定（store 账本依赖，见 `docs/store-crash-semantics.md`）：
+
+    - `O_APPEND` 保证每次写入落在文件当前末尾（单写者前提下不会覆盖既有字节）；
+    - 单次 `os.write` 只保证「写多少算多少」——崩溃可能留下**半行**，读侧按行容错
+      （未以换行结尾的尾段不算有效记录）；
+    - 不做目录 `fsync`：Windows 打不开目录句柄（实测 `PermissionError`），目录项持久性
+      只能依赖 NTFS 元数据日志，本层不承诺掉电后目录项一定落盘。
+    """
+
+    api = to_api_path(path)
+    fd = os.open(api, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o666)
+    try:
+        total = 0
+        view = memoryview(data)
+        while total < len(data):
+            written = os.write(fd, view[total:])
+            if written <= 0:  # pragma: no cover - 宿主异常
+                raise PathGuardError(E_PATH_INVALID, f"追加写入返回 {written}：{path}", path)
+            total += written
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return total
+
+
+def truncate_file(path: str, size: int) -> int:
+    """把文件截到 `size` 字节（账本修复半行尾段用；不用于改写有效历史）。"""
+
+    api = to_api_path(path)
+    try:
+        os.truncate(api, size)
+    except OSError as exc:
+        raise PathGuardError(E_PATH_INVALID, f"截断失败：{path}（{exc}）", path) from exc
+    return size
+
+
+def remove_file(path: str) -> None:
+    """删除单个文件（不存在视为已达成目标）。"""
+
+    try:
+        os.unlink(to_api_path(path))
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise PathGuardError(E_PATH_INVALID, f"删除失败：{path}（{exc}）", path) from exc
+
+
+def remove_tree(path: str) -> None:
+    r"""递归删除目录（`purge` 用；长路径必须加 `\\?\`，见 `fsfix.rmtree_force`）。"""
+
+    import shutil
+
+    api = to_api_path(path)
+    if not os.path.exists(api):
+        return
+    try:
+        shutil.rmtree(api)
+    except OSError as exc:
+        raise PathGuardError(E_PATH_INVALID, f"目录删除失败：{path}（{exc}）", path) from exc
+
+
+def open_staging(directory: str, *, prefix: str = ".stage") -> tuple[str, "BinaryIO"]:
+    r"""在 `directory` 内开一个独占暂存文件，返回 `(路径, 二进制写句柄)`。
+
+    暂存**必须与最终目标同目录/同卷**：跨卷 `os.replace` 实测 `errno=18`（EXDEV）。
+    调用方负责 `finish_staging()`（flush + fsync + close）后再 `publish_staged()`。
+    """
+
+    ensure_dir(directory)
+    name = f"{prefix}-{os.getpid()}-{secrets.token_hex(6)}"
+    path = os.path.join(directory, name)
+    try:
+        handle = open(to_api_path(path), "xb")
+    except OSError as exc:
+        raise PathGuardError(E_PATH_INVALID, f"暂存文件不可建：{path}（{exc}）", path) from exc
+    return path, handle
+
+
+def finish_staging(handle: "BinaryIO") -> None:
+    """flush + fsync + close（Windows 上只 fsync 文件句柄，不 fsync 目录）。"""
+
+    try:
+        handle.flush()
+        os.fsync(handle.fileno())
+    finally:
+        handle.close()

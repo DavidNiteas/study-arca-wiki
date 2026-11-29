@@ -38,7 +38,7 @@ from .consistency import (
     WriteWindow,
 )
 from .errors import AdapterRejected, LoadResult, Notice, SaveResult, StructureError
-from .paths import PathGuardError
+from ...fsops import PathGuardError
 
 __all__ = [
     "ADAPTER_KIND",

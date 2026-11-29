@@ -16,7 +16,7 @@ import sys
 import pytest
 
 import fsfix
-from arca_wiki.adapters.filesystem import paths as P
+from arca_wiki import fsops as P
 
 WINDOWS = sys.platform == "win32"
 
@@ -497,7 +497,14 @@ def test_f18_no_directory_fsync_in_implementation():
     assert "O_DIRECTORY" not in source
     assert "fsync(" in source  # 只 fsync 文件句柄
     fsync_lines = [line for line in source.splitlines() if "fsync(" in line and not line.strip().startswith("#")]
-    assert all("handle.fileno()" in line for line in fsync_lines if "os.fsync" in line)
+    # P1.4 追加了 `append_bytes`：它 fsync 的是**已打开的文件 fd**（`os.fsync(fd)`），
+    # 与 `handle.fileno()` 同类；被禁的是「对目录 fsync」，这条断言继续守住它。
+    assert all(
+        ("handle.fileno()" in line) or ("os.fsync(fd)" in line)
+        for line in fsync_lines
+        if "os.fsync" in line
+    )
+    assert "fsync(os.open" not in source
 
 
 # ---------------------------------------------------------------------------

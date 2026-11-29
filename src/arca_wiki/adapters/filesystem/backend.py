@@ -33,7 +33,8 @@ from ...core.content.relation import KIND_FILE, KIND_PAGE, parse_reference
 from ...core.errors import Violation
 from ...core.space import model as space_model
 from ...core.space.invariants import validate_space
-from . import consistency, layout, paths
+from ... import fsops
+from . import consistency, layout
 from .errors import (
     STATUS_INDETERMINATE,
     WRITE_INDETERMINATE,
@@ -179,14 +180,14 @@ class AdapterCapability:
 def inspect(space_ref: str) -> AdapterCapability:
     """声明本后端在**这个卷/这个目录**上的实际能力（不夸大）。"""
 
-    root = paths.strip_long_prefix(str(space_ref))
-    exists = os.path.isdir(paths.to_api_path(root))
+    root = fsops.strip_long_prefix(str(space_ref))
+    exists = os.path.isdir(fsops.to_api_path(root))
     has_meta = False
     if exists:
         try:
             layout.read_space_meta(root)
             has_meta = True
-        except (StructureError, paths.PathGuardError):
+        except (StructureError, fsops.PathGuardError):
             has_meta = False
     return AdapterCapability(
         space_ref=root,
@@ -200,9 +201,9 @@ def inspect(space_ref: str) -> AdapterCapability:
             "单文件 os.replace（同卷）；整树不支持原子切换，外部文件浏览器可见中间态（契约 §12.2）"
         ),
         byte_limits={
-            "segment_bytes": paths.SEGMENT_MAX_BYTES,
-            "path_soft_chars": paths.PATH_SOFT_LIMIT,
-            "path_hard_chars": paths.PATH_HARD_LIMIT,
+            "segment_bytes": fsops.SEGMENT_MAX_BYTES,
+            "path_soft_chars": fsops.PATH_SOFT_LIMIT,
+            "path_hard_chars": fsops.PATH_HARD_LIMIT,
             "long_path_prefix": True,
             "file_bytes": None,
         },
@@ -266,7 +267,7 @@ def load_space(
 ) -> LoadResult:
     """扫描整棵树 → `LoadResult`。**默认只读**（契约 §12.1：「扫描默认只读」）。"""
 
-    space_ref = paths.strip_long_prefix(str(root))
+    space_ref = fsops.strip_long_prefix(str(root))
     if tracker is None:
         tracker = consistency.ConsistencyTracker(
             space_ref, trusted_window=bool(trusted_window)
@@ -567,10 +568,10 @@ def _build_file_records(
         actual_size = entry.size
         if verify_files:
             try:
-                payload = paths.read_guarded(space_ref, space_rel)
-            except paths.PathGuardError as exc:
+                payload = fsops.read_guarded(space_ref, space_rel)
+            except fsops.PathGuardError as exc:
                 code = (
-                    "file_missing" if exc.code == paths.E_PATH_MISSING else "file_bytes_unavailable"
+                    "file_missing" if exc.code == fsops.E_PATH_MISSING else "file_bytes_unavailable"
                 )
                 violations.append(
                     violation(
@@ -609,8 +610,8 @@ def _build_file_records(
     files_dir = layout.files_dir_rel(page_rel)
     if _dir_exists(space_ref, files_dir):
         try:
-            children = paths.iter_children(os.path.join(space_ref, files_dir))
-        except paths.PathGuardError:
+            children = fsops.iter_children(os.path.join(space_ref, files_dir))
+        except fsops.PathGuardError:
             children = []
         for entry in children:
             if entry.name == layout.FILES_MANIFEST_NAME or entry.name.startswith("."):
@@ -630,8 +631,8 @@ def _build_file_records(
 
 def _dir_exists(root: str, relative: str) -> bool:
     try:
-        paths.resolve_inside(root, relative, expect="dir")
-    except paths.PathGuardError:
+        fsops.resolve_inside(root, relative, expect="dir")
+    except fsops.PathGuardError:
         return False
     return True
 
@@ -654,7 +655,7 @@ def _page_revision(
         digest.update(str(content).encode("utf-8"))
     try:
         entries, _ = layout.read_manifest(space_ref, page_rel)
-    except (StructureError, paths.PathGuardError):
+    except (StructureError, fsops.PathGuardError):
         entries = ()
     for entry in entries:
         digest.update(b"\0")
@@ -812,7 +813,7 @@ def save_space(
             hints=("若要条件写，需要独占窗口保证（卷级快照/事务后端）；本批返回 capability_unsupported",),
         )
 
-    space_ref = paths.strip_long_prefix(str(root))
+    space_ref = fsops.strip_long_prefix(str(root))
     tracker = tracker or consistency.ConsistencyTracker(space_ref)
     notices: list[Notice] = []
 
@@ -911,18 +912,18 @@ def _write_publish_breadcrumb(space_ref: str, relative: str, published: Sequence
         }
     )
     try:
-        paths.atomic_write(
+        fsops.atomic_write(
             os.path.join(space_ref, layout.SPACE_DIR, BREADCRUMB_NAME), payload
         )
-    except (paths.PathGuardError, OSError):
+    except (fsops.PathGuardError, OSError):
         pass  # 面包屑是尽力而为：写不出来不能掩盖真正的失败原因
 
 
 def _read_publish_breadcrumb(space_ref: str) -> dict[str, Any] | None:
     relative = breadcrumb_rel()
     try:
-        raw = paths.read_guarded(space_ref, relative).data
-    except paths.PathGuardError:
+        raw = fsops.read_guarded(space_ref, relative).data
+    except fsops.PathGuardError:
         return None
     try:
         data = json.loads(raw.decode("utf-8"))
@@ -964,11 +965,11 @@ def _breadcrumb_notices(space_ref: str) -> list[Notice]:
 def _clear_publish_breadcrumb(space_ref: str) -> None:
     relative = breadcrumb_rel()
     try:
-        paths.resolve_inside(space_ref, relative, writing=True)
-    except paths.PathGuardError:
+        fsops.resolve_inside(space_ref, relative, writing=True)
+    except fsops.PathGuardError:
         return
     try:
-        os.unlink(paths.to_api_path(os.path.join(space_ref, layout.SPACE_DIR, BREADCRUMB_NAME)))
+        os.unlink(fsops.to_api_path(os.path.join(space_ref, layout.SPACE_DIR, BREADCRUMB_NAME)))
     except OSError:  # pragma: no cover - 清不掉不影响正确性
         pass
 
@@ -996,8 +997,8 @@ def _manual_projection_archives(
         if body_rel not in outputs:
             continue  # 本次不写该页投影（理论上不会发生，防御用）
         try:
-            existing = paths.read_guarded(space_ref, body_rel).data
-        except paths.PathGuardError:
+            existing = fsops.read_guarded(space_ref, body_rel).data
+        except fsops.PathGuardError:
             continue  # 没有投影文件（可选）或读不到 → 无可归档
         # 与 load 侧**同一份**判定：decode_text（LF 归一）+ layout.projection_matches（strip）
         try:
@@ -1010,8 +1011,8 @@ def _manual_projection_archives(
             continue  # 空投影没有任何人工内容可保存，直接按投影覆盖
         archive_rel = layout.manual_archive_rel(relative)
         try:
-            previous = paths.read_guarded(space_ref, archive_rel).data
-        except paths.PathGuardError:
+            previous = fsops.read_guarded(space_ref, archive_rel).data
+        except fsops.PathGuardError:
             previous = None
         if previous is not None and previous != existing:
             notices.append(
@@ -1073,8 +1074,8 @@ def _resolve_blobs(
             if not raw:
                 continue
             try:
-                found = paths.read_guarded(space_ref, raw).data
-            except paths.PathGuardError:
+                found = fsops.read_guarded(space_ref, raw).data
+            except fsops.PathGuardError:
                 continue
             found_sha = hashlib.sha256(found).hexdigest()
             break
@@ -1105,7 +1106,7 @@ def _resolve_blobs(
 
 def _ensure_root(space_ref: str) -> None:
     try:
-        os.makedirs(paths.to_api_path(space_ref), exist_ok=True)
+        os.makedirs(fsops.to_api_path(space_ref), exist_ok=True)
     except OSError as exc:
         raise AdapterRejected("invalid_tree", f"Space 根目录不可建：{space_ref}（{exc}）") from exc
 
@@ -1118,8 +1119,8 @@ def _safe_parts(relative: str) -> tuple[str, ...]:
     """
 
     try:
-        return paths.logical_parts(relative)
-    except paths.PathGuardError as exc:
+        return fsops.logical_parts(relative)
+    except fsops.PathGuardError as exc:
         raise AdapterRejected(
             "invalid_tree",
             f"产物路径非法（{exc.code}）：{relative!r}（不得含 '..' 或逃逸 Space）",
@@ -1138,17 +1139,17 @@ def _stage_all(space_ref: str, stage_dir: str, outputs: Mapping[str, bytes]) -> 
     for relative in sorted(outputs, key=_publish_key):
         parts = _safe_parts(relative)
         try:
-            paths.resolve_inside(
+            fsops.resolve_inside(
                 space_ref, relative, writing=True, expect="any", may_be_missing=True
             )
-        except paths.PathGuardError as exc:
+        except fsops.PathGuardError as exc:
             raise AdapterRejected(
                 "invalid_tree",
                 f"写入路径被防护拒绝（{exc.code}）：{relative}",
                 object_id=relative,
             ) from exc
         target = os.path.join(stage_dir, *parts)
-        staged[relative] = paths.stage_bytes(target, outputs[relative])
+        staged[relative] = fsops.stage_bytes(target, outputs[relative])
     return staged
 
 
@@ -1157,7 +1158,7 @@ def _cleanup_staged(staged: Mapping[str, str]) -> None:
 
     for path in staged.values():
         try:
-            os.unlink(paths.to_api_path(path))
+            os.unlink(fsops.to_api_path(path))
         except OSError:
             continue
 
@@ -1178,8 +1179,8 @@ def _verify_postimages(space_ref: str, outputs: Mapping[str, bytes]) -> list[str
     failures: list[str] = []
     for relative, expected in sorted(outputs.items(), key=lambda item: _publish_key(item[0])):
         try:
-            actual = paths.read_guarded(space_ref, relative).data
-        except paths.PathGuardError as exc:
+            actual = fsops.read_guarded(space_ref, relative).data
+        except fsops.PathGuardError as exc:
             failures.append(f"{relative}: {exc.code}")
             continue
         if actual != expected:
@@ -1199,10 +1200,10 @@ def _publish_all(space_ref: str, staged: Mapping[str, str], outputs: Mapping[str
     for relative in sorted(outputs, key=_publish_key):
         parts = _safe_parts(relative)
         try:
-            paths.resolve_inside(
+            fsops.resolve_inside(
                 space_ref, relative, writing=True, expect="any", may_be_missing=True
             )
-        except paths.PathGuardError as exc:
+        except fsops.PathGuardError as exc:
             raise AdapterRejected(
                 "invalid_tree",
                 f"写入路径被防护拒绝（{exc.code}）：{relative}",
@@ -1214,14 +1215,14 @@ def _publish_all(space_ref: str, staged: Mapping[str, str], outputs: Mapping[str
         target = os.path.join(space_ref, *parts)
         parent = os.path.dirname(target)
         try:
-            os.makedirs(paths.to_api_path(parent), exist_ok=True)
+            os.makedirs(fsops.to_api_path(parent), exist_ok=True)
         except OSError as exc:
             raise AdapterRejected(
                 "invalid_tree", f"页面目录不可建：{parent}（{exc}）"
             ) from exc
         try:
-            paths.publish_staged(staged[relative], target)
-        except paths.PathGuardError as exc:
+            fsops.publish_staged(staged[relative], target)
+        except fsops.PathGuardError as exc:
             _write_publish_breadcrumb(space_ref, relative, published)
             raise AdapterRejected(
                 WRITE_INDETERMINATE,
@@ -1247,7 +1248,7 @@ def _managed_existing(space_ref: str, outputs: Mapping[str, bytes]) -> list[str]
     for page_dir in scan.page_dirs:
         relative = page_dir.relative
         for name in (layout.PAGE_META_NAME, layout.PLAIN_BODY_NAME, layout.RICH_BODY_NAME):
-            candidate = paths.join_relative(relative, name)
+            candidate = fsops.join_relative(relative, name)
             if candidate in known:
                 continue
             if _file_exists(space_ref, candidate):
@@ -1281,14 +1282,14 @@ def _prune(space_ref: str, outputs: Mapping[str, bytes], notices: list[Notice]) 
     removed: list[str] = []
     for relative in _managed_existing(space_ref, outputs):
         try:
-            paths.resolve_inside(space_ref, relative, writing=True)
-        except paths.PathGuardError as exc:
+            fsops.resolve_inside(space_ref, relative, writing=True)
+        except fsops.PathGuardError as exc:
             notices.append(
                 notice("prune_skipped", f"清理被防护拒绝（{exc.code}）：{relative}", relative)
             )
             continue
         try:
-            os.unlink(paths.to_api_path(os.path.join(space_ref, relative.replace("/", os.sep))))
+            os.unlink(fsops.to_api_path(os.path.join(space_ref, relative.replace("/", os.sep))))
             removed.append(relative)
         except OSError as exc:
             notices.append(notice("prune_failed", f"清理失败（{exc}）：{relative}", relative))
@@ -1315,7 +1316,7 @@ def _prune_empty_dirs(
     """
 
     keep = {
-        paths.join_relative(*relative.split("/")[: -1]) for relative in outputs if "/" in relative
+        fsops.join_relative(*relative.split("/")[: -1]) for relative in outputs if "/" in relative
     }
     candidates: list[str] = []
     for relative in removed_files:
@@ -1329,13 +1330,13 @@ def _prune_empty_dirs(
         if relative in keep:
             continue
         try:
-            paths.resolve_inside(space_ref, relative, writing=True, expect="dir")
-        except paths.PathGuardError as exc:
+            fsops.resolve_inside(space_ref, relative, writing=True, expect="dir")
+        except fsops.PathGuardError as exc:
             notices.append(
                 notice("prune_skipped", f"目录清理被防护拒绝（{exc.code}）：{relative}", relative)
             )
             continue
-        directory = paths.to_api_path(os.path.join(space_ref, *relative.split("/")))
+        directory = fsops.to_api_path(os.path.join(space_ref, *relative.split("/")))
         try:
             entries = os.listdir(directory)
         except OSError as exc:
@@ -1360,8 +1361,8 @@ def _prune_empty_dirs(
 
 def _file_exists(space_ref: str, relative: str) -> bool:
     try:
-        paths.resolve_inside(space_ref, relative)
-    except paths.PathGuardError:
+        fsops.resolve_inside(space_ref, relative)
+    except fsops.PathGuardError:
         return False
     return True
 
@@ -1372,7 +1373,7 @@ def _file_exists(space_ref: str, relative: str) -> bool:
 
 
 def space_meta_of(root: str) -> layout.SpaceMeta:
-    return layout.read_space_meta(paths.strip_long_prefix(str(root)))
+    return layout.read_space_meta(fsops.strip_long_prefix(str(root)))
 
 
 def init_space(root: str, *, space_id: str, root_page_id: str) -> layout.SpaceMeta:
@@ -1381,7 +1382,7 @@ def init_space(root: str, *, space_id: str, root_page_id: str) -> layout.SpaceMe
     契约 §2：空正文也要有权威表示（空 `index.md`），根目录同时是挂载点与根 Page。
     """
 
-    space_ref = paths.strip_long_prefix(str(root))
+    space_ref = fsops.strip_long_prefix(str(root))
     _ensure_root(space_ref)
     meta = layout.SpaceMeta(space_id=space_id, root_page_id=root_page_id)
     payloads = {
@@ -1392,7 +1393,7 @@ def init_space(root: str, *, space_id: str, root_page_id: str) -> layout.SpaceMe
         layout.plain_body_rel(""): b"",
     }
     for relative, data in payloads.items():
-        paths.write_guarded(space_ref, relative, data)
+        fsops.write_guarded(space_ref, relative, data)
     return meta
 
 
