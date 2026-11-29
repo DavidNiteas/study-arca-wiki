@@ -640,6 +640,7 @@ def apply_command(
             or (None if command.locations else "物理位置由 Backend 落地后回填"),
             source_page_id=existing.source_page_id if existing else None,
             source_revision=existing.source_revision if existing else None,
+            projected=existing.projected if existing else False,
         )
         _reject_violations(validate_file(record), object_id=file_id)
 
@@ -689,6 +690,7 @@ def apply_command(
             locations_note=record.locations_note,
             source_page_id=record.source_page_id,
             source_revision=record.source_revision,
+            projected=record.projected,
         )
         updated_old = _with_revision(old_owner, revisions.next(), file_ids=tuple(old_ids))
         updated_new = _with_revision(new_owner, revisions.next(), file_ids=tuple(new_ids))

@@ -730,3 +730,47 @@ def test_uploaded_file_is_not_marked_projected():
     model, file_id = _space_with_file()
     assert model.files[file_id].projected is False
     assert "projected" not in model.files[file_id].to_dict()
+
+
+# ---------------------------------------------------------------------------
+# 核销轮 N1：projected 必须在文件更新/移交路径上存活（重建 FileRecord 时承接）
+# ---------------------------------------------------------------------------
+
+
+def test_projected_survives_put_file_update():
+    model = fx.judgment_start()
+    model, receipt = apply(model, cmds.ProjectPage(page_id="page_b", format="markdown"))
+    file_id = receipt.affected["files"][0]
+    assert model.files[file_id].projected is True
+
+    updated, _ = apply(
+        model,
+        cmds.PutFile(
+            owner_page_id="page_b",
+            file_id=file_id,
+            filename="rebuild.md",
+            media_type="text/markdown",
+            size=7,
+            sha256=fx.SHA_ALT,
+        ),
+    )
+    record = updated.files[file_id]
+    assert record.projected is True, "更新字节不得把投影标记丢掉"
+    assert record.source_page_id == "page_b"
+    assert record.sha256 == fx.SHA_ALT
+    assert updated.pages["page_b"].file_ids == (file_id,)
+
+
+def test_projected_survives_transfer_file():
+    model = fx.judgment_start()
+    model, receipt = apply(model, cmds.ProjectPage(page_id="page_b", format="markdown"))
+    file_id = receipt.affected["files"][0]
+    assert model.pages["page_b"].file_ids == (file_id,)
+
+    moved, _ = apply(model, cmds.TransferFile(file_id=file_id, new_owner_page_id="page_c"))
+    record = moved.files[file_id]
+    assert record.projected is True, "移交不得把投影标记丢掉"
+    assert record.owner_page_id == "page_c"
+    assert moved.pages["page_c"].file_ids == (file_id,)  # 新 owner 列出它
+    assert moved.pages["page_b"].file_ids == ()
+    assert is_valid_space(moved)
