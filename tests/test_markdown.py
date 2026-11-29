@@ -287,3 +287,62 @@ def test_special_characters_survive_roundtrip():
     projected = ast.to_markdown(result.document).text
     again = ast.convert_markdown(projected)
     assert again.document == result.document
+
+
+# ---------------------------------------------------------------------------
+# 终修轮 C5：声明外语法必须显式降级（否则 lossless 撒谎）
+# 复现记录：修前 7 种语法 degradations 全为空、lossless=True。
+# ---------------------------------------------------------------------------
+
+
+def _degradation_text(result: ast.ConversionResult) -> str:
+    return "\n".join(f"{item.kind}: {item.detail}" for item in result.degradations)
+
+
+def test_task_list_syntax_is_degraded():
+    result = ast.convert_markdown("- [ ] 未完成\n- [x] 完成")
+    assert "task_list" in kinds(result)
+    assert result.lossless is False
+    assert "[ ]" in _degradation_text(result)
+
+
+def test_footnote_definition_is_degraded():
+    result = ast.convert_markdown("正文[^1]\n\n[^1]: 脚注内容")
+    assert "footnote" in kinds(result)
+    assert result.lossless is False
+    assert "[^1]" in _degradation_text(result)
+
+
+def test_frontmatter_block_is_degraded():
+    result = ast.convert_markdown("---\ntitle: 文档\nupdated: 2026-01-01\n---\n\n正文")
+    assert "frontmatter" in kinds(result)
+    assert result.lossless is False
+    assert "title:" in _degradation_text(result)
+
+
+def test_block_math_is_degraded():
+    result = ast.convert_markdown("$$\nG_{mol} = x\n$$")
+    assert "block_math" in kinds(result)
+    assert result.lossless is False
+    assert "$$" in _degradation_text(result)
+
+
+def test_setext_heading_is_degraded():
+    result = ast.convert_markdown("标题文字\n===")
+    assert "setext_heading" in kinds(result)
+    assert result.lossless is False
+    assert "===" in _degradation_text(result)
+
+
+def test_indented_code_block_is_degraded():
+    result = ast.convert_markdown("    code line")
+    assert "indented_code" in kinds(result)
+    assert result.lossless is False
+    assert "code line" in _degradation_text(result)
+
+
+def test_reference_style_link_is_degraded():
+    result = ast.convert_markdown("见 [文档][ref]\n\n[ref]: https://example.com")
+    assert "reference_link" in kinds(result)
+    assert result.lossless is False
+    assert "[ref]" in _degradation_text(result)

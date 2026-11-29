@@ -768,6 +768,14 @@ _HTML_RE = re.compile(r"</?[A-Za-z][^>]*>|<!--.*?-->")
 _MATH_RE = re.compile(r"\$[^$\n]+\$")
 _TABLE_DELIM_CELL_RE = re.compile(r"^:?-+:?$")
 
+#: 声明外语法（终修轮 C5）：命中即降级，原文进 Degradation.detail
+_SETEXT_UNDERLINE_RE = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
+_FOOTNOTE_DEF_RE = re.compile(r"^ {0,3}\[\^([^\]]+)\]:[ \t]*(.*)$")
+_FOOTNOTE_REF_RE = re.compile(r"\[\^[^\]]+\]")
+_REF_DEF_RE = re.compile(r"^ {0,3}\[([^\[\]^][^\]]*)\]:[ \t]*(\S.*)$")
+_REFERENCE_LINK_RE = re.compile(r"\[[^\[\]]*\]\[[^\[\]]*\]")
+_TASK_ITEM_RE = re.compile(r"^\[[ xX]\](?:[ \t]|$)")
+
 _ESCAPABLE = set("\\`*_{}[]()#+-.!|~<>")
 
 #: 声明支持的链接协议（其余进 diagnostics）
@@ -788,6 +796,12 @@ def _is_table_delimiter(line: str) -> bool:
         return False
     cells = _split_row(line)
     return bool(cells) and all(_TABLE_DELIM_CELL_RE.match(cell) for cell in cells)
+
+
+def _is_indented(line: str) -> bool:
+    """缩进代码块的判定：≥4 空格或制表符起头。"""
+
+    return len(line) - len(line.lstrip(" \t")) >= 4
 
 
 class _Parser:
@@ -826,6 +840,13 @@ class _Parser:
                 index = self._parse_code_fence(lines, index, fence, blocks, base_line)
                 continue
 
+            # YAML frontmatter（只在文档最开头；声明外语法 → 降级 + 原文保留）
+            if base_line == 0 and index == 0 and raw.strip() in ("---", "+++"):
+                consumed = self._parse_frontmatter(lines, index, blocks, lineno)
+                if consumed:
+                    index = consumed
+                    continue
+
             # ATX 标题
             heading = _HEADING_RE.match(raw)
             if heading:
@@ -835,6 +856,11 @@ class _Parser:
                     Heading(level=level, inlines=self.parse_inlines(content, lineno), block_id=self._next_id())
                 )
                 index += 1
+                continue
+
+            # 缩进代码块（4 空格 / 制表符）：声明外语法 → 降级为 Code，原文进 detail
+            if _is_indented(raw):
+                index = self._parse_indented_code(lines, index, blocks, lineno)
                 continue
 
             # 分隔线
@@ -894,9 +920,122 @@ class _Parser:
                 index += 1
                 continue
 
+            # 脚注定义（先于引用式链接定义判定：[^1]: 两者都匹配）
+            footnote_def = _FOOTNOTE_DEF_RE.match(raw)
+            if footnote_def:
+                self._degrade(
+                    "footnote",
+                    f"脚注定义不在无损子集内：{raw.strip()}（脚注 {footnote_def.group(1)!r}）",
+                    lineno,
+                )
+                blocks.append(self._raw_paragraph([raw]))
+                index += 1
+                continue
+
+            # 引用式链接定义
+            ref_def = _REF_DEF_RE.match(raw)
+            if ref_def:
+                self._degrade(
+                    "reference_link",
+                    f"引用式链接定义不在无损子集内：{raw.strip()}（标签 {ref_def.group(1)!r}）",
+                    lineno,
+                )
+                blocks.append(self._raw_paragraph([raw]))
+                index += 1
+                continue
+
+            # 块级数学 $$ … $$
+            if raw.lstrip().startswith("$$"):
+                index = self._parse_block_math(lines, index, blocks, lineno)
+                continue
+
             # 段落
             index = self._parse_paragraph(lines, index, blocks, base_line)
         return tuple(blocks)
+
+    # -- 声明外语法的降级解析（终修轮 C5） --------------------------------
+    def _raw_paragraph(self, raw_lines: Sequence[str]) -> Paragraph:
+        """原文照旧留在正文里（按 HardBreak 分行），供降级语法使用。"""
+
+        inlines: list[Inline] = []
+        for offset, text in enumerate(raw_lines):
+            if offset:
+                inlines.append(HardBreak())
+            inlines.append(Text(text=text.strip()))
+        return Paragraph(inlines=tuple(inlines), block_id=self._next_id())
+
+    def _parse_frontmatter(
+        self, lines: Sequence[str], index: int, blocks: list[Block], lineno: int
+    ) -> int:
+        opener = lines[index].strip()
+        closer = "---" if opener == "---" else "+++"
+        end: int | None = None
+        for cursor in range(index + 1, min(len(lines), index + 64)):
+            if lines[cursor].strip() in (closer, "..."):
+                end = cursor
+                break
+        if end is None:
+            return 0  # 没有闭合行：按分隔线/原文处理，不猜
+        body = [line for line in lines[index + 1 : end] if line.strip()]
+        # 只有整块都像 YAML/TOML 键值行时才认定为 frontmatter，避免误吞正文
+        looks_like_meta = bool(body) and all(
+            ":" in line or line.lstrip().startswith(("-", "#", "[")) for line in body
+        )
+        if not looks_like_meta:
+            return 0
+        raw = lines[index : end + 1]
+        self._degrade(
+            "frontmatter",
+            "YAML/TOML frontmatter 不在无损子集内：\n" + "\n".join(raw),
+            lineno,
+        )
+        blocks.append(self._raw_paragraph(raw))
+        return end + 1
+
+    def _parse_indented_code(self, lines: Sequence[str], index: int, blocks: list[Block], lineno: int) -> int:
+        collected: list[str] = []
+        cursor = index
+        while cursor < len(lines):
+            line = lines[cursor]
+            if not line.strip():
+                look = cursor + 1
+                while look < len(lines) and not lines[look].strip():
+                    look += 1
+                if look < len(lines) and _is_indented(lines[look]):
+                    collected.append("")
+                    cursor += 1
+                    continue
+                break
+            if not _is_indented(line):
+                break
+            collected.append(line[4:] if line.startswith("    ") else line.lstrip("\t"))
+            cursor += 1
+        self._degrade(
+            "indented_code",
+            "缩进代码块（4 空格/制表符）不在无损子集内：" + (collected[0] if collected else ""),
+            lineno,
+        )
+        blocks.append(Code(language=None, text="\n".join(collected), block_id=self._next_id()))
+        return cursor
+
+    def _parse_block_math(self, lines: Sequence[str], index: int, blocks: list[Block], lineno: int) -> int:
+        raw_lines = [lines[index]]
+        cursor = index + 1
+        single_line = lines[index].strip().endswith("$$") and len(lines[index].strip()) > 2
+        if not single_line:
+            while cursor < len(lines):
+                raw_lines.append(lines[cursor])
+                if lines[cursor].strip().endswith("$$"):
+                    cursor += 1
+                    break
+                cursor += 1
+        self._degrade(
+            "block_math",
+            "块级数学（$$ … $$）不在无损子集内：\n" + "\n".join(raw_lines),
+            lineno,
+        )
+        blocks.append(self._raw_paragraph(raw_lines))
+        return cursor
 
     def _parse_code_fence(
         self,
@@ -1006,6 +1145,14 @@ class _Parser:
                 )
                 break
             first_line = match.group(4)
+            item_lineno = base_line + cursor + 1
+            # 任务列表复选框：声明外语法 → 降级（原文仍留在列表项文本里，终修轮 C5）
+            if _TASK_ITEM_RE.match(first_line):
+                self._degrade(
+                    "task_list",
+                    f"任务列表复选框不在无损子集内：{first_line}",
+                    item_lineno,
+                )
             cursor += 1
             content_lines = [first_line]
             while cursor < len(lines):
@@ -1064,11 +1211,34 @@ class _Parser:
             line = lines[cursor]
             if not line.strip():
                 break
+            # setext 标题下划线（=== / ---）单独成行：声明外语法，就地转标题并降级（终修轮 C5）
+            if collected and _SETEXT_UNDERLINE_RE.match(line):
+                break
             if collected and self._starts_block(lines, cursor):
                 break
             collected.append(line.strip())
             cursor += 1
-        inlines: list[Inline] = []
+
+        if collected and cursor < len(lines):
+            underline = _SETEXT_UNDERLINE_RE.match(lines[cursor])
+            if underline:
+                marks = underline.group(1)
+                level = 1 if marks.startswith("=") else 2
+                raw = "\n".join(collected) + "\n" + lines[cursor]
+                self._degrade(
+                    "setext_heading",
+                    f"setext 标题不在无损子集内（已按 level {level} 标题识别）：\n{raw}",
+                    first_lineno,
+                )
+                inlines: list[Inline] = []
+                for offset, text in enumerate(collected):
+                    if offset:
+                        inlines.append(HardBreak())
+                    inlines.extend(self.parse_inlines(text, first_lineno + offset))
+                blocks.append(Heading(level=level, inlines=tuple(inlines), block_id=self._next_id()))
+                return cursor + 1
+
+        inlines = []
         for offset, text in enumerate(collected):
             if offset:
                 inlines.append(HardBreak())
@@ -1176,6 +1346,26 @@ class _Parser:
                     continue
 
             if char == "[":
+                footnote = _FOOTNOTE_REF_RE.match(text, index)
+                if footnote:
+                    self._degrade(
+                        "footnote",
+                        f"脚注引用不在无损子集内：{footnote.group(0)}",
+                        line,
+                    )
+                    buffer.append(footnote.group(0))
+                    index = footnote.end()
+                    continue
+                reference_link = _REFERENCE_LINK_RE.match(text, index)
+                if reference_link:
+                    self._degrade(
+                        "reference_link",
+                        f"引用式链接不在无损子集内：{reference_link.group(0)}",
+                        line,
+                    )
+                    buffer.append(reference_link.group(0))
+                    index = reference_link.end()
+                    continue
                 match = _LINK_RE.match(text, index)
                 if match:
                     target = match.group(2)
