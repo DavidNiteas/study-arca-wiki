@@ -43,6 +43,7 @@ from arca_wiki.snapshot.canonical import (
 
 ROOT = Path(__file__).resolve().parents[1]
 SNAPSHOT_SRC = ROOT / "src" / "arca_wiki" / "snapshot"
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "rfc8785"
 
 
 # ---------------------------------------------------------------------------
@@ -52,6 +53,91 @@ SNAPSHOT_SRC = ROOT / "src" / "arca_wiki" / "snapshot"
 
 #: RFC 8785 Appendix B 的数组示例（tech-deep-dive §1.3 也引用了同一组输入）
 RFC_APPENDIX_B_ARRAY = [333333333.33333329, 1e30, 4.50, 2e-3, 1e-27]
+
+
+@pytest.mark.parametrize("name", ["arrays", "french", "structures", "unicode", "values", "weird"])
+def test_t1_official_six_vectors(name):
+    """上游官方 6 组向量（`tests/fixtures/rfc8785/`）：**生产 + 预言机**双通过。
+
+    输入是带空白与任意键序的 JSON 文本，期望值是它的 RFC 8785 规范字节（无尾随换行）。
+    """
+
+    raw = (FIXTURES / "input" / f"{name}.json").read_bytes()
+    expected = (FIXTURES / "output" / f"{name}.json").read_bytes()
+    value = json.loads(raw)
+    assert canonical_json(value) == expected
+    assert canonical_json_reference(value) == expected
+
+
+#: RFC 8785 Appendix B 的 IEEE 754 位型 → 规范文本（逐字节取自上游 `test_impl.py`）。
+#: `None` = 非有限值，必须被拒。
+APPENDIX_B_NUMBERS: list[tuple[str, bytes | None]] = [
+    ("0000000000000000", b"0"),
+    ("8000000000000000", b"0"),
+    ("0000000000000001", b"5e-324"),
+    ("8000000000000001", b"-5e-324"),
+    ("7fefffffffffffff", b"1.7976931348623157e+308"),
+    ("ffefffffffffffff", b"-1.7976931348623157e+308"),
+    ("4340000000000000", b"9007199254740992"),
+    ("c340000000000000", b"-9007199254740992"),
+    ("4430000000000000", b"295147905179352830000"),
+    ("7fffffffffffffff", None),
+    ("7ff0000000000000", None),
+    ("44b52d02c7e14af5", b"9.999999999999997e+22"),
+    ("44b52d02c7e14af6", b"1e+23"),
+    ("44b52d02c7e14af7", b"1.0000000000000001e+23"),
+    ("444b1ae4d6e2ef4e", b"999999999999999700000"),
+    ("444b1ae4d6e2ef4f", b"999999999999999900000"),
+    ("444b1ae4d6e2ef50", b"1e+21"),
+    ("3eb0c6f7a0b5ed8c", b"9.999999999999997e-7"),
+    ("3eb0c6f7a0b5ed8d", b"0.000001"),
+    ("41b3de4355555553", b"333333333.3333332"),
+    ("41b3de4355555554", b"333333333.33333325"),
+    ("41b3de4355555555", b"333333333.3333333"),
+    ("41b3de4355555556", b"333333333.3333334"),
+    ("41b3de4355555557", b"333333333.33333343"),
+    ("becbf647612f3696", b"-0.0000033333333333333333"),
+    ("43143ff3c1cb0959", b"1424953923781206.2"),
+]
+
+
+@pytest.mark.parametrize(("hex_ieee", "expected"), APPENDIX_B_NUMBERS)
+def test_t2_appendix_b_ieee754_table(hex_ieee, expected):
+    (value,) = struct.unpack(">d", bytearray.fromhex(hex_ieee))
+    if expected is None:
+        with pytest.raises(CanonicalError):
+            canonical_json(value)
+        with pytest.raises(CanonicalError):
+            canonical_json_reference(value)
+        return
+    assert canonical_json(value) == expected
+    assert canonical_json_reference(value) == expected
+
+
+#: RFC 8785 §3.2.3「Sorting of Object Properties」样本（RFC 正文以 JSON 转义书写，
+#: 逻辑键 = U+1F600 emoji；UTF-16 序下它的前导代理 D83D 排在 `\ufb33` 之前）
+RFC_323_SAMPLE = {
+    "\u20ac": "Euro Sign",
+    "\r": "Carriage Return",
+    "\ufb33": "Hebrew Letter Dalet With Dagesh",
+    "1": "One",
+    "\U0001f600": "Emoji: Grinning Face",
+    "\u0080": "Control",
+    "\u00f6": "Latin Small Letter O With Diaeresis",
+}
+
+
+def test_t3_rfc_323_property_sorting_sample():
+    """RFC §3.2.3 样本：键序按 UTF-16 码元（emoji 排在 `\\ufb33` **之前**）。"""
+
+    expected = (
+        '{"\\r":"Carriage Return","1":"One","\u0080":"Control",'
+        '"\u00f6":"Latin Small Letter O With Diaeresis","\u20ac":"Euro Sign",'
+        '"\U0001f600":"Emoji: Grinning Face",'
+        '"\ufb33":"Hebrew Letter Dalet With Dagesh"}'
+    )
+    assert canonical_json(RFC_323_SAMPLE).decode("utf-8") == expected
+    assert canonical_json_reference(RFC_323_SAMPLE).decode("utf-8") == expected
 
 
 def test_t1_appendix_b_array_serialization():
@@ -280,18 +366,69 @@ def test_x4_idempotent_roundtrip():
     assert canonical_json(loads_checked(first)) == first
 
 
-def test_x5_oracle_agreement_on_random_structures_and_float_boundaries():
-    """1 万随机结构（嵌套 dict/list/整数/浮点边界/字符串）双实现逐字节互验。"""
+def test_x5_oracle_agreement_on_400k_floats():
+    """40 万浮点双实现互验（返修轮从 1 万扩到 40 万，P1-1）。
+
+    30 万个随机 64 位位型（剔除 NaN/Inf）+ 10 万个十进制风格值（1–17 位有效数字，
+    10^-40…10^40），每个值都必须让 `rfc8785` 与手写预言机逐字节一致。
+    """
 
     rng = random.Random(20261129)
+    checked = 0
+    mismatches: list[tuple[float, bytes, bytes]] = []
+
+    def compare(value: float) -> bool:
+        produced = canonical_json(value)
+        expected = canonical_json_reference(value)
+        if produced != expected:
+            mismatches.append((value, produced, expected))
+            return False
+        return True
+
+    bit_patterns = 0
+    while bit_patterns < 300_000:
+        (value,) = struct.unpack("<d", struct.pack("<Q", rng.getrandbits(64)))
+        if value != value or value in (float("inf"), float("-inf")):
+            continue
+        if not compare(value):
+            break
+        checked += 1
+        bit_patterns += 1
+
+    for _ in range(100_000):
+        digits = rng.randint(1, 17)
+        mantissa = rng.randint(0, 10**digits - 1)
+        exponent = rng.randint(-40, 40)
+        value = float(f"{mantissa}e{exponent}") if rng.random() < 0.5 else float(mantissa) * (10.0**exponent)
+        if value != value or value in (float("inf"), float("-inf")):
+            continue
+        if not compare(value):
+            break
+        checked += 1
+
+    assert mismatches == [], mismatches[:1]
+    assert checked >= 400_000, checked
+
+
+def test_x5b_oracle_agreement_on_random_structures_with_pua_keys():
+    """1 万随机结构（嵌套 dict/list/整数/浮点边界/字符串）+ **PUA 键**（P1-1）。
+
+    初审指出 UTF-16 键序覆盖缺口：`U+E000–U+F8FF`（PUA）与 `U+F900–U+FFFF` 都排在
+    非 BMP 字符的**前导代理之后**，正是码点序与 UTF-16 序分歧最大的一段。
+    """
+
+    rng = random.Random(20261130)
     boundary_floats = [
         0.0, -0.0, 1.0, -1.0, 1e-7, 1e-6, 1e20, 1e21, 1e30, 0.002, 4.5,
         5e-324, 1.7976931348623157e308, -1.7976931348623157e308,
         333333333.33333329, 2.0**-1022, 123456789.123456789,
     ]
-    alphabet = ["", "a", "A", "0", "€", "é", "中文", "\U0001f600", "\t", "\n", '"', "\\", "\x00", "\x7f"]
+    alphabet = [
+        "", "a", "A", "0", "€", "é", "中文", "\U0001f600", "\t", "\n", '"', "\\", "\x00", "\x7f",
+        "\ue000", "\ue0a0", "\uf8ff", "\uf900", "\uffff", "\U00010000", "\U0002f800",
+    ]
 
-    def leaf(depth: int):
+    def leaf():
         choice = rng.random()
         if choice < 0.25:
             return rng.choice(boundary_floats)
@@ -300,23 +437,33 @@ def test_x5_oracle_agreement_on_random_structures_and_float_boundaries():
         if choice < 0.6:
             return rng.choice([True, False, None])
         if choice < 0.7:
-            # 随机 64 位位型 → 有限浮点
             while True:
-                value = struct.unpack("<d", struct.pack("<Q", rng.getrandbits(64)))[0]
+                (value,) = struct.unpack("<d", struct.pack("<Q", rng.getrandbits(64)))
                 if value == value and abs(value) != float("inf"):
                     return value
         return "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 4)))
 
     def build(depth: int = 0):
         if depth >= 4 or rng.random() < 0.4:
-            return leaf(depth)
+            return leaf()
         if rng.random() < 0.5:
             return [build(depth + 1) for _ in range(rng.randint(0, 4))]
-        keys = ["k", "K", "", "ä", "\U0001f600", "z", "0"]
+        keys = ["k", "K", "", "ä", "\U0001f600", "z", "0", "\ue000", "\uffff", "\uf900"]
         return {rng.choice(keys) + str(index): build(depth + 1) for index in range(rng.randint(0, 4))}
 
     for _ in range(10_000):
         assert_canonical_agreement(build())
+
+
+def test_x5c_pua_vs_non_bmp_key_order_differs_from_code_point_order():
+    """PUA 键的序钉死：UTF-16 下 `\\U00010000` < `\\ue000` < `\\uffff`（码点序则相反）。"""
+
+    value = {"\uffff": 1, "\ue000": 2, "\U00010000": 3}
+    expected = '{"\U00010000":3,"\ue000":2,"\uffff":1}'
+    assert canonical_json(value).decode("utf-8") == expected
+    assert canonical_json_reference(value).decode("utf-8") == expected
+    naive = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    assert naive != expected
 
 
 def test_x6_hash_entry_is_unique_in_snapshot_module():

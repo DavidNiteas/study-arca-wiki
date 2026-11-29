@@ -280,3 +280,49 @@ def test_row5_page_scope_alias_drop_is_also_detected():
     assert result.differed("metadata")
     assert kinds(result.metadata_diff) == ["alias_removed"]
     assert result.metadata_diff[0]["scope"] == fx.SPACE_ID
+
+
+# ---------------------------------------------------------------------------
+# 契约 §5 往返（P2-4 裁定后的证明范围）
+#   - profile 不变的空间：往返两段都必须 equivalent；
+#   - plain→rich 升级：预期能力升级，声明下 equivalent（不算元信息差异）。
+# ---------------------------------------------------------------------------
+
+
+def roundtrip(model):
+    """`export → import(重建) → export` 的第二段（本批只做语义还原）。"""
+
+    from arca_wiki.snapshot import model_from_semantics
+
+    first = snapfix.snap(model)
+    restored = model_from_semantics(first.semantics)
+    second = snapfix.snap(restored)
+    return first, second, restored
+
+
+def test_section5_roundtrip_of_rich_space_is_equivalent_and_hash_stable():
+    first, second, _ = roundtrip(snapfix.shelf_space())
+    result = diff(first, second)
+    assert result.equivalent is True
+    assert dims(result) == {"shelf": "equal", "content_files": "equal", "metadata": "equal"}
+    assert first.semantic_hash == second.semantic_hash
+
+
+def test_section5_roundtrip_of_plain_space_is_equivalent_as_expected_upgrade():
+    model = fx.space(
+        [
+            fx.page("page_root", None, "000000", "R", "根页"),
+            fx.page("page_a", "page_root", "000000", "A", "# 标题\n\n正文"),
+        ]
+    )
+    first, second, restored = roundtrip(model)
+    result = diff(first, second)
+    assert restored.pages["page_a"].content_profile == "rich-block/v1"  # 能力升级可见
+    assert result.equivalent is True
+    assert result.overall == "equal"
+    assert result.metadata_diff == ()
+    assert [entry["kind"] for entry in result.expected_degradations] == [
+        "content_profile_upgrade",
+        "content_profile_upgrade",
+    ]
+    assert first.semantic_hash != second.semantic_hash  # profile 是承诺能力，哈希如实不同

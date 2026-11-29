@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import snapfix
 import storefix
+import wikifx as fx
 
 from arca_wiki import store as S
+from arca_wiki.core.content import ast
 from arca_wiki.snapshot import SnapshotDocument, diff, semantic_hash_of
 
 
@@ -79,7 +81,7 @@ def test_recovery_payload_is_enough_to_rebuild_semantics_without_the_original_mo
 def test_two_snapshots_chain_and_both_documents_survive(tmp_path):
     store = storefix.make_store(tmp_path)
     first = snapfix.snap(snapfix.shelf_space())
-    second = snapfix.snap(snapfix.rich_space())
+    second = snapfix.snap(snapfix.rich_space([fx.rich_page("page_root", (ast.Paragraph((ast.Text(text="根"),)),), None, "000000", "R")]))
 
     publish(store, first, label="one")
     publish(store, second, label="two")

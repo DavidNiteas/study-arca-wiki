@@ -29,10 +29,12 @@ from arca_wiki.snapshot import (
 from arca_wiki.snapshot.document import (
     ALIAS_ENTRY_KEYS,
     ENVELOPE_KEYS,
+    EXTENSION_ENTRY_KEYS,
     FILE_ENTRY_KEYS,
     PAGE_ENTRY_KEYS,
     RELATION_ENTRY_KEYS,
     SEMANTICS_KEYS,
+    order_ranks,
 )
 
 
@@ -108,8 +110,20 @@ def test_entry_field_sets_are_exact():
 
 
 def test_pages_sorted_by_page_id_regardless_of_insertion_order():
-    forward = fx.space([fx.page("page_root"), fx.page("page_a", "page_root"), fx.page("page_z", "page_root")])
-    backward = fx.space([fx.page("page_z", "page_root"), fx.page("page_a", "page_root"), fx.page("page_root")])
+    forward = fx.space(
+        [
+            fx.page("page_root"),
+            fx.page("page_a", "page_root", "000000"),
+            fx.page("page_z", "page_root", "000010"),
+        ]
+    )
+    backward = fx.space(
+        [
+            fx.page("page_z", "page_root", "000010"),
+            fx.page("page_a", "page_root", "000000"),
+            fx.page("page_root"),
+        ]
+    )
     a, b = snapfix.snap(forward), snapfix.snap(backward)
     assert [entry["page_id"] for entry in a.semantics["pages"]] == ["page_a", "page_root", "page_z"]
     assert a.semantic_hash == b.semantic_hash
@@ -150,13 +164,29 @@ def test_aliases_sorted_by_scope_and_alias():
     assert [entry["target"] for entry in doc.semantics["aliases"]].count("page:page_a") == 3
 
 
-def test_page_alias_and_alias_record_dedupe_identical_triples():
+def test_page_alias_and_alias_record_are_merged_into_one_table():
+    """合表是**投影函数**的性质：同一 (scope,alias,target) 只出现一次。"""
+
+    from arca_wiki.snapshot.document import alias_entries
+
     model = fx.space(
         [fx.page("page_root"), fx.page("page_a", "page_root", aliases=("old-a",))],
         aliases=(snapfix.alias_record("old-a"),),
     )
-    doc = snapfix.snap(model)
-    assert len(doc.semantics["aliases"]) == 1
+    assert alias_entries(model) == [{"scope": fx.SPACE_ID, "alias": "old-a", "target": "page:page_a"}]
+
+
+def test_double_declared_alias_space_is_rejected_before_snapshot():
+    """同一旧名被 page.json 与 aliases.json 各声明一次 = 结构冲突，快照前置拒收（D6/P2-3）。"""
+
+    model = fx.space(
+        [fx.page("page_root"), fx.page("page_a", "page_root", aliases=("old-a",))],
+        aliases=(snapfix.alias_record("old-a"),),
+    )
+    with pytest.raises(SnapshotError) as info:
+        snapshot_document(model, consistency="atomic", created_at=snapfix.CREATED_AT)
+    assert info.value.code == "invalid_tree"
+    assert "alias_conflict" in str(info.value)
 
 
 # ---------------------------------------------------------------------------
@@ -166,7 +196,10 @@ def test_page_alias_and_alias_record_dedupe_identical_triples():
 
 def test_physical_fields_never_enter_projection():
     model = fx.space(
-        [fx.page("page_root", revision="rev-deadbeef"), fx.page("page_a", "page_root", revision="rev-cafe")],
+        [
+            fx.page("page_root", revision="rev-deadbeef"),
+            fx.page("page_a", "page_root", revision="rev-cafe", file_ids=("file_1",)),
+        ],
         files=(
             fx.file_record(
                 "file_1",
@@ -455,7 +488,7 @@ def test_model_from_semantics_keeps_files_aliases_and_relations():
     assert "CAS" in (rebuilt.files["file_1"].locations_note or "")
     assert len(rebuilt.relations) == 1
     assert len(rebuilt.aliases) == 1
-    assert rebuilt.revision == ""
+    assert rebuilt.revision == "rev-snapshot"  # 还原哨兵，不是语义内容
 
 
 def test_semantic_hash_of_matches_stored_hash():
@@ -463,3 +496,206 @@ def test_semantic_hash_of_matches_stored_hash():
     assert semantic_hash_of(doc.semantics) == doc.semantic_hash
     assert semantic_hash(project_semantics(doc.semantics)) == doc.semantic_hash
     assert snapshot_semantics(fx.simple_space())["schema"] == SEMANTICS_SCHEMA
+
+
+# ---------------------------------------------------------------------------
+# P2-1 · Native Extension 单列 extension_hash（不进 Portable Core / tree_hash）
+# ---------------------------------------------------------------------------
+
+
+def test_extension_is_single_listed_and_absent_from_content():
+    doc = snapfix.snap(fx.space([fx.page("page_root"), snapfix.extension_page()]))
+    page = next(entry for entry in doc.semantics["pages"] if entry["page_id"] == "page_a")
+    assert [block["type"] for block in page["content"]["blocks"]] == ["paragraph"]
+    assert len(doc.semantics["extensions"]) == 1
+    entry = doc.semantics["extensions"][0]
+    assert set(entry) == set(EXTENSION_ENTRY_KEYS)
+    assert entry["page_id"] == "page_a"
+    assert entry["path"] == "/blocks/1"  # 块序位置被保留
+    assert entry["extension_type"] == "feishu:unknown-block"
+    assert entry["extension_hash"] and len(entry["extension_hash"]) == 64
+
+
+def test_extension_payload_nested_object_is_single_listed_and_roundtrips():
+    payload = {"deep": {"list": [1, {"k": "v"}], "flag": True}, "n": 2.5}
+    root = fx.rich_page("page_root", (ast.Paragraph((ast.Text(text="根"),)),), None, "000000", "R")
+    model = fx.space([root, snapfix.extension_page(payload=payload)])
+    doc = snapfix.snap(model)
+
+    entry = doc.semantics["extensions"][0]
+    # payload 以 JCS 文本承载（语义投影禁浮点，宿主数据保真放进文本）
+    assert isinstance(entry["payload"], str)
+    assert "2.5" in entry["payload"]
+    page = next(item for item in doc.semantics["pages"] if item["page_id"] == "page_a")
+    assert "payload" not in page["content"]
+
+    rebuilt = model_from_semantics(doc.semantics)
+    blocks = rebuilt.pages["page_a"].content.blocks  # type: ignore[union-attr]
+    assert [block.kind for block in blocks] == ["paragraph", "native_extension"]
+    assert blocks[1].payload == payload  # type: ignore[union-attr]
+    assert snapfix.snap(rebuilt).semantic_hash == doc.semantic_hash
+
+
+def test_extension_presence_changes_extension_hash_but_not_semantic_hash():
+    with_ext = snapfix.snap(fx.space([fx.page("page_root"), snapfix.extension_page(with_extension=True)]))
+    without_ext = snapfix.snap(fx.space([fx.page("page_root"), snapfix.extension_page(with_extension=False)]))
+    assert with_ext.semantic_hash == without_ext.semantic_hash  # 扩展不进 tree_hash
+    assert len(with_ext.semantics["extensions"]) == 1
+    assert without_ext.semantics["extensions"] == []
+
+
+def test_extension_hash_covers_type_version_and_payload():
+    base = snapfix.snap(fx.space([fx.page("page_root"), snapfix.extension_page(payload={"v": 1})]))
+    same = snapfix.snap(fx.space([fx.page("page_root"), snapfix.extension_page(payload={"v": 1})]))
+    other_payload = snapfix.snap(fx.space([fx.page("page_root"), snapfix.extension_page(payload={"v": 2})]))
+    other_type = snapfix.snap(
+        fx.space([fx.page("page_root"), snapfix.extension_page(extension_type="feishu:other", payload={"v": 1})])
+    )
+
+    def digest(doc):
+        return doc.semantics["extensions"][0]["extension_hash"]
+
+    assert digest(base) == digest(same)
+    assert digest(base) != digest(other_payload)
+    assert digest(base) != digest(other_type)
+
+
+# ---------------------------------------------------------------------------
+# P2-3 · 快照前置 validate_space（结构错误拒收 / 未解析引用照实登记）
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("label", "model", "expected_code"),
+    [
+        (
+            "root_missing",
+            fx.space([fx.page("page_a", "page_root")], root_page_id="page_ghost"),
+            "root_missing",
+        ),
+        (
+            "parent_dangling",
+            fx.space([fx.page("page_root"), fx.page("page_a", "page_missing")]),
+            "parent_missing",
+        ),
+        (
+            "file_ids_dangling",
+            fx.space(
+                [fx.page("page_root"), fx.page("page_a", "page_root", file_ids=("file_ghost",))],
+                root_page_id="page_root",
+            ),
+            "dangling_file_id",
+        ),
+    ],
+)
+def test_invalid_space_is_rejected_before_snapshot(label, model, expected_code):
+    with pytest.raises(SnapshotError) as info:
+        snapshot_document(model, consistency="atomic", created_at=snapfix.CREATED_AT)
+    assert info.value.code == "invalid_tree"
+    assert expected_code in str(info.value), (label, str(info.value))
+
+
+def test_unresolved_only_space_exports_and_records_unresolved():
+    """悬空**引用**（不是结构）允许导出，但必须进 `unresolved`（diff 侧一律 unproven）。"""
+
+    model = fx.space(
+        [fx.page("page_root"), fx.page("page_a", "page_root")],
+        relations=(fx.relation("rel_dangling", "page:page_a", "page:page_ghost", "references"),),
+    )
+    doc = snapshot_document(model, consistency="atomic", created_at=snapfix.CREATED_AT)
+    unresolved = doc.semantics["unresolved"]
+    assert unresolved, "悬空引用必须出现在 unresolved 里"
+    assert any(item.get("object_id") == "rel_dangling" for item in unresolved)
+    assert any(item.get("code") == "unresolved_reference" for item in unresolved)
+
+
+# ---------------------------------------------------------------------------
+# P2-6 · projected 语义排除（P15-14）
+# ---------------------------------------------------------------------------
+
+
+def test_projected_flag_flip_does_not_change_semantic_hash():
+    plain = fx.space(
+        [fx.page("page_root"), fx.page("page_a", "page_root", file_ids=("file_1",))],
+        files=(fx.file_record("file_1", "page_a"),),
+    )
+    base_file = fx.file_record("file_1", "page_a")
+    projected = fx.space(
+        [fx.page("page_root"), fx.page("page_a", "page_root", file_ids=("file_1",))],
+        files=(type(base_file)(**{**base_file.__dict__, "projected": True}),),
+    )
+    left, right = snapfix.snap(plain), snapfix.snap(projected)
+    assert left.semantic_hash == right.semantic_hash
+    assert left.document_bytes == right.document_bytes
+
+
+# ---------------------------------------------------------------------------
+# P3-1 · 外来 order 形态 fail-closed（order_ranks 是唯一排序实现）
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("bad_order", [9, 10, None, "9", "00000a"])
+def test_order_ranks_rejects_non_six_digit_order(bad_order):
+    doc = snapfix.snap(fx.simple_space())
+    semantics = copy.deepcopy(doc.semantics)
+    for entry in semantics["pages"]:
+        if entry["page_id"] == "page_a":
+            entry["order"] = bad_order
+    with pytest.raises(SnapshotError) as info:
+        project_semantics(semantics)
+    assert info.value.code == "snapshot_semantics_shape"
+    assert "六位非负整数字符串" in str(info.value)
+
+
+def test_order_ranks_orders_by_numeric_sequence_not_string():
+    entries = [
+        {"page_id": "page_a", "parent_id": "page_root", "order": "000009"},
+        {"page_id": "page_b", "parent_id": "page_root", "order": "000010"},
+    ]
+    assert order_ranks(entries) == {"page_a": 0, "page_b": 1}
+
+
+def test_extension_inside_nested_block_keeps_path_and_restores_in_place():
+    nested = fx.rich_page(
+        "page_a",
+        (
+            ast.Quote(
+                children=(
+                    ast.Paragraph((ast.Text(text="引用内"),)),
+                    ast.NativeExtension(
+                        extension_type="feishu:nested",
+                        native_version="1",
+                        payload={"k": 1},
+                        block_id="b_nested",
+                    ),
+                ),
+                block_id="b_quote",
+            ),
+        ),
+        "page_root",
+    )
+    doc = snapfix.snap(fx.space([fx.page("page_root"), nested]))
+    assert [entry["path"] for entry in doc.semantics["extensions"]] == ["/blocks/0/children/1"]
+
+    rebuilt = model_from_semantics(doc.semantics)
+    quote = rebuilt.pages["page_a"].content.blocks[0]  # type: ignore[union-attr]
+    assert [block.kind for block in quote.children] == ["paragraph", "native_extension"]
+    assert quote.children[1].payload == {"k": 1}  # type: ignore[union-attr]
+
+
+def test_non_json_extension_payload_is_rejected():
+    bad = fx.rich_page(
+        "page_a",
+        (
+            ast.NativeExtension(
+                extension_type="feishu:bad",
+                native_version="1",
+                payload={"blob": b"bytes"},  # bytes 不可 JSON 化
+                block_id="b_bad",
+            ),
+        ),
+        "page_root",
+    )
+    with pytest.raises(SnapshotError) as info:
+        snapshot_document(fx.space([fx.page("page_root"), bad]), consistency="atomic", created_at=snapfix.CREATED_AT)
+    assert info.value.code == "snapshot_extension_payload"

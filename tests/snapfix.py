@@ -109,6 +109,30 @@ def space_with_blobs(blobs: dict[str, bytes]):
     )
 
 
+def extension_page(
+    extension_type: str = "feishu:unknown-block",
+    payload: dict | None = None,
+    *,
+    page_id: str = "page_a",
+    parent_id: str | None = "page_root",
+    with_extension: bool = True,
+) -> PageRecord:
+    """带（或不带）Native Extension 块的 rich 页；payload 默认是嵌套 dict。"""
+
+    blocks: list[ast.Block] = [ast.Paragraph((ast.Text(text="正文"),), block_id="b_p1")]
+    if with_extension:
+        blocks.append(
+            ast.NativeExtension(
+                extension_type=extension_type,
+                native_version="1",
+                payload={"v": {"a": [1, 2.5, None]}} if payload is None else payload,
+                fallback=(ast.Paragraph((ast.Text(text="回退展示"),)),),
+                block_id="b_ext",
+            )
+        )
+    return fx.rich_page(page_id, tuple(blocks), parent_id, "000000", "A")
+
+
 def alias_record(name: str = "old-a", target: str = "page:page_a") -> AliasRecord:
     return AliasRecord(scope=fx.SPACE_ID, alias=name, target=target)
 
@@ -121,6 +145,7 @@ __all__ = [
     "ATOMIC",
     "CREATED_AT",
     "alias_record",
+    "extension_page",
     "file_record",
     "rich_space",
     "shelf_space",

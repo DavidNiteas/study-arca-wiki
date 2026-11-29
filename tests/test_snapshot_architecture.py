@@ -24,6 +24,7 @@ SNAPSHOT = SRC / "snapshot"
 ALLOWED_TOP_LEVEL = {"arca_wiki", "rfc8785"}
 ALLOWED_STDLIB = {
     "__future__",
+    "copy",
     "dataclasses",
     "datetime",
     "hashlib",

@@ -175,8 +175,10 @@ def test_space_and_root_changes_are_shelf_differences():
     )
     assert kinds(diff(a, b).structure_diff) == ["space_changed"]
 
-    c = snapfix.snap(fx.space([fx.page("page_root"), fx.page("page_a", "page_root")], root_page_id="page_a"))
-    assert "root_changed" in kinds(diff(a, c).structure_diff)
+    # 根不同用一个合法空间改投影来表达（单根不变量不允许两棵树各有一个「真根」再对比）
+    rebased = dict(a.semantics)
+    rebased["root_page_id"] = "page_a"
+    assert "root_changed" in kinds(diff(a, rebased).structure_diff)
 
 
 def test_file_owner_change_hits_shelf_and_file_order():
@@ -312,8 +314,8 @@ def test_title_change_is_metadata_difference_only():
     assert result.overall == "different"
 
 
-def test_content_profile_change_is_metadata_difference():
-    """契约 §3：相同正文但可承诺的 Profile/锚点能力改变，须记元信息差异。"""
+def test_content_profile_change_plain_to_rich_is_expected_upgrade():
+    """P2-4：plain→rich 是快照还原的**预期能力升级**，不算元信息差异、不阻断等价。"""
 
     plain = snapfix.snap(fx.space([fx.page("page_root"), fx.page("page_a", "page_root", content="同一段正文")]))
     rich = snapfix.snap(
@@ -325,9 +327,28 @@ def test_content_profile_change_is_metadata_difference():
         )
     )
     result = diff(plain, rich)
+    assert result.metadata_diff == ()
+    assert result.dimensions["metadata"] == "equal"
+    assert result.equivalent is True
+    assert [entry["kind"] for entry in result.expected_degradations] == ["content_profile_upgrade"]
+
+
+def test_content_profile_change_rich_to_plain_is_still_a_difference():
+    """反方向（rich→plain）是能力**降级**，不是预期升级：必须报元信息差异。"""
+
+    plain = snapfix.snap(fx.space([fx.page("page_root"), fx.page("page_a", "page_root", content="同一段正文")]))
+    rich = snapfix.snap(
+        fx.space(
+            [
+                fx.page("page_root"),
+                fx.rich_page("page_a", (ast.Paragraph((ast.Text(text="同一段正文"),)),), "page_root"),
+            ]
+        )
+    )
+    result = diff(rich, plain)
     assert kinds(result.metadata_diff) == ["content_profile_changed"]
-    assert result.dimensions["content_files"] == "equal"  # 正文内容一致
-    assert result.overall == "different"
+    assert result.dimensions["metadata"] == "different"
+    assert result.equivalent is False
 
 
 def test_alias_removal_is_metadata_difference():
@@ -346,11 +367,19 @@ def test_alias_removal_is_metadata_difference():
 
 def test_alias_target_change_is_metadata_difference():
     base = fx.space(
-        [fx.page("page_root"), fx.page("page_a", "page_root"), fx.page("page_b", "page_root")],
+        [
+            fx.page("page_root", None, "000000", "根"),
+            fx.page("page_a", "page_root", "000000", "A"),
+            fx.page("page_b", "page_root", "000010", "B"),
+        ],
         aliases=(snapfix.alias_record("old", "page:page_a"),),
     )
     retargeted = fx.space(
-        [fx.page("page_root"), fx.page("page_a", "page_root"), fx.page("page_b", "page_root")],
+        [
+            fx.page("page_root", None, "000000", "根"),
+            fx.page("page_a", "page_root", "000000", "A"),
+            fx.page("page_b", "page_root", "000010", "B"),
+        ],
         aliases=(snapfix.alias_record("old", "page:page_b"),),
     )
     result = diff(snapfix.snap(base), snapfix.snap(retargeted))
@@ -471,16 +500,45 @@ def test_undeclared_native_extension_difference_is_unexpected():
     assert result.overall == "unproven"
 
 
-def test_declared_native_extension_difference_is_not_unexpected():
+def test_declared_extension_change_keeps_diff_equal_and_semantic_hash_identical():
+    """P2-1 的核心：扩展单列后，**已声明**的扩展差异既不改语义哈希、也不阻断等价。"""
+
     declaration = (
         {"kind": "native_extension", "detail": "page_a 的飞书扩展在本宿主不可表达", "object_id": "page_a"},
     )
     a = snapfix.snap(fx.space([fx.page("page_root"), _extension_page("feishu:block-a")]), degradations=declaration)
     b = snapfix.snap(fx.space([fx.page("page_root"), _extension_page("feishu:block-b")]), degradations=declaration)
     result = diff(a, b)
-    assert result.unexpected_degradations == ()
     assert result.equivalent is True
     assert result.overall == "equal"
+    assert result.unexpected_degradations == ()
+    assert a.semantic_hash == b.semantic_hash  # 扩展不进 tree_hash（矛盾消除的直接验证）
+    assert [entry["kind"] for entry in result.expected_degradations] == ["native_extension_declared"]
+    assert [entry["kind"] for entry in result.extensions_diff] == ["extensions_changed"]
+
+
+def test_extension_presence_or_absence_is_an_extension_difference():
+    declaration = ({"kind": "native_extension", "detail": "扩展缺席已声明", "object_id": "page_a"},)
+    with_ext = snapfix.snap(
+        fx.space([fx.page("page_root"), snapfix.extension_page(with_extension=True)]), degradations=declaration
+    )
+    without_ext = snapfix.snap(
+        fx.space([fx.page("page_root"), snapfix.extension_page(with_extension=False)]), degradations=declaration
+    )
+    result = diff(with_ext, without_ext)
+    assert [entry["kind"] for entry in result.extensions_diff] == ["extensions_changed"]
+    assert result.extensions_diff[0]["before"] != result.extensions_diff[0]["after"]
+    assert result.equivalent is True  # 已声明 + 树哈希相同
+    assert with_ext.semantic_hash == without_ext.semantic_hash
+
+
+def test_extension_payload_change_is_reported_in_extensions_diff_not_content():
+    a = snapfix.snap(fx.space([fx.page("page_root"), snapfix.extension_page(payload={"v": 1})]))
+    b = snapfix.snap(fx.space([fx.page("page_root"), snapfix.extension_page(payload={"v": 2})]))
+    result = diff(a, b)
+    assert result.content_diff == ()
+    assert [entry["kind"] for entry in result.extensions_diff] == ["extensions_changed"]
+    assert result.extensions_diff[0]["page_id"] == "page_a"
 
 
 def test_one_sided_degradation_is_unexpected():
@@ -504,3 +562,78 @@ def test_native_extension_does_not_leak_into_portable_core_digest():
     a = snapfix.snap(fx.space([fx.page("page_root"), _extension_page("feishu:block-a")]))
     b = snapfix.snap(fx.space([fx.page("page_root"), _extension_page("feishu:block-b")]))
     assert diff(a, b).content_diff == ()
+
+
+# ---------------------------------------------------------------------------
+# P2-2 · 声明判定：精确 object_id / 结构化 pages，不做 detail 子串
+# ---------------------------------------------------------------------------
+
+
+def test_page_a1_declaration_does_not_cover_page_a():
+    """初审场景：`object_id="page_a1"` + detail 含 `page_a1` 不得把 `page_a` 洗成已声明。"""
+
+    declaration = ({"kind": "native_extension", "detail": "page_a1 的扩展不可表达", "object_id": "page_a1"},)
+    a = snapfix.snap(fx.space([fx.page("page_root"), _extension_page("feishu:block-a")]), degradations=declaration)
+    b = snapfix.snap(fx.space([fx.page("page_root"), _extension_page("feishu:block-b")]), degradations=declaration)
+    result = diff(a, b)
+    assert [entry["code"] for entry in result.unexpected_degradations] == ["native_extension_undeclared"]
+    assert result.equivalent is False
+    assert result.expected_degradations == ()
+
+
+def test_structured_pages_declaration_covers_the_listed_pages():
+    declaration = ({"kind": "native_extension", "detail": "批量声明", "pages": ["page_a"]},)
+    a = snapfix.snap(fx.space([fx.page("page_root"), _extension_page("feishu:block-a")]), degradations=declaration)
+    b = snapfix.snap(fx.space([fx.page("page_root"), _extension_page("feishu:block-b")]), degradations=declaration)
+    result = diff(a, b)
+    assert result.unexpected_degradations == ()
+    assert [entry["kind"] for entry in result.expected_degradations] == ["native_extension_declared"]
+
+
+# ---------------------------------------------------------------------------
+# P3-2 · spec_version 不一致 → 未证明
+# ---------------------------------------------------------------------------
+
+
+def test_spec_version_mismatch_is_unproven():
+    doc = snapfix.snap(fx.simple_space())
+    other = dict(doc.semantics)
+    other["spec_version"] = "2"
+    result = diff(doc, other)
+    assert result.overall == "unproven"
+    assert result.equivalent is False
+    assert [entry["code"] for entry in result.consistency_warnings] == ["spec_version_mismatch"]
+
+
+# ---------------------------------------------------------------------------
+# P2-5 · 报告字段集 == 修订后契约 §4（精确断言）
+# ---------------------------------------------------------------------------
+
+
+def test_report_field_set_matches_revised_contract_section_4():
+    """`wiki-diff/v1` 的字段集必须逐字等于契约 §4 修订后的 JSON 结构（P15-13）。"""
+
+    import json
+    from pathlib import Path
+
+    contract = (
+        Path(__file__).resolve().parents[2]
+        / "_dev"
+        / "archive"
+        / "wiki-foundation"
+        / "source"
+        / "_dev"
+        / "wiki-foundation"
+        / "契约-Snapshot.md"
+    )
+    if not contract.is_file():
+        pytest.skip("归档契约不在本机（独立仓运行）")
+
+    text = contract.read_text(encoding="utf-8")
+    section = text.split("## 4. 对账结果", 1)[1]
+    block = section.split("```json", 1)[1].split("```", 1)[0]
+    declared = json.loads(block)
+
+    report = diff(snapfix.snap(fx.simple_space()), snapfix.snap(fx.simple_space())).to_dict()
+    assert set(report) == set(declared), (sorted(report), sorted(declared))
+    assert set(report["dimensions"]) == set(declared["dimensions"])
