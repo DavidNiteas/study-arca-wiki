@@ -470,3 +470,21 @@ def test_copy_out_rejects_target_in_managed_byte_domain(tmp_path):
 
     with pytest.raises(S.CasError):
         store.cas.copy_out(digest, str(tmp_path / "missing-parent" / "x.bin"))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="大小写不敏感是 Windows 卷语义；POSIX 下是不同目录")
+def test_copy_out_rejects_case_variant_managed_target(tmp_path):
+    """P2-D：受管域比较必须 normcase 规范化，否则 `.wiki\\OBJECTS\\x` 能绕过检查。"""
+
+    store = make_store(tmp_path)
+    digest = store.cas.put(b"payload")
+    variant_dir = os.path.join(str(tmp_path), ".wiki", "OBJECTS")
+    os.makedirs(variant_dir, exist_ok=True)  # Windows 下与 objects/ 是同一目录
+    variant = os.path.join(variant_dir, "smuggled.json")
+
+    with pytest.raises(S.CasError) as info:
+        store.cas.copy_out(digest, variant)
+
+    assert info.value.code == "object_write_failed"
+    assert "受管字节域" in info.value.message
+    assert not os.path.exists(variant)

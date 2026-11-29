@@ -355,12 +355,17 @@ class FilesystemCas(CasStore):
         return written
 
     def _copy_target(self, target: str) -> str:
-        """目标路径防护：拒绝字节域内部、拒绝重解析点/硬链接、父目录必须已存在。"""
+        """目标路径防护：拒绝字节域内部、拒绝重解析点/硬链接、父目录必须已存在。
+
+        受管域比较走 `os.path.normcase`（P2-D）：Windows 路径不区分大小写，
+        用原始字符串前缀比较会让 `.wiki\\OBJECTS\\x` 绕过检查写进对象池。
+        """
 
         raw = os.path.abspath(fsops.strip_long_prefix(str(target)))
+        raw_key = os.path.normcase(raw)
         for managed in (self.layout.objects_dir, self.layout.trash_dir):
-            managed_real = os.path.abspath(managed)
-            if raw == managed_real or raw.startswith(managed_real + os.sep):
+            managed_key = os.path.normcase(os.path.abspath(managed))
+            if raw_key == managed_key or raw_key.startswith(managed_key + os.sep):
                 raise CasError(
                     f"目标落在受管字节域内（{{.wiki/objects, .wiki/trash}}），拒绝写入：{raw}",
                     code=E_OBJECT_WRITE,
