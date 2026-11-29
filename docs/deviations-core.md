@@ -115,7 +115,7 @@
 | **P14-8** | GC 根 ④「压缩终态」口径钉死为：**所有** `compress` 记录的 `folded_into` 快照（含已被后续压缩折叠的老终态） | 01 §2.4 只写「压缩终态」未说是否含历史终态。不含则「老终态」无根可依，且四类根无法做到「每类独立可测」；含它则区间等价性的审计锚点永远可恢复（`test_gc.py` 的场景图） | 已采纳；如改口径须同步 01 §2.4 + `test_gc.py` |
 | **P14-9** | GC 计划 = `GcPlan`（orphans/`last_referenced_seq`/`roots_by_kind`/residue/missing/problems），`plan_hash = sha256(canonical_json(plan))`；canonical 用 store 内部最小规范化（键排序 + 紧凑 + 禁浮点） | P1.5 才落 rfc8785（JCS）。计划里刻意不出现浮点，而两套规范化对「字符串/整数/布尔/null/数组/对象」输出完全一致，所以 P1.5 换实现不破已发出的 plan-hash | 已采纳；`gc.canonical_json` 写明该等价性 |
 | **P14-10** | 新增诊断「被引用但池中缺失」：`GcPlan.missing` + `problems: missing_object:<sha256>` | 证据链断口必须可见——否则「对象被外部删了」会被误报成「没有孤儿，一切正常」。GC 不修不删，只报 | 已采纳 |
-| **P14-11** | `.wiki/objects/.staging/*` 与其它非规整条目计入 `inventory().residue`，**只报告不自动删**；GC apply 只搬对象 | 崩溃残留要可见；但 GC 只对对象域，顺手清别人的文件会破坏「GC 只回收孤儿对象」这条边界 | 已采纳；清理归调用方（`doctor`/手工） |
+| **P14-11** | `.wiki/objects/.staging/*` 与 `.wiki/.stage-*`（pins/ledger 原子替换暂存）以及其它非规整条目计入 `inventory().residue`，**只报告不自动删**；GC apply 只搬对象 | 崩溃残留要可见；但 GC 只对对象域，顺手清别人的文件会破坏「GC 只回收孤儿对象」这条边界。**承诺边界**：residue 只保证「报告可见」，**不保证**「一定会被清理」（清理入口归 P1.6/P1.8） | 已采纳；返修轮按 D-5 收窄措辞并扩扫描范围 |
 | **P14-12** | trash 目录名用 **UTC 日期**；30 天保留期只提供 `expired_dates()` 计算，`purge` 必须显式调用 | 与 federation pin 的 `verified_at` 时区口径（UTC）一致，跨机器建 trash 不会隔天对不上；「不自动清 trash」是 01 §2.4 显式版本法的一部分 | 已采纳 |
 | **P14-13** | `CasStore.get(digest, verify=True)` **默认校验**；`verify=False` 是显式逃生口。`put(data, verify_existing=False)` 默认幂等 no-op、`verify_existing=True` 时损坏则覆盖（**显式自愈**）。新增 `put_stream`（1 MiB+ 流式，接口扩展）与 `digest_stream` | CAS 的立身之本是「读到的一定是那个摘要的字节」；大对象取证/性能场景需要能显式关掉重算。自愈必须显式：`put` 在热路径上逐个重算等于把 CAS 变成全量校验器，且会掩盖「同一摘要两次不同字节」的真实故障。02 只要求 `put/get/verify`，流式是 01 §2.5「大对象不整块进内存」的落地 | 已采纳 |
 | **P14-14** | 新增 `MemoryCas` / `MemoryLedger` / `MemoryTrash`（接口参考实现，非测试替身）与 `FilesystemStore.rebuild_index() -> DerivedIndex`；**不落** SQLite 派生索引 | 02 P1.4 允许索引降级为可选。把「索引可重建」做成 `DerivedIndex.digest()` 可断言性质（同样三件套 → 同一指纹），P1.9 再换 SQLite 且复用同一组契约用例 | 已采纳（降级实现） |
@@ -124,6 +124,42 @@
 | **P14-17** | 账本读侧容忍 CRLF（`json` 容忍尾随空白），**写侧只写 LF** | 用户可能用编辑器动过文本域文件（文本域进 git，手工编辑是允许的）；但本库自己生成的字节必须 `\r` 计数为 0（P13 教训） | 已采纳 |
 | **P14-18** | `snap_id` 形态 `^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`；`label`/`trigger`/`reason` ≤200 字符；`semantic_hash` 与所有摘要必须是 64 位小写 hex | 与 core 的 ID 双档校验（D2）同精神：不透明但**可安全落文本行**（禁路径分隔符/控制字符）。写侧同口径校验，防止「写进去后读不回来」= 静默丢快照 | 已采纳 |
 | **P14-19** | 单写者：并发写不声明安全；`O_APPEND` 与「同内容幂等」只在单写者前提成立 | 01 §4 判断 1 已把边界收窄为「单机、单写者，协作走互操作层」；这里只是把它落到 store 的文档与 note 上 | 已采纳 |
+
+## P1.4 返修轮（初审 D-1..D-15）
+
+> 初审有条件通过（0×P1 / 5×P2）。下表是**每条的落码判据**，与上一节的 P14-n 互为补充：
+> P14-n 记「设计口径」，本表记「返修后的事实」。
+
+| 编号 | 判据（返修后的事实） | 落点 |
+|---|---|---|
+| **D-1** | **活跃序列恒按 seq 升序**；非对齐压缩（把早期区间折叠进更晚快照）不再把终态插到前面；冲突报 `ledger_active_order_anomaly`（error，挂在压缩行上，每次读重现同一条描述），随后按 seq 重排。**head = 末条活跃快照**（见 D-15） | `ledger.py::chain_view`、`ChainView.head`；测试 3 条 |
+| **D-2** | `apply(plan_hash)` 两道闸：①哈希绑定（`gc_plan_stale`）；②**计划有诊断即停手**（`gc_plan_problems`），`allow_problems=True` 才放行 | `gc.py::GcScanner.apply`、`PlanProblems`；测试 2 条 |
+| **D-3** | 尾段**性质判别**：完整 JSON 缺换行 → `ledger_uncommitted_line`（warning）+ **拒绝追加、字节不动**；残字节才按半行截掉 | `ledger.py::_tail_issue`、`fs_impl.py::FilesystemLedger._repair_tail`；测试 2 条 |
+| **D-4** | `recovery_payload` 键集**精确** `{snapshot_document, objects}`；缺 `objects` 即拒（不再默认空数组） | `ledger.py::parse_record`；测试 1 条 |
+| **D-5** | (a) 文档收窄：暂存残留承诺只覆盖「报告可见」，不覆盖「必被清理」；(b) `inventory()` 扫描范围扩到 `objects/.staging/*` **与** `.wiki/.stage-*` | `store-crash-semantics.md` N3、`fs_impl.py::inventory`；测试 1 条 |
+| **D-6** | 删除 `ChainView.active_digests()`（死代码）；闸门从「结构断言」升级为**防漂移扫描**：`recovery_payload.digests()` 除 `gc.py` 外禁用（`references()` 改为直接展开字段） | `ledger.py`、`test_store_architecture.py` |
+| **D-7** | `test_ledger.py` 全部参数化 `["memory","fs"]`（48 → 95 条）；两实现共用 `build_snapshot_record` / `build_compress_record` / `build_pin_event_record` / `next_seq`，**写侧校验只有一份** | `ledger.py`（共享 builder）、`fs_impl.py`、`test_ledger.py` |
+| **D-11** | `LedgerIssue.severity` 两档：warning（半行/未提交/编码/坏 JSON/坏记录/seq 重复/跳号/压缩无效果）与 error（chain_broken/重复快照/压缩区间/审计不符/顺序异常）；**未登记 code 一律 error**（fail-closed）。`to_violation()` 用该 severity | `ledger.py::_WARNING_ISSUES`/`_ERROR_ISSUES`；测试 1 条 |
+| **D-15** | **head 语义精化**（见下） | `ledger.py`、`01 §2.4` 括注、本表 |
+
+### D-15 · head = 末条活跃快照（非字面末行）
+
+01 §2.4/§2.5「head = 账本末行」在压缩存在时**必须精化**：
+
+- 字面末行可能是 `compress` 记录（压缩本身追加一行）或 `pin` 轨迹行；
+- 非对齐压缩下，字面末条**快照**行也可能已被折叠（例如把 [1..2] 折叠进 s6 后继续追加 s7，
+  账本上最后几条快照是 s5、s6、s7，但活跃链是 s3..s6 后再 s7——head 该取活跃链上 seq 最大的那条）。
+
+裁定：**head = 活跃链上 seq 最大的快照行**；`ChainView.head` 与 `Ledger.head()` 均如此。
+01 §2.4 已同步加括注（括注明确「压缩终态 = 所有 folded_into（含老终态）；head = 末条活跃快照」），
+防止后人把 D-1 的排序修正当 bug 改回去。
+
+### P14-20 · core.errors 增 `SEVERITY_WARNING`
+
+D-11 需要 warning 档，而 core 原先把 severity 域钉死为 `error|unresolved`。新增 `SEVERITY_WARNING`
+并纳入 `SEVERITIES`；`errors()` 仍只取 error，所以既有写侧阻断语义不变；新增 `warnings()` 取该档。
+`adapters/filesystem/errors.py` 的「取值域」注释同步放宽。理由：warning 是**跨层**需要的第三档
+（store 的坏行/跳号、未来适配器的降级提示），藏在 store 里造私有词表会让 P1.6 又要映射一次。
 
 ## P1.4 随批登记（不改码，归 backlog）
 
