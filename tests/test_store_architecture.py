@@ -215,6 +215,20 @@ def test_gc_module_owns_root_enumeration():
         assert f'"{kind}"' in source
 
 
+def test_only_gc_module_expands_recovery_payload_digests():
+    """D-6：`recovery_payload.digests()` 的唯一消费者是 gc.py（根集合不许有第二个算账处）。"""
+
+    offenders = []
+    for path in store_files():
+        if path.name == "gc.py":
+            continue
+        source = path.read_text(encoding="utf-8")
+        for line_number, line in enumerate(source.splitlines(), 1):
+            if ".digests()" in line and not line.strip().startswith("#"):
+                offenders.append(f"{path.name}:{line_number}: {line.strip()}")
+    assert not offenders, f"gc.py 之外出现根集合展开：{offenders}"
+
+
 def test_store_modules_exist():
     names = {path.name for path in STORE.glob("*.py")}
     assert {"cas.py", "ledger.py", "pins.py", "gc.py", "fs_impl.py", "__init__.py"} <= names

@@ -4,9 +4,11 @@
 
 1. **账本永不重写**：所有版本动作都是追加一行（`snapshot` / `compress` / `pin` 事件）。
    压缩不是删除历史，而是追加一条 `compress` 记录；walk 时把该记录**解释**成逻辑视图。
-2. **head = 最后一条有效记录**（不是文件末字节）：未以换行结尾的尾段视为**半行**，
-   不算有效记录；读侧跳过并报告，写侧在下次追加前把它截掉（那是从未生效的字节，
-   不是历史）。崩溃语义见 `docs/store-crash-semantics.md`。
+2. **head = 末条活跃快照（按 seq）**（偏离 D-15）：不是文件末字节，也不是字面末行——
+   未以换行结尾的尾段不算记录；非对齐压缩下末行可能是 compress 行或已被折叠的快照行。
+   半行/未提交换行由读侧判定并报告（`ledger_half_line` / `ledger_uncommitted_line`），
+   写侧在下次追加前**只截掉从未生效的残字节**（完整 JSON 缺换行要人确认，拒绝追加）。
+   崩溃语义见 `docs/store-crash-semantics.md`。
 3. **JSONL 文本**：每行一个 JSON 对象，`keys` 排序 + 紧凑分隔 + UTF-8 + `\n`
    （P13 系列教训：`newline="\n"`，绝不落 CRLF）。行字节本身是审计对象——
    `compress.audit_hashes` 存的就是被折叠各行的 sha256。
@@ -37,7 +39,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
-from ..core.errors import Violation
+from ..core.errors import SEVERITY_ERROR, SEVERITY_WARNING, Violation
 from .cas import DIGEST_HEX_LENGTH, is_digest
 
 #: 账本逻辑 schema（JSONL 无文件头，此名用于报告/plan/回执）
@@ -57,6 +59,7 @@ PIN_ACTIONS = (PIN_ADD, PIN_REMOVE)
 # ---------------------------------------------------------------------------
 
 E_HALF_LINE = "ledger_half_line"
+E_UNCOMMITTED_LINE = "ledger_uncommitted_line"
 E_ENCODING = "ledger_encoding"
 E_INVALID_JSON = "ledger_invalid_json"
 E_BLANK_LINE = "ledger_blank_line"
@@ -65,10 +68,38 @@ E_SEQ_DUPLICATE = "ledger_seq_duplicate"
 E_SEQ_GAP = "ledger_seq_gap"
 E_DUPLICATE_SNAPSHOT = "ledger_duplicate_snapshot"
 E_CHAIN_BROKEN = "ledger_chain_broken"
+E_ACTIVE_ORDER_ANOMALY = "ledger_active_order_anomaly"
 E_COMPRESS_RANGE = "ledger_compress_range_invalid"
 E_COMPRESS_NO_EFFECT = "ledger_compress_no_effect"
 E_COMPRESS_AUDIT = "ledger_compress_audit_mismatch"
 E_WRITE_FAILED = "ledger_write_failed"
+
+#: 诊断分级（D-11）：error = 链条完整性/审计凭证被破坏；其余为 warning。
+#: **未登记的 code 一律按 error**（fail-closed：新诊断在细分前先当阻断）。
+_ERROR_ISSUES = frozenset(
+    {
+        E_CHAIN_BROKEN,
+        E_DUPLICATE_SNAPSHOT,
+        E_COMPRESS_RANGE,
+        E_COMPRESS_AUDIT,
+        E_ACTIVE_ORDER_ANOMALY,
+    }
+)
+
+#: 可容忍现象（warning）：局部跳过或需人工确认，但不等于链条损坏。
+_WARNING_ISSUES = frozenset(
+    {
+        E_HALF_LINE,
+        E_UNCOMMITTED_LINE,
+        E_ENCODING,
+        E_INVALID_JSON,
+        E_BLANK_LINE,
+        E_INVALID_RECORD,
+        E_SEQ_DUPLICATE,
+        E_SEQ_GAP,
+        E_COMPRESS_NO_EFFECT,
+    }
+)
 
 #: 写侧拒绝码（`LedgerRejected.code`）
 E_PARENT_MISMATCH = "ledger_parent_mismatch"
@@ -102,17 +133,31 @@ class LedgerCorrupt(LedgerError):
 
 @dataclass(frozen=True)
 class LedgerIssue:
-    """一条账本诊断。`line_number` 是 1 基行号（半行取「将是第几行」）。"""
+    """一条账本诊断。`line_number` 是 1 基行号（半行取「将是第几行」）。
+
+    `to_violation()` 的 severity 分两档（D-11，P1.6 退出码映射的前置）：
+
+    - **warning**：局部可跳过/可容忍的现象——半行、空行、编码错、坏 JSON、坏记录、
+      seq 重复/跳号、压缩无效果、**未提交换行的完整行**（需要人工确认，但不等于损坏）；
+    - **error**：链条完整性被破坏——`chain_broken`、重复快照、压缩区间非法、
+      审计哈希不符、**活跃序列顺序异常**。
+
+    未登记的 code 一律按 error（fail-closed：新诊断在细分前先当阻断）。
+    """
 
     code: str
     line_number: int
     detail: str = ""
 
+    @property
+    def severity(self) -> str:
+        return SEVERITY_WARNING if self.code in _WARNING_ISSUES else SEVERITY_ERROR
+
     def to_violation(self) -> Violation:
         return Violation(
             code=self.code,
             message=f"第 {self.line_number} 行：{self.detail}" if self.detail else f"第 {self.line_number} 行",
-            severity="error",
+            severity=self.severity,
         )
 
 
@@ -321,10 +366,14 @@ def parse_record(payload: Mapping[str, Any]) -> Record:
         raw_payload = payload["recovery_payload"]
         if not isinstance(raw_payload, Mapping):
             raise LedgerCorrupt("recovery_payload 必须是对象", code=E_INVALID_RECORD)
-        extra = set(raw_payload) - {"snapshot_document", "objects"}
-        if extra:
-            raise LedgerCorrupt(f"recovery_payload 多出字段 {sorted(extra)}", code=E_INVALID_RECORD)
-        objects = raw_payload.get("objects", [])
+        # D-4：键集必须**精确**（含 objects；缺字段=记录不完整，不许默认成空数组）
+        if set(raw_payload) != {"snapshot_document", "objects"}:
+            raise LedgerCorrupt(
+                f"recovery_payload 字段集必须是 {{snapshot_document, objects}}，实际 "
+                f"{sorted(raw_payload)}",
+                code=E_INVALID_RECORD,
+            )
+        objects = raw_payload["objects"]
         if not isinstance(objects, list) or not all(is_digest(item) for item in objects):
             raise LedgerCorrupt("recovery_payload.objects 必须是摘要数组", code=E_INVALID_RECORD)
         parent = payload["parent"]
@@ -429,6 +478,30 @@ class LedgerRead:
         return tuple(item for item in self.issues if item.code == code)
 
 
+def _tail_issue(tail: bytes, line_number: int, trailing: int) -> LedgerIssue:
+    """末尾未闭合尾段的性质判定（D-3）。
+
+    **完整记录缺换行 ≠ 半行**：前者可能是「写进去了但没提交换行」，贸然截掉就是删数据；
+    后者是从未生效的残字节，可以安全截掉。判定标准 = 能否解析成 JSON 对象。
+    """
+
+    try:
+        payload = json.loads(tail.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return LedgerIssue(
+            E_HALF_LINE, line_number, f"末尾 {trailing} 字节未以换行结尾（半行不生效）"
+        )
+    if not isinstance(payload, Mapping):
+        return LedgerIssue(
+            E_HALF_LINE, line_number, f"末尾 {trailing} 字节未以换行结尾（半行不生效）"
+        )
+    return LedgerIssue(
+        E_UNCOMMITTED_LINE,
+        line_number,
+        f"末尾 {trailing} 字节是完整 JSON 记录但未以换行结尾（需人工确认：可能已写入、只是未提交换行）",
+    )
+
+
 def read_ledger(data: bytes) -> LedgerRead:
     """解析整个账本文件字节（纯函数，可对任意字节跑）。
 
@@ -453,9 +526,8 @@ def read_ledger(data: bytes) -> LedgerRead:
         line_number += 1
         if newline < 0:
             trailing = total - offset
-            issues.append(
-                LedgerIssue(E_HALF_LINE, line_number, f"末尾 {trailing} 字节未以换行结尾（半行不生效）")
-            )
+            tail = data[offset:]
+            issues.append(_tail_issue(tail, line_number, trailing))
             return LedgerRead(
                 records=tuple(records),
                 lines=tuple(lines),
@@ -521,6 +593,12 @@ class ChainView:
 
     @property
     def head(self) -> SnapshotRecord | None:
+        """head = **末条活跃快照**（按 seq），不是字面末行（偏离 D-15）。
+
+        非对齐压缩下，账本字面末行可能是 compress 记录、或已被折叠的快照行；
+        只有「活跃链上 seq 最大的快照」才是「当前状态」的正确锚点。
+        """
+
         if not self.active:
             return None
         return self.snapshots[self.active[-1]]
@@ -563,20 +641,20 @@ class ChainView:
                 seen[fold.folded_into] = record
         return tuple(seen.values())
 
-    def active_digests(self) -> frozenset[str]:
-        digests: set[str] = set()
-        for snap_id in self.active:
-            digests |= self.snapshots[snap_id].recovery_payload.digests()
-        return frozenset(digests)
-
     def references(self) -> dict[str, tuple[int, ...]]:
-        """摘要 → 引用它的账本 seq 列表（升序）。GC 用来解释「最后被谁引用」。"""
+        """摘要 → 引用它的账本 seq 列表（升序）。GC 用来解释「最后被谁引用」。
+
+        注意：这里逐个展开 `snapshot_document` + `objects`，**不调用** `digests()`——
+        `digests()` 的唯一消费者是 `gc.gc_roots`（D-6 闸门：除 gc.py 外禁用，防止在别处
+        另起一套根集合）。
+        """
 
         table: dict[str, list[int]] = {}
         for record in self.records:
             if not isinstance(record, SnapshotRecord):
                 continue
-            for digest in record.recovery_payload.digests():
+            payload = record.recovery_payload
+            for digest in (payload.snapshot_document, *payload.objects):
                 table.setdefault(digest, []).append(record.seq)
         return {digest: tuple(seqs) for digest, seqs in table.items()}
 
@@ -692,6 +770,20 @@ def chain_view(read: LedgerRead) -> ChainView:
         if survivor in remaining:
             remaining.remove(survivor)
         remaining.insert(min(first_index, len(remaining)), survivor)
+        # D-1：非对齐压缩（把早期区间折叠进更晚的快照）会让插入位置与 seq 顺序冲突。
+        # 活跃序列的**定义**始终是 seq 升序；冲突本身作为诊断报告（挂在压缩行上，
+        # 每次读都会重现同一条描述，但不会污染后续追加的 parent 判定）。
+        seqs = [snapshots[snap_id].seq for snap_id in remaining]
+        if seqs != sorted(seqs):
+            issues.append(
+                LedgerIssue(
+                    E_ACTIVE_ORDER_ANOMALY,
+                    record.seq,
+                    f"folded_into={survivor!r}（seq {snapshots[survivor].seq}）插入位置与活跃序列 "
+                    f"seq 顺序冲突；已按 seq 重排（这是非对齐压缩的正常形态，head 取末条活跃快照）",
+                )
+            )
+            remaining.sort(key=lambda snap_id: snapshots[snap_id].seq)
         active = remaining
 
     return ChainView(
@@ -770,6 +862,101 @@ def validate_pin_event_write(
         raise LedgerRejected(exc.message, code=E_INVALID_RECORD) from exc
 
 
+def build_snapshot_record(
+    read: LedgerRead,
+    view: ChainView,
+    *,
+    snap_id: str,
+    label: str,
+    trigger: str,
+    semantic_hash: str,
+    recovery_payload: RecoveryPayload,
+    parent: str | None,
+) -> SnapshotRecord:
+    """写侧「造一条快照行」的唯一实现（D-7：两个后端共用，杜绝口径漂移）。
+
+    校验顺序即契约：字段形态 → snap_id 未占用 → parent 必须是当前 head（或省略）。
+    """
+
+    validate_snapshot_write(
+        snap_id=snap_id,
+        label=label,
+        trigger=trigger,
+        semantic_hash=semantic_hash,
+        recovery_payload=recovery_payload,
+    )
+    if snap_id in view.snapshots:
+        raise LedgerRejected(f"snap_id 重复：{snap_id}", code=E_DUPLICATE_SNAPSHOT)
+    current = view.head
+    wanted = current.snap_id if current else None
+    if parent is not None and parent != wanted:
+        raise LedgerRejected(
+            f"parent={parent!r} 与当前 head={wanted!r} 不符", code=E_PARENT_MISMATCH
+        )
+    return SnapshotRecord(
+        seq=next_seq(read),
+        snap_id=snap_id,
+        label=label,
+        trigger=trigger,
+        semantic_hash=semantic_hash,
+        recovery_payload=recovery_payload,
+        parent=wanted,
+    )
+
+
+def build_compress_record(
+    read: LedgerRead,
+    view: ChainView,
+    *,
+    from_seq: int,
+    to_seq: int,
+    folded_into: str,
+) -> CompressRecord:
+    """造一条压缩登记：终态必须已知、区间必须是快照行、审计哈希取自原行字节。"""
+
+    if folded_into not in view.snapshots:
+        raise LedgerRejected(
+            f"folded_into={folded_into!r} 不是已知快照", code=E_UNKNOWN_SNAPSHOT
+        )
+    for seq in range(from_seq, to_seq + 1):
+        record = read.record(seq)
+        if not isinstance(record, SnapshotRecord):
+            raise LedgerRejected(f"区间里的 seq {seq} 不是快照行", code=E_COMPRESS_RANGE)
+    return CompressRecord(
+        seq=next_seq(read),
+        from_seq=from_seq,
+        to_seq=to_seq,
+        folded_into=folded_into,
+        audit_hashes=audit_hashes_for(read, from_seq, to_seq),
+    )
+
+
+def build_pin_event_record(
+    read: LedgerRead,
+    *,
+    action: str,
+    target_kind: str,
+    target_id: str,
+    reason: str = "",
+) -> PinEventRecord:
+    validate_pin_event_write(
+        action=action, target_kind=target_kind, target_id=target_id, reason=reason
+    )
+    return PinEventRecord(
+        seq=next_seq(read),
+        action=action,
+        target_kind=target_kind,
+        target_id=target_id,
+        reason=reason,
+    )
+
+
+def next_seq(read: LedgerRead) -> int:
+    """下一条有效记录的 seq（= 末条有效记录 +1；空账本从 1 起）。"""
+
+    return 1 if read.head_seq is None else read.head_seq + 1
+
+
 class Ledger(abc.ABC):
     """追加式账本接口。
 
@@ -823,7 +1010,7 @@ class MemoryLedger(Ledger):
 
     @property
     def data(self) -> bytes:
-        """账本原始字节（测试断言「永不重写」用）。"""
+        """账本原始字节（诊断/测试断言「只追加、不改写」用）。"""
 
         return self._data
 
@@ -833,20 +1020,6 @@ class MemoryLedger(Ledger):
     def _append(self, record: Record) -> Record:
         self._data += encode_record(record)
         return record
-
-    def _next_seq(self) -> int:
-        head = self.read().head_seq
-        return 1 if head is None else head + 1
-
-    def _check_parent(self, parent: str | None) -> str | None:
-        view = self.view()
-        current = view.head
-        wanted = current.snap_id if current else None
-        if parent is not None and parent != wanted:
-            raise LedgerRejected(
-                f"parent={parent!r} 与当前 head={wanted!r} 不符", code=E_PARENT_MISMATCH
-            )
-        return wanted
 
     def append_snapshot(
         self,
@@ -858,24 +1031,16 @@ class MemoryLedger(Ledger):
         recovery_payload: RecoveryPayload,
         parent: str | None = None,
     ) -> SnapshotRecord:
-        validate_snapshot_write(
+        read = self.read()
+        record = build_snapshot_record(
+            read,
+            chain_view(read),
             snap_id=snap_id,
             label=label,
             trigger=trigger,
             semantic_hash=semantic_hash,
             recovery_payload=recovery_payload,
-        )
-        if snap_id in self.view().snapshots:
-            raise LedgerRejected(f"snap_id 重复：{snap_id}", code=E_DUPLICATE_SNAPSHOT)
-        resolved_parent = self._check_parent(parent)
-        record = SnapshotRecord(
-            seq=self._next_seq(),
-            snap_id=snap_id,
-            label=label,
-            trigger=trigger,
-            semantic_hash=semantic_hash,
-            recovery_payload=recovery_payload,
-            parent=resolved_parent,
+            parent=parent,
         )
         return self._append(record)  # type: ignore[return-value]
 
@@ -883,35 +1048,20 @@ class MemoryLedger(Ledger):
         self, *, from_seq: int, to_seq: int, folded_into: str
     ) -> CompressRecord:
         read = self.read()
-        view = chain_view(read)
-        if folded_into not in view.snapshots:
-            raise LedgerRejected(
-                f"folded_into={folded_into!r} 不是已知快照", code=E_UNKNOWN_SNAPSHOT
-            )
-        for seq in range(from_seq, to_seq + 1):
-            record = read.record(seq)
-            if not isinstance(record, SnapshotRecord):
-                raise LedgerRejected(
-                    f"区间里的 seq {seq} 不是快照行", code=E_COMPRESS_RANGE
-                )
-        hashes = audit_hashes_for(read, from_seq, to_seq)
-        record = CompressRecord(
-            seq=self._next_seq(),
+        record = build_compress_record(
+            read,
+            chain_view(read),
             from_seq=from_seq,
             to_seq=to_seq,
             folded_into=folded_into,
-            audit_hashes=hashes,
         )
         return self._append(record)  # type: ignore[return-value]
 
     def append_pin_event(
         self, *, action: str, target_kind: str, target_id: str, reason: str = ""
     ) -> PinEventRecord:
-        validate_pin_event_write(
-            action=action, target_kind=target_kind, target_id=target_id, reason=reason
-        )
-        record = PinEventRecord(
-            seq=self._next_seq(),
+        record = build_pin_event_record(
+            self.read(),
             action=action,
             target_kind=target_kind,
             target_id=target_id,
@@ -921,6 +1071,7 @@ class MemoryLedger(Ledger):
 
 
 __all__ = [
+    "E_ACTIVE_ORDER_ANOMALY",
     "E_BLANK_LINE",
     "E_CHAIN_BROKEN",
     "E_COMPRESS_AUDIT",
@@ -934,6 +1085,7 @@ __all__ = [
     "E_PARENT_MISMATCH",
     "E_SEQ_DUPLICATE",
     "E_SEQ_GAP",
+    "E_UNCOMMITTED_LINE",
     "E_UNKNOWN_SNAPSHOT",
     "E_WRITE_FAILED",
     "KINDS",
@@ -958,10 +1110,16 @@ __all__ = [
     "RecoveryPayload",
     "SnapshotRecord",
     "audit_hashes_for",
+    "build_compress_record",
+    "build_pin_event_record",
+    "build_snapshot_record",
     "chain_view",
     "encode_record",
     "line_digest",
+    "next_seq",
     "parse_record",
     "read_ledger",
     "record_to_dict",
+    "validate_pin_event_write",
+    "validate_snapshot_write",
 ]

@@ -9,6 +9,11 @@ page_not_found / file_not_found / capability_unsupported / unresolved_reference�
 `Violation` 是**诊断**而非异常：不变量校验返回列表而不是抛错，以便一次性报告全部问题；
 结构错误用 severity="error"，未解析引用用 severity="unresolved"（契约 Adapter §2
 「不可读不等于不存在」——悬空引用不是结构错误）。
+
+`severity="warning"`（P1.4 增，偏离登记 P14-20）：**可容忍但需要报告的**现象——
+例如 store 账本里的半行/跳号/坏行。它与 `unresolved` 的区别是语义域：`unresolved`
+专表「引用未解析」，`warning` 表「数据面有瑕疵但结构仍可用」。`errors()` 只取 error，
+因此 warning 不参与写侧阻断（阻断与否由各层显式判断）。
 """
 
 from __future__ import annotations
@@ -17,9 +22,10 @@ from dataclasses import dataclass
 from typing import Any
 
 SEVERITY_ERROR = "error"
+SEVERITY_WARNING = "warning"
 SEVERITY_UNRESOLVED = "unresolved"
 
-SEVERITIES = (SEVERITY_ERROR, SEVERITY_UNRESOLVED)
+SEVERITIES = (SEVERITY_ERROR, SEVERITY_WARNING, SEVERITY_UNRESOLVED)
 
 
 class CoreError(Exception):
@@ -96,6 +102,12 @@ def errors(violations: "list[Violation] | tuple[Violation, ...]") -> list[Violat
     """只取结构错误（severity=error）。"""
 
     return [item for item in violations if item.severity == SEVERITY_ERROR]
+
+
+def warnings(violations: "list[Violation] | tuple[Violation, ...]") -> list[Violation]:
+    """只取可容忍诊断（severity=warning）。"""
+
+    return [item for item in violations if item.severity == SEVERITY_WARNING]
 
 
 def unresolved(violations: "list[Violation] | tuple[Violation, ...]") -> list[Violation]:

@@ -206,6 +206,37 @@ def test_apply_rejects_stale_plan(scenario: RootScenario):
     assert scenario.store.cas.exists(scenario.A)
 
 
+def test_apply_rejects_when_plan_has_problems(tmp_path):
+    """D-2：计划里带账本诊断（这里是半行）→ 默认拒绝，一个对象都不动。"""
+
+    store = make_store(tmp_path)
+    blob = store.cas.put(b"orphan-blob")
+    with open(store.layout.ledger_path, "ab") as handle:
+        handle.write(b'{"seq":1,"kind":"snap')
+    trash = MemoryTrash(remove=lambda digest: remove_object(store, digest))
+    plan = scanner(store, trash).scan()
+    assert any(problem.startswith("ledger:ledger_half_line") for problem in plan.problems)
+    with pytest.raises(S.GcError) as info:
+        scanner(store, trash).apply(plan.hash)
+    assert info.value.code == "gc_plan_problems"
+    assert store.cas.exists(blob)
+    assert trash.entries() == ()
+
+
+def test_apply_can_proceed_with_problems_when_explicitly_allowed(tmp_path):
+    """`allow_problems=True` = 操作者显式承担「账本有诊断时仍然回收」的风险。"""
+
+    store = make_store(tmp_path)
+    blob = store.cas.put(b"orphan-blob")
+    with open(store.layout.ledger_path, "ab") as handle:
+        handle.write(b'{"seq":1,"kind":"snap')
+    trash = MemoryTrash(remove=lambda digest: remove_object(store, digest))
+    plan = scanner(store, trash).scan()
+    result = scanner(store, trash).apply(plan.hash, allow_problems=True)
+    assert blob in result.digests
+    assert not store.cas.exists(blob)
+
+
 def test_apply_rejects_after_pin_changes(scenario: RootScenario):
     plan = scanner(scenario.store).scan()
     pin_object(scenario.store, scenario.A)

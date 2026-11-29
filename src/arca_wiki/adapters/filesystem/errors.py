@@ -5,8 +5,10 @@
 - **诊断**用 core 的 `Violation`（code/message/object_id/severity）：物理层发现的
   结构错误也走同一形状，CLI 层不需要为「谁发现的」分叉。
 - **报告**（非结构错误、不能当错误洗掉的观察）用本模块的 `Notice`：**故意**不复用
-  `Violation`——`violation.severity` 的取值域被 core 钉死为 `error|unresolved`，
-  往里塞 `notice` 会让 core 的 `errors()`/`unresolved()` 过滤失效。
+  `Violation`——`Violation` 是「诊断」（有 severity 语义、参与 `errors()`/`unresolved()`
+  过滤），而 `Notice` 是「观察」。`severity` 的取值域由 core 定义
+  （`error|warning|unresolved`；`warning` 档由 P1.4 引入，见 deviations P14-20），
+  本层只用 `error`/`unresolved`——往里塞 `notice` 会把观察伪装成诊断。
 """
 
 from __future__ import annotations

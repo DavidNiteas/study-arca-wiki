@@ -124,6 +124,28 @@ def test_crash_does_not_lose_earlier_objects_from_protection(tmp_path):
     assert any(problem.startswith("ledger:ledger_half_line") for problem in plan.problems)
 
 
+def test_complete_line_without_newline_blocks_append(tmp_path):
+    """D-3：尾段是**完整记录**只是缺换行 → 不改账本字节，拒绝追加并要求人工确认。"""
+
+    store = make_store(tmp_path)
+    add_snapshot(store, "s1")
+    add_snapshot(store, "s2")
+    raw = file_bytes(store.layout.ledger_path)
+    assert raw.endswith(b"\n")
+    with open(store.layout.ledger_path, "wb") as handle:
+        handle.write(raw[:-1])  # 去掉最后一个换行：s2 那行悬空（完整但未提交）
+
+    restarted = S.FilesystemStore.open(tmp_path)
+    read = restarted.ledger.read()
+    assert [issue.code for issue in read.issues] == ["ledger_uncommitted_line"]
+    assert [record.snap_id for record in read.records] == ["s1"]
+    before = file_bytes(restarted.layout.ledger_path)
+    with pytest.raises(S.LedgerRejected) as info:
+        add_snapshot(restarted, "s3")
+    assert info.value.code == "ledger_uncommitted_line"
+    assert file_bytes(restarted.layout.ledger_path) == before  # 字节一个都没动
+
+
 # ---------------------------------------------------------------------------
 # 对象
 # ---------------------------------------------------------------------------

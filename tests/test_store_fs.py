@@ -264,6 +264,29 @@ def test_staging_residue_is_reported_in_inventory(tmp_path):
     assert ".staging/.stage-dead" in residue
 
 
+def test_pins_staging_residue_is_reported_in_inventory(tmp_path, monkeypatch):
+    """D-5(b)：`.wiki/.stage-*`（pins/ledger 原子替换的暂存）也要在清单里可见。"""
+
+    from arca_wiki import fsops
+
+    store = make_store(tmp_path)
+    store.pins.add(S.PinTarget(S.TARGET_SNAPSHOT, "s1"), added_at="2026-01-01")
+
+    real_stage = fsops.stage_bytes
+
+    def stage_then_die(*args, **kwargs):
+        real_stage(*args, **kwargs)
+        raise OSError("simulated crash after staging")
+
+    monkeypatch.setattr(fsops, "stage_bytes", stage_then_die)
+    with pytest.raises(OSError):
+        store.pins.add(S.PinTarget(S.TARGET_OBJECT, S.digest_of(b"x")), added_at="2026-01-01")
+    monkeypatch.undo()
+
+    residue = S.FilesystemStore.open(tmp_path).cas.inventory().residue
+    assert any(name.startswith(".stage-") for name in residue), residue
+
+
 def test_successful_stream_write_leaves_no_staging(tmp_path):
     import io
 

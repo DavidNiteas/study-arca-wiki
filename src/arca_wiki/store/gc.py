@@ -57,6 +57,7 @@ ORPHAN_FOLDED = "folded_range"
 TRASH_RETENTION_DAYS = 30
 
 E_PLAN_STALE = "gc_plan_stale"
+E_PLAN_PROBLEMS = "gc_plan_problems"
 E_APPLY_INCOMPLETE = "gc_apply_incomplete"
 E_TRASH_INVALID = "gc_trash_invalid"
 
@@ -84,6 +85,25 @@ class PlanStale(GcError):
         super().__init__(
             f"计划哈希不符（期望 {expected[:12]}…，当前 {current[:12]}…）：请重新 scan",
             code=E_PLAN_STALE,
+        )
+
+
+class PlanProblems(GcError):
+    """计划里带诊断（账本坏行/缺失对象/pin 指向不存在…）→ 默认拒绝回收。
+
+    D-2 裁定：GC 是删字节的动作，**任何诊断在场时默认停手**；要越过必须
+    `apply(..., allow_problems=True)` 显式承担风险（plan-hash 已绑定 problems，
+    所以「什么问题、什么时候的」是可复现的）。
+    """
+
+    code = E_PLAN_PROBLEMS
+
+    def __init__(self, problems: tuple[str, ...]) -> None:
+        self.problems = problems
+        preview = "；".join(problems[:5])
+        super().__init__(
+            f"计划含 {len(problems)} 条诊断，默认拒绝回收（先修/确认，或显式 allow_problems=True）：{preview}",
+            code=E_PLAN_PROBLEMS,
         )
 
 
@@ -424,12 +444,21 @@ class GcScanner:
     def scan(self) -> GcPlan:
         return build_plan(self.cas, self.ledger, self.pins)
 
-    def apply(self, plan_hash: str) -> GcApplyResult:
-        """按计划哈希回收孤儿（进 trash）。哈希不符即拒绝，不做任何删除。"""
+    def apply(self, plan_hash: str, *, allow_problems: bool = False) -> GcApplyResult:
+        """按计划哈希回收孤儿（进 trash）。
+
+        两道闸（次序固定）：
+
+        1. **哈希绑定**：重新扫一遍，哈希不符即 `PlanStale`——「看旧报告删新状态」不可能发生；
+        2. **诊断停手**（D-2）：计划里 `problems` 非空 → `PlanProblems`，默认一个对象都不动。
+           要越过必须 `allow_problems=True`（显式承担风险；problems 已绑定进 plan-hash）。
+        """
 
         current = self.scan()
         if current.hash != plan_hash:
             raise PlanStale(expected=plan_hash, current=current.hash)
+        if current.problems and not allow_problems:
+            raise PlanProblems(current.problems)
         moved: list[Orphan] = []
         for orphan in current.orphans:
             try:
@@ -447,6 +476,7 @@ class GcScanner:
 
 __all__ = [
     "E_APPLY_INCOMPLETE",
+    "E_PLAN_PROBLEMS",
     "E_PLAN_STALE",
     "E_TRASH_INVALID",
     "GC_PLAN_SCHEMA",
@@ -465,6 +495,7 @@ __all__ = [
     "GcScanner",
     "GcTrash",
     "Orphan",
+    "PlanProblems",
     "PlanStale",
     "RootClaim",
     "RootSet",

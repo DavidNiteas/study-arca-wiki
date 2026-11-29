@@ -34,9 +34,18 @@ def append(ledger, snap_id: str, *, body: bytes = b"doc", parent: str | None = N
     )
 
 
-@pytest.fixture()
-def ledger() -> S.MemoryLedger:
-    return S.MemoryLedger()
+@pytest.fixture(params=["memory", "fs"])
+def ledger(request, tmp_path):
+    """D-7：账本语义**两个后端跑同一组用例**（此前只跑内存版，FS 实现的口径漂移无人抓）。
+
+    后端差异只在物理面（追加/截尾/回读），语义面（记录/视图/诊断/审计哈希）必须一致。
+    两实现共用 `ledger.py` 的 `build_*` 与 `chain_view`，所以「同一组用例」不是巧合而是结构保证。
+    """
+
+    if request.param == "memory":
+        return S.MemoryLedger()
+    layout = S.StoreLayout.for_space(tmp_path / "space").ensure()
+    return S.FilesystemLedger(layout)
 
 
 # ---------------------------------------------------------------------------
@@ -184,6 +193,25 @@ def test_parse_rejects_short_digest():
         )
 
 
+def test_parse_rejects_recovery_payload_missing_objects():
+    """D-4：`objects` 缺字段 = 记录不完整（不许默认成空数组，否则审计口径被悄悄放宽）。"""
+
+    with pytest.raises(S.LedgerCorrupt) as info:
+        S.parse_record(
+            {
+                "seq": 1,
+                "kind": "snapshot",
+                "snap_id": "s1",
+                "label": "",
+                "trigger": "t",
+                "semantic_hash": doc(),
+                "recovery_payload": {"snapshot_document": doc()},
+                "parent": None,
+            }
+        )
+    assert info.value.code == "ledger_invalid_record"
+
+
 def test_recovery_payload_rejects_bad_object_digest():
     with pytest.raises(ValueError):
         S.RecoveryPayload(snapshot_document="not-a-digest")
@@ -207,6 +235,19 @@ def test_read_half_line_is_not_a_record(ledger):
     assert read.trailing_partial_bytes == len(partial)
     assert read.effective_bytes == len(ledger.data)
     assert [issue.code for issue in read.issues] == ["ledger_half_line"]
+
+
+def test_read_complete_line_without_newline_reports_uncommitted(ledger):
+    """D-3：完整 JSON 记录缺换行 ≠ 半行——它可能已经写进去了，必须人工确认，不能当垃圾截掉。"""
+
+    append(ledger, "s1")
+    append(ledger, "s2")
+    data = ledger.data.rstrip(b"\n")
+    read = S.read_ledger(data)
+    assert [record.snap_id for record in read.records] == ["s1"]
+    assert read.trailing_partial_bytes > 0
+    assert [issue.code for issue in read.issues] == ["ledger_uncommitted_line"]
+    assert "人工确认" in read.issues[0].detail
 
 
 def test_read_blank_line_reported(ledger):
@@ -259,6 +300,37 @@ def test_issue_to_violation_carries_line_number(ledger):
     violation = read.issues[0].to_violation()
     assert violation.code == "ledger_invalid_json"
     assert "第 2 行" in violation.message
+
+
+def test_issue_severity_mapping_splits_tolerable_from_breaking():
+    """D-11：坏行/跳号 = warning；链条断裂/审计不符/顺序异常 = error；未登记 = error。"""
+
+    warning_codes = (
+        S.E_HALF_LINE,
+        S.E_UNCOMMITTED_LINE,
+        S.E_INVALID_JSON,
+        S.E_INVALID_RECORD,
+        S.E_SEQ_GAP,
+        S.E_SEQ_DUPLICATE,
+        S.E_COMPRESS_NO_EFFECT,
+    )
+    for code in warning_codes:
+        issue = S.LedgerIssue(code, 1)
+        assert issue.severity == "warning", code
+        assert issue.to_violation().severity == "warning"
+
+    error_codes = (
+        S.E_CHAIN_BROKEN,
+        S.E_DUPLICATE_SNAPSHOT,
+        S.E_COMPRESS_RANGE,
+        S.E_COMPRESS_AUDIT,
+        S.E_ACTIVE_ORDER_ANOMALY,
+        "some_future_code",
+    )
+    for code in error_codes:
+        issue = S.LedgerIssue(code, 1)
+        assert issue.severity == "error", code
+        assert issue.to_violation().severity == "error"
 
 
 # ---------------------------------------------------------------------------
@@ -386,6 +458,45 @@ def test_compress_terminal_survives_later_compression(ledger):
     assert view.active == ("s5",)
     assert [record.snap_id for record in view.compress_terminals()] == ["s3", "s5"]
     assert view.state_of("s3") == "folded"
+
+
+def test_compress_non_aligned_range_keeps_active_sorted_and_head_last(ledger):
+    """D-1：把早期区间折叠进**更晚**的快照（非对齐）时，活跃序列必须仍按 seq 升序。"""
+
+    for name in ("s1", "s2", "s3", "s4", "s5", "s6"):
+        append(ledger, name)
+    ledger.append_compress(from_seq=1, to_seq=2, folded_into="s6")
+    view = ledger.view()
+    assert view.active == ("s3", "s4", "s5", "s6")
+    assert [record.seq for record in view.walk()] == sorted(record.seq for record in view.walk())
+    assert view.head.snap_id == "s6"
+    assert [issue.code for issue in view.issues] == ["ledger_active_order_anomaly"]
+
+
+def test_aligned_compress_has_no_order_anomaly(ledger):
+    for name in ("s1", "s2", "s3", "s4", "s5", "s6"):
+        append(ledger, name)
+    ledger.append_compress(from_seq=1, to_seq=2, folded_into="s3")
+    ledger.append_compress(from_seq=3, to_seq=4, folded_into="s5")
+    view = ledger.view()
+    assert view.active == ("s5", "s6")
+    assert view.head.snap_id == "s6"
+    assert "ledger_active_order_anomaly" not in [issue.code for issue in view.issues]
+
+
+def test_active_order_anomaly_is_reported_once_and_does_not_poison_later_appends(ledger):
+    """异常是一次性的顺序描述（挂在压缩行上），不会让后续追加永久报 chain_broken。"""
+
+    for name in ("s1", "s2", "s3", "s4", "s5", "s6"):
+        append(ledger, name)
+    ledger.append_compress(from_seq=1, to_seq=2, folded_into="s6")
+    appended = append(ledger, "s7")
+    assert appended.parent == "s6"
+    view = ledger.view()
+    codes = [issue.code for issue in view.issues]
+    assert codes == ["ledger_active_order_anomaly"]
+    assert view.head.snap_id == "s7"
+    assert view.active == ("s3", "s4", "s5", "s6", "s7")
 
 
 def test_audit_hashes_for_missing_seq_rejected(ledger):

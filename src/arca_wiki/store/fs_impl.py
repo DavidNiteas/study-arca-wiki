@@ -51,7 +51,7 @@ from .cas import (
 )
 from .ledger import (
     E_INVALID_RECORD,
-    E_UNKNOWN_SNAPSHOT,
+    E_UNCOMMITTED_LINE,
     E_WRITE_FAILED,
     CompressRecord,
     Ledger,
@@ -61,12 +61,12 @@ from .ledger import (
     PinEventRecord,
     RecoveryPayload,
     SnapshotRecord,
-    audit_hashes_for,
+    build_compress_record,
+    build_pin_event_record,
+    build_snapshot_record,
     chain_view,
     encode_record,
     read_ledger,
-    validate_pin_event_write,
-    validate_snapshot_write,
 )
 from .pins import (
     Pins,
@@ -321,6 +321,12 @@ class FilesystemCas(CasStore):
         residue: list[str] = []
         if not os.path.isdir(fsops.to_api_path(self.layout.objects_dir)):
             return CasInventory({}, ())
+        # D-5：`.wiki/.stage-*`（pins/ledger 的原子替换暂存）也算残留——扫描成本同阶，
+        # 报出来比让它在目录里隐形更诚实。仍然**只报告不自动删**。
+        if os.path.isdir(fsops.to_api_path(self.layout.wiki_dir)):
+            for entry in fsops.iter_children(self.layout.wiki_dir):
+                if entry.name.startswith(".stage"):
+                    residue.append(entry.name)
         for shard in fsops.iter_children(self.layout.objects_dir):
             if not shard.is_dir(follow_symlinks=False):
                 residue.append(shard.name)
@@ -373,7 +379,7 @@ class FilesystemCas(CasStore):
 
 
 class FilesystemLedger(Ledger):
-    """`.wiki/ledger.jsonl`：追加 + 尾部半行修复（**从不重写有效历史**）。"""
+    """`.wiki/ledger.jsonl`：追加 + 尾部修复（**从不重写有效历史**）。"""
 
     def __init__(self, layout: StoreLayout) -> None:
         self.layout = layout
@@ -393,16 +399,32 @@ class FilesystemLedger(Ledger):
     def read(self) -> LedgerRead:
         return read_ledger(self._raw())
 
+    @property
+    def data(self) -> bytes:
+        """账本原始字节（诊断/测试断言「只追加、不改写」用）。"""
+
+        return self._raw()
+
     # -- 写 ----------------------------------------------------------------
 
-    def _next_seq(self, read: LedgerRead) -> int:
-        return 1 if read.head_seq is None else read.head_seq + 1
-
     def _repair_tail(self, read: LedgerRead) -> int:
-        """截掉从未生效的半行尾段；返回截掉的字节数（0 = 无需修复）。"""
+        """处理未闭合尾段；返回截掉的字节数（0 = 无需修复）。
+
+        D-3：尾段若是**完整 JSON 记录**（只是缺换行），可能在别处已生效——
+        截掉等于删数据，所以拒绝追加、一个字节都不动，交人工确认。
+        只有「不可解析的残字节」才按半行截掉。
+        """
 
         if not read.trailing_partial_bytes:
             return 0
+        uncommitted = read.issues_of(E_UNCOMMITTED_LINE)
+        if uncommitted:
+            raise LedgerRejected(
+                f"账本尾部有完整记录但缺少换行（第 {uncommitted[0].line_number} 行，"
+                f"{read.trailing_partial_bytes} 字节）：请人工确认该行是否应生效，"
+                "确认后手工补换行或删除该行，再重试",
+                code=E_UNCOMMITTED_LINE,
+            )
         fsops.truncate_file(self.layout.ledger_path, read.effective_bytes)
         return read.trailing_partial_bytes
 
@@ -434,53 +456,27 @@ class FilesystemLedger(Ledger):
         parent: str | None = None,
     ) -> SnapshotRecord:
         read = self.read()
-        view = chain_view(read)
-        validate_snapshot_write(
+        record = build_snapshot_record(
+            read,
+            chain_view(read),
             snap_id=snap_id,
             label=label,
             trigger=trigger,
             semantic_hash=semantic_hash,
             recovery_payload=recovery_payload,
-        )
-        if snap_id in view.snapshots:
-            raise LedgerRejected(f"snap_id 重复：{snap_id}", code="ledger_duplicate_snapshot")
-        current = view.head
-        wanted = current.snap_id if current else None
-        if parent is not None and parent != wanted:
-            raise LedgerRejected(
-                f"parent={parent!r} 与当前 head={wanted!r} 不符", code="ledger_parent_mismatch"
-            )
-        record = SnapshotRecord(
-            seq=self._next_seq(read),
-            snap_id=snap_id,
-            label=label,
-            trigger=trigger,
-            semantic_hash=semantic_hash,
-            recovery_payload=recovery_payload,
-            parent=wanted,
+            parent=parent,
         )
         self._append(record, read)
         return record
 
     def append_compress(self, *, from_seq: int, to_seq: int, folded_into: str) -> CompressRecord:
         read = self.read()
-        view = chain_view(read)
-        if folded_into not in view.snapshots:
-            raise LedgerRejected(f"folded_into={folded_into!r} 不是已知快照", code=E_UNKNOWN_SNAPSHOT)
-        for seq in range(from_seq, to_seq + 1):
-            record = read.record(seq)
-            if not isinstance(record, SnapshotRecord):
-                raise LedgerRejected(
-                    f"区间 [{from_seq}..{to_seq}] 里的 seq {seq} 不是快照行",
-                    code="ledger_compress_range_invalid",
-                )
-        hashes = audit_hashes_for(read, from_seq, to_seq)
-        record = CompressRecord(
-            seq=self._next_seq(read),
+        record = build_compress_record(
+            read,
+            chain_view(read),
             from_seq=from_seq,
             to_seq=to_seq,
             folded_into=folded_into,
-            audit_hashes=hashes,
         )
         self._append(record, read)
         return record
@@ -489,11 +485,8 @@ class FilesystemLedger(Ledger):
         self, *, action: str, target_kind: str, target_id: str, reason: str = ""
     ) -> PinEventRecord:
         read = self.read()
-        validate_pin_event_write(
-            action=action, target_kind=target_kind, target_id=target_id, reason=reason
-        )
-        record = PinEventRecord(
-            seq=self._next_seq(read),
+        record = build_pin_event_record(
+            read,
             action=action,
             target_kind=target_kind,
             target_id=target_id,
