@@ -475,6 +475,36 @@ def test_gc_scan_apply_trash_purge_full_cycle(tmp_path):
     assert trash["result"]["count"] == 0
 
 
+def test_gc_apply_partial_failure_is_exit_2(tmp_path, monkeypatch):
+    """部分对象已进 trash 后失败 = 「部分未知」档（退出码 2），不是 I/O 损坏（4）。"""
+
+    root = _init_space(tmp_path)
+    store = S.FilesystemStore.open(root)
+    store.cas.put(b"one")
+    store.cas.put(b"two")
+    _, scanned = _run("gc", "scan", str(root))
+    plan_hash = scanned["result"]["plan_hash"]
+
+    real = S.FilesystemTrash.sink
+    calls = {"n": 0}
+
+    def flaky(self, orphan):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise OSError("disk full")
+        return real(self, orphan)
+
+    monkeypatch.setattr(S.FilesystemTrash, "sink", flaky)
+    code, receipt = _run("gc", "apply", str(root), "--plan-hash", plan_hash)
+
+    assert code == 2
+    assert receipt["status"] == "partial"
+    assert receipt["error"]["code"] == "invalid_tree"
+    assert receipt["error"]["details"]["detail_code"] == "gc_apply_incomplete"
+    assert receipt["error"]["details"]["moved"], "已移动的对象必须如实报告"
+    assert receipt["error"]["details"]["failed"]
+
+
 def test_gc_purge_requires_date_usage_error(capsys):
     code = main(["gc", "purge", "some-dir"])
 

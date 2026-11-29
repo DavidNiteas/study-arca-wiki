@@ -62,6 +62,9 @@ _SNAPSHOT_CODES = {
     "snapshot_schema_unsupported": ErrorCode.schema_unsupported,
 }
 
+#: forge 词表全集（用于判断域内码是否需要替换成词表内码以得到正确退出码）
+_KNOWN_FORGE_CODES = frozenset(code.value for code in ErrorCode)
+
 
 # ---------------------------------------------------------------------------
 # 域内异常 → forge 错误码（唯一映射点）
@@ -84,9 +87,17 @@ def cli_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
                 details["detail_code"] = detail_code
             if exc.published:
                 details["published"] = list(exc.published)
-            raise ForgeError(
-                exc.code, exc.message, details, status=exc.status, warnings=exc.hints
-            ) from exc
+            code = exc.code
+            # 词表外的域内码（如 write_indeterminate）不能直接透传：未知码会按「保守」映射到
+            # 退出码 4，而部分发布/混合态的语义是「部分未知」→ 必须落 2（P13-15）。
+            if code not in _KNOWN_FORGE_CODES:
+                details["detail_code"] = code
+                code = (
+                    ErrorCode.invalid_tree
+                    if exc.status in ("rejected", "indeterminate", "partial")
+                    else ErrorCode.io_error
+                )
+            raise ForgeError(code, exc.message, details, status=exc.status, warnings=exc.hints) from exc
         except StructureError as exc:  # pragma: no cover - StructureError 是 AdapterRejected 子类
             raise ForgeError(
                 exc.code, exc.message, {"detail_code": exc.detail_code, "object_id": exc.subject}
@@ -122,12 +133,14 @@ def cli_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
             code = {
                 "gc_plan_stale": ErrorCode.plan_mismatch,
                 "gc_trash_invalid": ErrorCode.usage_error,
-                "gc_apply_incomplete": ErrorCode.io_error,
+                "gc_apply_incomplete": ErrorCode.invalid_tree,
             }.get(exc.code, ErrorCode.invalid_tree)
+            # 部分移动已完成 = 「部分未知」档（退出码 2），不是 I/O 损坏（4）
             status = "partial" if exc.code == "gc_apply_incomplete" else "rejected"
             details = {"detail_code": exc.code}
             if isinstance(exc, S.GcApplyIncomplete):
                 details["moved"] = [item.to_dict() for item in exc.moved]
+                details["failed"] = exc.failed.digest
             if isinstance(exc, S.PlanProblems):
                 details["problems"] = list(exc.problems)
             raise ForgeError(code, exc.message, details, status=status) from exc
