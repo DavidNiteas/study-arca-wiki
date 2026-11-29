@@ -45,7 +45,9 @@ def capabilities() -> tuple[str, dict]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    return run_app(app, argv, prog_name="aw")
+    # 回执 envelope 的 tool 必须标识被调用工具：显式传本库 TOOL_ID，
+    # 不得沿用 forge 封装层缺省的 study-arca-forge（跨成员协议缺陷修正，P1.1）。
+    return run_app(app, argv, prog_name="aw", tool_id=TOOL_ID)
 
 
 if __name__ == "__main__":
