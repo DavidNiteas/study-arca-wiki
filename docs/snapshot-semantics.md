@@ -173,3 +173,16 @@ recovery_payload = {snapshot_document: <信封在 CAS 的摘要>, objects: [<blo
 - **不换** store 的 `gc.canonical_json`（P14-9 已注明等价，P1.9 再统一）。
 - **前置校验**：结构错误的空间不签发快照（`invalid_tree`）；悬空引用只登记不拒收（P15-17）。
 - **provenance 不继承**：`projected` 等生成元数据不进快照，回收判定不得据快照继承（P15-14）。
+
+## 10. scope（P1.10 R1）：子树快照
+
+- 信封可选字段 `scope`：缺省 / `full` = 全 Space；`subtree:<page_id>` = 只冻结该 Page 子树。
+  `full` 时**不写**该字段（既有快照字节与摘要不变）。
+- 子树语义投影 = 用 `subtree_model(model, page_id)` 收窄模型后再走同一套投影：
+  页 = 该页 + 子孙（子树根 `parent_id=None`）；文件 = owner 在子树内；关系 = 两端都在
+  子树内（外部地址视为「在」，跨边界排除）；别名 = 目标在子树内。
+- `semantic_hash` 按子树算（不是全 Space）；`semantics.root_page_id` 必须等于子树根。
+- 账本行同带 `scope`（`full` 省略），父指针按 scope 各自成链；`snapshot list` 的 `head`
+  仍指全 Space 链，子树链用 `head_of(scope)` / `walk_of(scope)`。
+- 对账：同 scope 正常三维对账；scope 不同（子树 vs 全树 / 两棵不同子树）一律
+  `overall=unproven` + `consistency_warnings[].code=scope_mismatch`，不产出 diff 列表。

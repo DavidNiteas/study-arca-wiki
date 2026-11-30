@@ -355,3 +355,19 @@ D-11 需要 warning 档，而 core 原先把 severity 域钉死为 `error|unreso
 | **D7** | 契约字面名 `blobs` / `bytes_ref` 与实现表名 `cas_blobs` / `file_blobs` 不对齐，未在文档显式登记 | 在 `docs/sqlite-backend.md` 增加「契约名 ↔ 实现表名」对照 |
 | **D8** | ledger/pins 未纳入三后端参数化对跑（当前 ledger 只跑 Memory↔SQLite，pins 只跑 SQLite） | P1.9+ 把 `Ledger`/`PinStore` 契约用例参数化到 Memory/FS/SQLite（对齐 P14-14 惯法） |
 | **D9** | 验收条目小不对称（P1-09 未逐项展开子判据计数，P1-11 标题仍写「三站」） | 验收报告模板化时统一条目粒度与标题 |
+
+---
+
+# P1.10 · 三层适配偏离与施工口径登记
+
+> 设计来源：`_dev/ark-refoundation/research/p2-session-design.md`（Session 元类）+ v4 草案 §3.3（叙事层）。
+> 三层适配关系全文见 `docs/three-layer-adaptation.md`；本表只登记**契约/口径层面的偏离**。编号沿用 `P110-n`。
+
+| 编号 | 内容 | 理由 | 裁决 |
+|---|---|---|---|
+| **P110-1** | 快照信封新增**可选** `scope` 字段（`full` 省略 / `subtree:<page_id>`）；账本快照行同款可选字段；`full` 时序列化省略，既有快照与账本字节不变 | R1 子树快照需要「这份凭证覆盖哪棵子树」的登记位；契约 Snapshot §1 的信封字段集未预留扩展位，按「可选增补 + 缺省=full」扩展，`from_mapping` 同时接受两种字段集 | 已采纳（P1.10）；旧文档/旧账本零迁移 |
+| **P110-2** | 子树语义投影的边界归一：子树根 `parent_id=None`、跨边界 Relation 排除、外部地址端点保留 | 单根不变量要求收窄模型只有一个根；跨边界关系若保留会产生「指向子树外对象」的 unresolved 噪音，子树快照不替外部对象作证 | 已采纳（P1.10）；diff 对 scope 不同一律 unproven（`scope_mismatch`），不做跨范围对账 |
+| **P110-3** | `fsops.write_guarded` 增 `if_match_sha256`（含 `MATCH_ABSENT="absent"`），`revision_conflict` 复用 forge 词表值；账本 append / pins 替换 / `save_space` 覆盖均接线 | R2「文件级条件写」；原实现一律 `unsupported`（目录后端无法证明无外部写者）。本批把它定位为**单写者乐观锁**（条件复核 + 同卷替换），不声明跨进程互斥；`save_space(expected_revision=...)` 继续保持 `capability_unsupported` | 已采纳（P1.10）；SQLite 侧用 `expected_revision` + `expected_file_sha256` 行级校验 |
+| **P110-4** | `PageRecord.generated` / `page.json.generated` 为**可选**字段（只在 True 时落盘）；`PageMeta` 的未知字段基准改为显式 `PAGE_META_KEYS`；SQLite `pages.generated` 列（DDL v2 + 幂等迁移） | R3「Page 级生成标记」；契约 Page §2 字段表无该位。只在 True 时落盘保持既有 page.json 字节不变；生成标记不进语义投影与哈希（presentation 事实），但进 Page 修订（翻转可检测） | 已采纳（P1.10） |
+| **P110-5** | `list_files` 的 `schema` 过滤 = 读 JSON 载体（`application/json` / `*+json`）**顶层 `schema` 字段**；目录后端参数名 `schema`、SQLite 参数名 `schema_filter`；不可读/非法 JSON 一律拒绝 | R4「按类型检索」；契约没有「文件 schema」这一概念，卡文件（`files/session.json` 等）的类型身份写在字节内顶层 `schema`。lint 不接受「读不出就当没有」，因此 fail-closed | 已采纳（P1.10）；media_type 支持精确与 `type/*` 通配 |
+| **P110-6** | 账本 `head` 语义收窄为「**全 Space 链（scope=full）**的末条活跃快照」；子树链用 `head_of(scope)` / `walk_of(scope)`；父指针按 scope 各自成链 | 同一账本承载多 scope 时，字面末条可能属于子树链；若 head 仍取「末条活跃快照」，全 Space 快照的父指针会被子树快照污染。既有账本全是 full，行为与 P1.9 完全一致 | 已采纳（P1.10） |
