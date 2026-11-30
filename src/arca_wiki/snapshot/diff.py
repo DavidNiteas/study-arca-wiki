@@ -46,6 +46,7 @@ from .document import (
     DIMENSIONS,
     PROFILE_PLAIN,
     PROFILE_RICH,
+    SCOPE_FULL,
     SEMANTICS_SCHEMA,
     SNAPSHOT_SCHEMA,
     SnapshotDocument,
@@ -157,6 +158,73 @@ def _semantic_hash_of(value: Any) -> str | None:
         raw = value.get("semantic_hash")
         return str(raw) if isinstance(raw, str) else None
     return None
+
+
+def _scope_of(value: Any) -> str | None:
+    """输入声明的快照 scope；裸语义投影（无信封）返回 None = 未知、不参与 scope 判定。"""
+
+    if isinstance(value, SnapshotDocument):
+        return value.scope
+    if isinstance(value, Mapping) and value.get("schema") == SNAPSHOT_SCHEMA:
+        return str(value.get("scope", SCOPE_FULL))
+    return None
+
+
+def _scope_mismatch_result(
+    a: Mapping[str, Any],
+    b: Mapping[str, Any],
+    left: Any,
+    right: Any,
+    scope_a: str,
+    scope_b: str,
+) -> "DiffResult":
+    """scope 不同（子树 vs 全树 / 两棵不同子树）→ 不可对账。
+
+    两类快照覆盖的对象集合本来就不同（子树快照里没有全树的页），按字段直接比会产生
+    大量 `page_removed` / `content_changed` 假差异。诚实结论：所有维度 **unproven**，
+    报告里给 `scope_mismatch` 告警并列出两侧 scope；不产出任何 diff 列表。
+    """
+
+    kinds: dict[str, str] = {}
+    warnings: list[dict[str, Any]] = []
+    for side, semantics in (("a", a), ("b", b)):
+        raw = semantics.get("consistency")
+        kind = raw.get("kind") if isinstance(raw, Mapping) else None
+        kinds[side] = str(kind) if kind is not None else ""
+        if kind is None:
+            warnings.append(
+                {
+                    "code": "consistency_missing",
+                    "side": side,
+                    "detail": "快照未声明 consistency（无法证明读取一致性）",
+                }
+            )
+        elif kind not in _PROVING_KINDS:
+            warnings.append(
+                {
+                    "code": "consistency_not_lossless",
+                    "side": side,
+                    "kind": str(kind),
+                    "detail": "一致性等级不是 atomic/observed：允许诊断，不得作为无损迁移成功依据",
+                }
+            )
+    warnings.append(
+        {
+            "code": "scope_mismatch",
+            "a": scope_a,
+            "b": scope_b,
+            "detail": "两份快照覆盖范围不同（full vs subtree / 不同子树），不可按字段对账",
+        }
+    )
+    return DiffResult(
+        equivalent=False,
+        overall=UNPROVEN,
+        dimensions={name: UNPROVEN for name in DIMENSIONS},
+        consistency_warnings=tuple(warnings),
+        semantic_hash_a=_semantic_hash_of(left),
+        semantic_hash_b=_semantic_hash_of(right),
+        consistency=kinds,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -272,6 +340,11 @@ def diff(left: Any, right: Any) -> DiffResult:
 
     a = _semantics_of(left)
     b = _semantics_of(right)
+
+    scope_a = _scope_of(left)
+    scope_b = _scope_of(right)
+    if scope_a is not None and scope_b is not None and scope_a != scope_b:
+        return _scope_mismatch_result(a, b, left, right, scope_a, scope_b)
 
     structure: list[dict[str, Any]] = []
     metadata: list[dict[str, Any]] = []

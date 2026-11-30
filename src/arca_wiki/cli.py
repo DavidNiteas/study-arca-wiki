@@ -197,6 +197,7 @@ def _page_row(record: Any, path: str) -> dict[str, Any]:
         "path": path,
         "file_ids": list(record.file_ids),
         "aliases": list(record.aliases),
+        "generated": bool(getattr(record, "generated", False)),
     }
 
 
@@ -525,16 +526,33 @@ def content_read(
 @cli_errors
 def file_list(
     directory: str = typer.Argument(..., help="Space 根目录"),
-    page: str = typer.Option(..., "--page", help="PageId（文件 owner）"),
+    page: str | None = typer.Option(None, "--page", help="PageId（文件 owner；省略=全 Space）"),
+    media_type: str | None = typer.Option(
+        None, "--media-type", help="按 manifest 的 media_type 过滤（支持 type/* 通配）"
+    ),
+    schema: str | None = typer.Option(
+        None, "--schema", help="按 JSON 载体顶层 schema 过滤（lint 按类型找卡）"
+    ),
 ) -> tuple[str, dict]:
-    """列出某页拥有的文件（清单事实 + 当前物理路径）。"""
+    """列出文件（清单事实 + 当前物理路径）；可按 owner / media_type / schema 过滤。"""
 
-    result = _load(directory)
+    root = _root(directory)
+    result = _load(root)
     model = _usable(result)
-    _page(model, page)
+    if page is not None:
+        _page(model, page)
+    records = backend.list_files(
+        root,
+        model,
+        result.file_paths,
+        media_type=media_type,
+        schema=schema,
+        owner_page_id=page,
+    )
     rows = [
         {
             "file_id": record.file_id,
+            "owner_page_id": record.owner_page_id,
             "filename": record.filename,
             "media_type": record.media_type,
             "size": record.size,
@@ -542,10 +560,16 @@ def file_list(
             "path": result.file_paths.get(record.file_id, ""),
             "projected": bool(getattr(record, "projected", False)),
         }
-        for record in sorted(model.files.values(), key=lambda item: item.file_id)
-        if record.owner_page_id == page
+        for record in records
     ]
-    return "ok", {"page_id": page, "count": len(rows), "files": rows}
+    payload: dict[str, Any] = {
+        "count": len(rows),
+        "files": rows,
+        "filters": {"media_type": media_type, "schema": schema},
+    }
+    if page is not None:
+        payload["page_id"] = page
+    return "ok", payload
 
 
 @file_app.command("copy-out")
@@ -641,6 +665,11 @@ def snapshot_create(
     directory: str = typer.Argument(..., help="Space 根目录"),
     label: str = typer.Option(..., "--label", help="快照标签（进账本，≤160 字符）"),
     parent: str | None = typer.Option(None, "--parent", help="父快照（省略=自动接当前 head）"),
+    subtree: str | None = typer.Option(
+        None,
+        "--subtree",
+        help="只冻结该 Page 子树（scope=subtree:<page_id>；与全 Space 快照共存同一账本）",
+    ),
 ) -> tuple[str, dict]:
     """语义投影 → 快照文档 → 字节入 CAS → 账本追加（严格入口只拒坏树/未闭合发布；开放目录下 consistency=mixed 仍提交，无损证明需声明独占读窗口）。"""
 
@@ -653,6 +682,7 @@ def snapshot_create(
         label=label,
         trigger=_trigger(label),
         parent=parent,
+        subtree=subtree,
     )
     return "committed", {
         "snap_id": record.snap_id,
@@ -660,10 +690,12 @@ def snapshot_create(
         "label": record.label,
         "trigger": record.trigger,
         "parent": record.parent,
+        "scope": record.scope,
         "semantic_hash": record.semantic_hash,
         "document_digest": document.document_digest,
         "objects": len(document.objects),
         "consistency": read.consistency,
+        "pages": len(document.semantics.get("pages") or ()),
     }
 
 
@@ -682,6 +714,7 @@ def snapshot_list(directory: str = typer.Argument(..., help="Space 根目录")) 
             "trigger": record.trigger,
             "parent": record.parent,
             "semantic_hash": record.semantic_hash,
+            "scope": record.scope,
             "state": view.state_of(record.snap_id),
         }
         for record in view.records

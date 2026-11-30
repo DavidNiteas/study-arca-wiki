@@ -43,7 +43,7 @@ from __future__ import annotations
 import copy
 import datetime
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Iterable, Mapping, Sequence
 
 from ..core.content import ast
@@ -59,7 +59,7 @@ from ..core.content.relation import (
 )
 from ..core.errors import SEVERITY_UNRESOLVED, InvalidReference, Violation, errors
 from ..core.space.invariants import validate_space
-from ..core.space.model import SpaceModel, build_space
+from ..core.space.model import SpaceModel, build_space, descendants
 from .canonical import canonical_json, loads_checked, semantic_bytes, sha256_hex, tree_hash
 from .errors import (
     E_INVALID_TREE,
@@ -78,6 +78,37 @@ SNAPSHOT_SCHEMA = "arca-wiki/snapshot/v1"
 SEMANTICS_SCHEMA = "wiki-snapshot/v2"
 #: 契约 §1 的 spec_version 字面值
 SPEC_VERSION = "1"
+
+#: 快照 scope（P1.10 R1）：`full` = 全 Space；`subtree:<page_id>` = 只冻结该 Page 子树
+SCOPE_FULL = "full"
+SCOPE_SUBTREE_PREFIX = "subtree:"
+SCOPE_RE = re.compile(r"^(?:full|subtree:[A-Za-z0-9][A-Za-z0-9_.:-]{0,63})$")
+
+
+def subtree_scope(page_id: str) -> str:
+    """子树 scope 字面值（`subtree:<page_id>`）。"""
+
+    return f"{SCOPE_SUBTREE_PREFIX}{page_id}"
+
+
+def normalize_scope(scope: str | None) -> str:
+    """scope 形态校验（默认 full）；非法即 `SnapshotError`。"""
+
+    value = SCOPE_FULL if scope in (None, "") else str(scope)
+    if not SCOPE_RE.match(value):
+        raise SnapshotError(
+            E_SNAPSHOT_SHAPE, f"scope 必须是 full 或 subtree:<page_id>：{value!r}"
+        )
+    return value
+
+
+def scope_page_id(scope: str) -> str | None:
+    """`subtree:<page_id>` → page_id；`full` → None。"""
+
+    value = normalize_scope(scope)
+    if value == SCOPE_FULL:
+        return None
+    return value[len(SCOPE_SUBTREE_PREFIX) :]
 
 #: 三维对账维度（契约 §4 / §7）
 DIMENSIONS: tuple[str, ...] = ("shelf", "content_files", "metadata")
@@ -482,7 +513,77 @@ def alias_entries(model: SpaceModel) -> list[dict[str, Any]]:
     ]
 
 
+def _reference_within(
+    reference: str, page_ids: frozenset[str], file_ids: frozenset[str]
+) -> bool:
+    """一条 core 引用是否落在子树内（外部地址一律视为「在」——它不是子树归属问题）。"""
+
+    try:
+        parsed = parse_reference(reference)
+    except InvalidReference:
+        return False
+    if parsed.kind == KIND_PAGE:
+        return parsed.id in page_ids
+    if parsed.kind == KIND_FILE:
+        return parsed.id in file_ids
+    if parsed.kind == KIND_BLOCK:
+        return (parsed.page_id or "") in page_ids
+    return True
+
+
+def subtree_model(model: SpaceModel, page_id: str) -> SpaceModel:
+    """把一个 `SpaceModel` 收窄成以 `page_id` 为根的**子树模型**（R1 语义投影的输入）。
+
+    过滤口径（写明边界，不靠调用方猜）：
+
+    - `pages`：该页 + 全部子孙（`parent_id` 派生）；
+    - `files`：owner 落在子树内的文件；
+    - `relations`：**两端都在子树内**（外部地址视为「在」）的关系；跨边界关系被排除
+      （子树快照不替外部对象作证，也不把悬空端点带进 `unresolved`）；
+    - `aliases`：目标落在子树内的独立别名；Page 自带别名随 Page 携带；
+    - 子树根在收窄模型里**按根处理**（`parent_id=None`）——否则单根不变量不成立。
+      这是一次有意的边界归一：子树快照描述的是「这棵子树」，不描述它挂在哪。
+
+    `page_id` 不在模型里即 `SnapshotError`（不能对不存在的子树签发凭证）。
+    """
+
+    if page_id not in model.pages:
+        raise SnapshotError(E_SNAPSHOT_SHAPE, f"子树根页不存在：{page_id!r}")
+    keep_pages = frozenset(
+        {page_id, *(record.page_id for record in descendants(model, page_id))}
+    )
+    pages: list[PageRecord] = []
+    for current in keep_pages:
+        record = model.pages[current]
+        if current == page_id and record.parent_id is not None:
+            record = replace(record, parent_id=None)
+        pages.append(record)
+    files = [record for record in model.files.values() if record.owner_page_id in keep_pages]
+    keep_files = frozenset(record.file_id for record in files)
+    relations = [
+        record
+        for record in model.relations
+        if _reference_within(record.source, keep_pages, keep_files)
+        and _reference_within(record.target, keep_pages, keep_files)
+    ]
+    aliases = [
+        record
+        for record in model.aliases
+        if _reference_within(record.target, keep_pages, keep_files)
+    ]
+    return build_space(
+        model.space_id,
+        page_id,
+        pages,
+        files=files,
+        relations=relations,
+        aliases=aliases,
+        revision=model.revision,
+    )
+
+
 _ORDER_RE = re.compile(r"^\d{6}$")
+
 
 
 def _path_segments(path: str) -> list[Any]:
@@ -837,6 +938,12 @@ class SnapshotDocument:
         return str(self.document["space_id"])
 
     @property
+    def scope(self) -> str:
+        """`full` 或 `subtree:<page_id>`（信封里省略 scope = full）。"""
+
+        return str(self.document.get("scope", SCOPE_FULL))
+
+    @property
     def snap_id(self) -> str:
         """`snap_<摘要前 16>`（tech-deep-dive §1.3 的建议形态，账本 `snap_id` 正则可容纳）。"""
 
@@ -879,7 +986,16 @@ class SnapshotDocument:
             raise SnapshotError(
                 E_SNAPSHOT_SCHEMA, f"快照文档 schema 必须是 {SNAPSHOT_SCHEMA}，实际 {schema!r}"
             )
-        _require_keys(payload, ENVELOPE_KEYS, "snapshot document")
+        # `scope` 是 P1.10 的可选增补：缺它 = full（老快照照常读）
+        allowed = set(ENVELOPE_KEYS) | {"scope"}
+        actual = set(payload)
+        if actual != allowed and actual != set(ENVELOPE_KEYS):
+            raise SnapshotError(
+                E_SNAPSHOT_SHAPE,
+                f"snapshot document 字段集必须是 {sorted(ENVELOPE_KEYS)}"
+                f"（子树快照可增 'scope'），实际 {sorted(actual)}",
+            )
+        scope = normalize_scope(payload.get("scope", SCOPE_FULL))
         semantics = payload["semantics"]
         if not isinstance(semantics, Mapping):
             raise SnapshotError(E_SNAPSHOT_SHAPE, "semantics 必须是映射")
@@ -888,6 +1004,13 @@ class SnapshotDocument:
                 E_SNAPSHOT_SHAPE,
                 f"信封 space_id={payload['space_id']!r} 与 semantics.space_id="
                 f"{semantics.get('space_id')!r} 不一致",
+            )
+        root_of_scope = scope_page_id(scope)
+        if root_of_scope is not None and semantics.get("root_page_id") != root_of_scope:
+            raise SnapshotError(
+                E_SNAPSHOT_SHAPE,
+                f"scope={scope!r} 与 semantics.root_page_id={semantics.get('root_page_id')!r} "
+                "不一致（子树快照的语义根必须等于子树根）",
             )
         raw_hash = payload["semantic_hash"]
         computed = semantic_hash_of(semantics)
@@ -916,6 +1039,7 @@ def snapshot_document(
     coverage: Mapping[str, Any] | None = None,
     degradations: Iterable[Mapping[str, Any]] = (),
     unresolved: Iterable[Any] = (),
+    scope: str | None = None,
 ) -> SnapshotDocument:
     """SpaceModel → 快照文档（契约 §1 + 01 §2.5 的信封）。
 
@@ -923,12 +1047,20 @@ def snapshot_document(
     `semantic_hash`：链上位置与观测证据不是语义内容（契约 §1 明文）。同一语义在不同时刻
     打两次快照，`semantic_hash` 相同、`document_digest` 不同——这正是「语义哈希与快照
     自身哈希分开」的可观察形态。
+
+    `scope`（P1.10 R1）：缺省 `full`（全 Space）。`subtree:<page_id>` 时先收窄为子树模型
+    （见 `subtree_model`），`semantic_hash` 按**子树**计算；信封增写 `scope` 字段
+    （full 省略，保持既有快照字节不变）。
     """
 
     if not isinstance(model, SpaceModel):
         raise SnapshotError(E_SNAPSHOT_SHAPE, f"snapshot_document 需要 SpaceModel：{type(model).__name__}")
+    normalized_scope = normalize_scope(scope)
+    projection_model = model
+    if normalized_scope != SCOPE_FULL:
+        projection_model = subtree_model(model, scope_page_id(normalized_scope) or "")
     semantics = snapshot_semantics(
-        model,
+        projection_model,
         consistency=consistency,
         coverage=coverage,
         degradations=degradations,
@@ -944,6 +1076,8 @@ def snapshot_document(
         "semantics": semantics,
         "semantic_hash": computed,
     }
+    if normalized_scope != SCOPE_FULL:
+        document["scope"] = normalized_scope
     data = semantic_bytes(document)
     return SnapshotDocument(
         document=document,
@@ -1142,6 +1276,9 @@ __all__ = [
     "RELATION_ENTRY_KEYS",
     "SEMANTICS_KEYS",
     "SEMANTICS_SCHEMA",
+    "SCOPE_FULL",
+    "SCOPE_RE",
+    "SCOPE_SUBTREE_PREFIX",
     "SNAPSHOT_SCHEMA",
     "SPEC_VERSION",
     "ContentProjection",
@@ -1150,12 +1287,16 @@ __all__ = [
     "content_projection",
     "file_entry",
     "model_from_semantics",
+    "normalize_scope",
     "objects_of",
     "page_entry",
     "project_semantics",
     "relation_entry",
+    "scope_page_id",
     "semantic_hash_of",
     "snapshot_document",
     "snapshot_semantics",
+    "subtree_model",
+    "subtree_scope",
     "utc_now",
 ]

@@ -1,5 +1,13 @@
 """追加式快照账本（链基座三件套的第一件）—— 语义层，后端无关。
 
+**scope（P1.10 新增）**：一条快照行可带 `scope` 字段，取值 `full`（缺省 = 全 Space）
+或 `subtree:<page_id>`（只冻结某 Page 子树）。scope 不参与语义哈希，它是「这份快照
+覆盖了哪棵子树」的登记；链的父指针按 **scope 各自成链**判定（全 Space 链与每个子树
+链互不干扰），`head` 仍指全 Space 链的末条活跃快照（scope=full），子树链用
+`head_of(scope)` / `walk_of(scope)` 取。老账本没有 scope 字段 → 读作 `full`，
+序列化时 `full` 也省略该字段（字节级向后兼容：既有账本一行都不变）。
+
+
 01 §2.4/§2.5 的三条铁律在这里落成代码：
 
 1. **账本永不重写**：所有版本动作都是追加一行（`snapshot` / `compress` / `pin` 事件）。
@@ -106,6 +114,13 @@ _WARNING_ISSUES = frozenset(
 #: 写侧拒绝码（`LedgerRejected.code`）
 E_PARENT_MISMATCH = "ledger_parent_mismatch"
 E_UNKNOWN_SNAPSHOT = "ledger_unknown_snapshot"
+#: 条件写失败（R2）：调用方给的 `if_match_sha256` 与当前账本字节不符
+E_REVISION_CONFLICT = "revision_conflict"
+
+#: 快照 scope 取值（P1.10 R1）：`full` 或 `subtree:<page_id>`
+SCOPE_FULL = "full"
+SCOPE_SUBTREE_PREFIX = "subtree:"
+SCOPE_RE = re.compile(r"^(?:full|subtree:[A-Za-z0-9][A-Za-z0-9_.:-]{0,63})$")
 
 #: 快照 ID 形态（账本写侧校验；pins 的 snapshot 目标同款复用，P1.4-D-8）
 SNAP_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
@@ -214,13 +229,18 @@ class SnapshotRecord:
     semantic_hash: str
     recovery_payload: RecoveryPayload
     parent: str | None = None
+    scope: str = SCOPE_FULL
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.scope, str) or not SCOPE_RE.match(self.scope):
+            raise ValueError(f"scope 必须是 full 或 subtree:<page_id>：{self.scope!r}")
 
     @property
     def kind(self) -> str:
         return KIND_SNAPSHOT
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "seq": self.seq,
             "kind": KIND_SNAPSHOT,
             "snap_id": self.snap_id,
@@ -230,6 +250,10 @@ class SnapshotRecord:
             "recovery_payload": self.recovery_payload.to_dict(),
             "parent": self.parent,
         }
+        # 字节级向后兼容：full 不写 scope（既有账本与既有测试的原始行不变）
+        if self.scope != SCOPE_FULL:
+            data["scope"] = self.scope
+        return data
 
 
 @dataclass(frozen=True)
@@ -343,6 +367,22 @@ def _require_digest(value: object, field_name: str) -> str:
     return str(value)
 
 
+def _require_scope(value: object) -> str:
+    """scope 形态校验（`full` / `subtree:<page_id>`）。"""
+
+    if not isinstance(value, str) or not SCOPE_RE.match(value):
+        raise LedgerCorrupt(
+            f"scope 必须是 full 或 subtree:<page_id>：{value!r}", code=E_INVALID_RECORD
+        )
+    return value
+
+
+def is_scope(value: object) -> bool:
+    """是否是合法 scope 字面值（供适配器/CLI 复用）。"""
+
+    return isinstance(value, str) and SCOPE_RE.match(value) is not None
+
+
 def parse_record(payload: Mapping[str, Any]) -> Record:
     """JSON 对象 → 记录。未知字段一律拒绝（严格读，防「悄悄改语义」）。"""
 
@@ -361,13 +401,16 @@ def parse_record(payload: Mapping[str, Any]) -> Record:
             "semantic_hash",
             "recovery_payload",
             "parent",
+            "scope",
         }
     elif kind == KIND_COMPRESS:
         allowed = {"seq", "kind", "folds", "folded_into", "audit_hashes"}
     else:
         allowed = {"seq", "kind", "action", "target", "reason"}
+    # `scope` 是 P1.10 的可选增补：老账本缺它 = full（不是坏记录）
+    required = allowed - {"scope"} if kind == KIND_SNAPSHOT else allowed
     unexpected = set(payload) - allowed
-    missing = allowed - set(payload)
+    missing = required - set(payload)
     if unexpected or missing:
         raise LedgerCorrupt(
             f"字段集不符（缺 {sorted(missing)}，多 {sorted(unexpected)}）", code=E_INVALID_RECORD
@@ -404,6 +447,7 @@ def parse_record(payload: Mapping[str, Any]) -> Record:
                 objects=tuple(objects),
             ),
             parent=parent,
+            scope=_require_scope(payload.get("scope", SCOPE_FULL)),
         )
     if kind == KIND_COMPRESS:
         folds = payload["folds"]
@@ -605,15 +649,33 @@ class ChainView:
 
     @property
     def head(self) -> SnapshotRecord | None:
-        """head = **末条活跃快照**（按 seq），不是字面末行（偏离 D-15）。
+        """head = **全 Space 链（scope=full）的末条活跃快照**（按 seq；偏离 D-15）。
 
         非对齐压缩下，账本字面末行可能是 compress 记录、或已被折叠的快照行；
-        只有「活跃链上 seq 最大的快照」才是「当前状态」的正确锚点。
+        只有「活跃链上 seq 最大的全 Space 快照」才是「当前状态」的正确锚点。
+        P1.10 起账本可同时承载子树快照（scope=subtree:<page_id>），它们**不参与**
+        全 Space head 的判定——子树链各自用 `head_of(scope)`。
         """
 
-        if not self.active:
-            return None
-        return self.snapshots[self.active[-1]]
+        return self.head_of(SCOPE_FULL)
+
+    def head_of(self, scope: str) -> SnapshotRecord | None:
+        """某条 scope 链的末条活跃快照（按 seq）。没有该 scope 的快照时返回 None。"""
+
+        for snap_id in reversed(self.active):
+            record = self.snapshots[snap_id]
+            if record.scope == scope:
+                return record
+        return None
+
+    def snapshots_of(self, scope: str) -> tuple[SnapshotRecord, ...]:
+        """某条 scope 链上的全部快照（含已被折叠的），按 seq 升序。"""
+
+        return tuple(
+            self.snapshots[snap_id]
+            for snap_id in sorted(self.snapshots, key=lambda item: self.snapshots[item].seq)
+            if self.snapshots[snap_id].scope == scope
+        )
 
     @property
     def head_seq(self) -> int | None:
@@ -625,9 +687,21 @@ class ChainView:
         return frozenset(set(self.snapshots) - set(self.active))
 
     def walk(self) -> tuple[SnapshotRecord, ...]:
-        """活跃链（head 的祖先 + head），按 seq 升序。"""
+        """活跃链（全部 scope 的活跃快照，按 seq 升序）。
+
+        P1.10 起同一账本可含子树快照，因此 `walk()` 不再等于「全 Space 链」；
+        全 Space 链用 `walk_of(SCOPE_FULL)`。既有调用方（GC/索引）把活跃集合当
+        「账本根」使用，多 scope 一视同仁地保护，语义不变。
+        """
 
         return tuple(self.snapshots[snap_id] for snap_id in self.active)
+
+    def walk_of(self, scope: str) -> tuple[SnapshotRecord, ...]:
+        """某条 scope 链的活跃快照（按 seq 升序）。"""
+
+        return tuple(
+            self.snapshots[snap_id] for snap_id in self.active if self.snapshots[snap_id].scope == scope
+        )
 
     def state_of(self, snap_id: str) -> str:
         if snap_id in self.active:
@@ -684,7 +758,7 @@ def chain_view(read: LedgerRead) -> ChainView:
     active: list[str] = []
     folds: list[CompressRecord] = []
     lines = line_map(read)
-    previous: SnapshotRecord | None = None
+    previous_by_scope: dict[str, SnapshotRecord] = {}
 
     for record in read.records:
         if isinstance(record, SnapshotRecord):
@@ -697,18 +771,21 @@ def chain_view(read: LedgerRead) -> ChainView:
                     )
                 )
                 continue
+            # 父指针按 scope 各自成链：全 Space 链与每个子树链互不干扰（P1.10 R1）
+            previous = previous_by_scope.get(record.scope)
             expected_parent = previous.snap_id if previous else None
             if record.parent != expected_parent:
                 issues.append(
                     LedgerIssue(
                         E_CHAIN_BROKEN,
                         record.seq,
-                        f"parent={record.parent!r}，但链上前一个快照是 {expected_parent!r}",
+                        f"parent={record.parent!r}，但 scope={record.scope!r} 链上前一个快照是 "
+                        f"{expected_parent!r}",
                     )
                 )
             snapshots[record.snap_id] = record
             active.append(record.snap_id)
-            previous = record
+            previous_by_scope[record.scope] = record
             continue
 
         if isinstance(record, PinEventRecord):
@@ -840,6 +917,7 @@ def validate_snapshot_write(
     trigger: object,
     semantic_hash: object,
     recovery_payload: object,
+    scope: object = SCOPE_FULL,
 ) -> None:
     """写侧前置校验（与读侧 `parse_record` 同口径）。
 
@@ -852,6 +930,7 @@ def validate_snapshot_write(
         _require_text(label, "label")
         _require_text(trigger, "trigger")
         _require_digest(semantic_hash, "semantic_hash")
+        _require_scope(scope)
     except LedgerCorrupt as exc:
         raise LedgerRejected(exc.message, code=E_INVALID_RECORD) from exc
     if not isinstance(recovery_payload, RecoveryPayload):
@@ -884,10 +963,12 @@ def build_snapshot_record(
     semantic_hash: str,
     recovery_payload: RecoveryPayload,
     parent: str | None,
+    scope: str = SCOPE_FULL,
 ) -> SnapshotRecord:
     """写侧「造一条快照行」的唯一实现（D-7：两个后端共用，杜绝口径漂移）。
 
-    校验顺序即契约：字段形态 → snap_id 未占用 → parent 必须是当前 head（或省略）。
+    校验顺序即契约：字段形态 → snap_id 未占用 → parent 必须是**同 scope 链**的当前 head
+    （或省略）。P1.10 起 scope 各自成链：全 Space 链的 head 与子树链的 head 互不干扰。
     """
 
     validate_snapshot_write(
@@ -896,14 +977,16 @@ def build_snapshot_record(
         trigger=trigger,
         semantic_hash=semantic_hash,
         recovery_payload=recovery_payload,
+        scope=scope,
     )
     if snap_id in view.snapshots:
         raise LedgerRejected(f"snap_id 重复：{snap_id}", code=E_DUPLICATE_SNAPSHOT)
-    current = view.head
+    current = view.head_of(scope)
     wanted = current.snap_id if current else None
     if parent is not None and parent != wanted:
         raise LedgerRejected(
-            f"parent={parent!r} 与当前 head={wanted!r} 不符", code=E_PARENT_MISMATCH
+            f"parent={parent!r} 与 scope={scope!r} 链的当前 head={wanted!r} 不符",
+            code=E_PARENT_MISMATCH,
         )
     return SnapshotRecord(
         seq=next_seq(read),
@@ -913,6 +996,7 @@ def build_snapshot_record(
         semantic_hash=semantic_hash,
         recovery_payload=recovery_payload,
         parent=wanted,
+        scope=scope,
     )
 
 
@@ -998,8 +1082,14 @@ class Ledger(abc.ABC):
         semantic_hash: str,
         recovery_payload: RecoveryPayload,
         parent: str | None = None,
+        scope: str = SCOPE_FULL,
+        if_match_sha256: str | None = None,
     ) -> SnapshotRecord:
-        """追加一条快照行。`parent` 省略 = 自动接当前 head。"""
+        """追加一条快照行。`parent` 省略 = 自动接**同 scope 链**的当前 head。
+
+        `if_match_sha256`（R2）：账本当前字节的 sha256 必须与期望一致，否则
+        `LedgerRejected(code=revision_conflict)`——供 Session 归档等需要乐观锁的调用方使用。
+        """
 
     @abc.abstractmethod
     def append_compress(
@@ -1009,7 +1099,13 @@ class Ledger(abc.ABC):
 
     @abc.abstractmethod
     def append_pin_event(
-        self, *, action: str, target_kind: str, target_id: str, reason: str = ""
+        self,
+        *,
+        action: str,
+        target_kind: str,
+        target_id: str,
+        reason: str = "",
+        if_match_sha256: str | None = None,
     ) -> PinEventRecord:
         """追加一条 pin 变更轨迹（权威表仍是 pins.json）。"""
 
@@ -1042,7 +1138,10 @@ class MemoryLedger(Ledger):
         semantic_hash: str,
         recovery_payload: RecoveryPayload,
         parent: str | None = None,
+        scope: str = SCOPE_FULL,
+        if_match_sha256: str | None = None,
     ) -> SnapshotRecord:
+        self._check_condition(if_match_sha256)
         read = self.read()
         record = build_snapshot_record(
             read,
@@ -1053,8 +1152,19 @@ class MemoryLedger(Ledger):
             semantic_hash=semantic_hash,
             recovery_payload=recovery_payload,
             parent=parent,
+            scope=scope,
         )
         return self._append(record)  # type: ignore[return-value]
+
+    def _check_condition(self, if_match_sha256: str | None) -> None:
+        if if_match_sha256 is None:
+            return
+        actual = hashlib.sha256(self._data).hexdigest()
+        if actual != if_match_sha256:
+            raise LedgerRejected(
+                f"账本条件写失败：期望 sha256 {if_match_sha256[:12]}…，实际 {actual[:12]}…",
+                code=E_REVISION_CONFLICT,
+            )
 
     def append_compress(
         self, *, from_seq: int, to_seq: int, folded_into: str
@@ -1070,8 +1180,15 @@ class MemoryLedger(Ledger):
         return self._append(record)  # type: ignore[return-value]
 
     def append_pin_event(
-        self, *, action: str, target_kind: str, target_id: str, reason: str = ""
+        self,
+        *,
+        action: str,
+        target_kind: str,
+        target_id: str,
+        reason: str = "",
+        if_match_sha256: str | None = None,
     ) -> PinEventRecord:
+        self._check_condition(if_match_sha256)
         record = build_pin_event_record(
             self.read(),
             action=action,
@@ -1095,6 +1212,7 @@ __all__ = [
     "E_INVALID_JSON",
     "E_INVALID_RECORD",
     "E_PARENT_MISMATCH",
+    "E_REVISION_CONFLICT",
     "E_SEQ_DUPLICATE",
     "E_SEQ_GAP",
     "E_UNCOMMITTED_LINE",
@@ -1117,6 +1235,9 @@ __all__ = [
     "PIN_ADD",
     "PIN_ACTIONS",
     "PIN_REMOVE",
+    "SCOPE_FULL",
+    "SCOPE_RE",
+    "SCOPE_SUBTREE_PREFIX",
     "SNAP_ID_RE",
     "PinEventRecord",
     "Record",
@@ -1129,6 +1250,7 @@ __all__ = [
     "chain_view",
     "encode_record",
     "is_snap_id",
+    "is_scope",
     "line_digest",
     "next_seq",
     "parse_record",

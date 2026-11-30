@@ -51,8 +51,10 @@ from .cas import (
 )
 from .ledger import (
     E_INVALID_RECORD,
+    E_REVISION_CONFLICT,
     E_UNCOMMITTED_LINE,
     E_WRITE_FAILED,
+    SCOPE_FULL,
     CompressRecord,
     Ledger,
     LedgerCorrupt,
@@ -513,10 +515,28 @@ class FilesystemLedger(Ledger):
         fsops.truncate_file(self.layout.ledger_path, read.effective_bytes)
         return read.trailing_partial_bytes
 
-    def _append(self, record: object, read: LedgerRead) -> None:
-        """追加一行并回读确认「生效」（崩溃安全的写侧一半）。"""
+    def _append(
+        self,
+        record: object,
+        read: LedgerRead,
+        *,
+        if_match_sha256: str | None = None,
+    ) -> None:
+        """追加一行并回读确认「生效」（崩溃安全的写侧一半）。
+
+        `if_match_sha256`（R2 条件写）：追加前先核对账本**当前字节**的摘要；不符即拒绝
+        （`revision_conflict`），一个字节都不写。残余窗口：核对与追加之间仍有极小间隔
+        （单写者前提下不构成问题；多写者并发不属本层承诺）。
+        """
 
         self.layout.ensure()
+        if if_match_sha256 is not None:
+            actual = hashlib.sha256(self._raw()).hexdigest()
+            if actual != if_match_sha256:
+                raise LedgerRejected(
+                    f"账本条件写失败：期望 sha256 {if_match_sha256[:12]}…，实际 {actual[:12]}…",
+                    code=E_REVISION_CONFLICT,
+                )
         self._repair_tail(read)
         line = encode_record(record)  # type: ignore[arg-type]
         try:
@@ -539,6 +559,8 @@ class FilesystemLedger(Ledger):
         semantic_hash: str,
         recovery_payload: RecoveryPayload,
         parent: str | None = None,
+        scope: str = SCOPE_FULL,
+        if_match_sha256: str | None = None,
     ) -> SnapshotRecord:
         read = self.read()
         record = build_snapshot_record(
@@ -550,8 +572,9 @@ class FilesystemLedger(Ledger):
             semantic_hash=semantic_hash,
             recovery_payload=recovery_payload,
             parent=parent,
+            scope=scope,
         )
-        self._append(record, read)
+        self._append(record, read, if_match_sha256=if_match_sha256)
         return record
 
     def append_compress(self, *, from_seq: int, to_seq: int, folded_into: str) -> CompressRecord:
@@ -567,7 +590,13 @@ class FilesystemLedger(Ledger):
         return record
 
     def append_pin_event(
-        self, *, action: str, target_kind: str, target_id: str, reason: str = ""
+        self,
+        *,
+        action: str,
+        target_kind: str,
+        target_id: str,
+        reason: str = "",
+        if_match_sha256: str | None = None,
     ) -> PinEventRecord:
         read = self.read()
         record = build_pin_event_record(
@@ -577,7 +606,7 @@ class FilesystemLedger(Ledger):
             target_id=target_id,
             reason=reason,
         )
-        self._append(record, read)
+        self._append(record, read, if_match_sha256=if_match_sha256)
         return record
 
 
@@ -608,12 +637,19 @@ class FilesystemPins(PinStore):
             raise PinsInvalid(f"pins.json 不是合法 UTF-8 JSON：{exc}") from exc
         return Pins.from_dict(document)
 
-    def save(self, pins: Pins) -> None:
+    def save(self, pins: Pins, *, if_match_sha256: str | None = None) -> None:
+        """整表替换写；`if_match_sha256`（R2）要求替换前旧表字节摘要一致。"""
+
         self.layout.ensure()
         try:
-            fsops.atomic_write(self.layout.pins_path, pins.encode())
+            fsops.write_guarded(
+                self.layout.root,
+                PINS_RELATIVE,
+                pins.encode(),
+                if_match_sha256=if_match_sha256,
+            )
         except fsops.PathGuardError as exc:
-            raise PinsInvalid(f"pins 写入失败：{exc.message}") from exc
+            raise PinsInvalid(f"pins 写入失败：{exc.message}", code=exc.code) from exc
 
     def add(
         self,

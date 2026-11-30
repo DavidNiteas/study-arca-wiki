@@ -26,7 +26,7 @@ cycle / WorkPackage 是上层 `study-arca`（`sa`）的事。
 | tool | `study-arca-wiki` |
 | tool_version | `0.1.0` |
 | protocol_version | `1` |
-| commands_sha256 | `5d2fec1916c2930161570f375241a71710d3ee2d6b25ec40db3f9024017f4414` |
+| commands_sha256 | `6c9d9e879689fef0fa4355bc0c3cae7b24281c073a968a7abb22f3800fbb8131` |
 
 ## 1. 适用范围
 
@@ -61,7 +61,7 @@ cycle / WorkPackage 是上层 `study-arca`（`sa`）的事。
 | `aw capabilities` | 能力声明（forge 协议握手入口；含 skill 同源握手块）。 | — |
 | `aw content read` | 正文**权威**读取（plain=index.md / rich=content.json）+ 投影降级报告。 | `directory`: 必需，str<br>`--page`: 必需，str |
 | `aw file copy-out` | 从 CAS 分块取字节到目标路径（目标经防护；不得写进 `.wiki/objects\|trash`）。 | `directory`: 必需，str<br>`--digest`: 必需，str<br>`--out`: 必需，str |
-| `aw file list` | 列出某页拥有的文件（清单事实 + 当前物理路径）。 | `directory`: 必需，str<br>`--page`: 必需，str |
+| `aw file list` | 列出文件（清单事实 + 当前物理路径）；可按 owner / media_type / schema 过滤。 | `directory`: 必需，str<br>`--page`: str<br>`--media-type`: str<br>`--schema`: str |
 | `aw gc apply` | 按报告哈希回收孤儿 → trash（不可逆动作：哈希绑定 + 诊断停手）。 | `directory`: 必需，str<br>`--plan-hash`: 必需，str<br>`--allow-problems`: 标志，bool |
 | `aw gc purge` | 物理删除某天 trash（不可逆动作：日期必填，不看默认值）。 | `directory`: 必需，str<br>`--date`: 必需，str |
 | `aw gc scan` | dry-run：孤儿清单 + 报告哈希（`plan_hash` 是 apply 的唯一凭据）。 | `directory`: 必需，str |
@@ -74,7 +74,7 @@ cycle / WorkPackage 是上层 `study-arca`（`sa`）的事。
 | `aw skill inject` | 渲染并注入本 skill，写 `.forge-skill.json` 元数据（默认拒绝覆盖，--force 覆盖）。 | `--target -t`: str<br>`--force`: 标志，bool |
 | `aw skill render` | 渲染 SKILL.md（戳 tool_version / protocol_version / commands_sha256）；--check 做构建期防漂移。 | `--out`: str<br>`--check`: 标志，bool |
 | `aw skill verify` | 重算 content_sha256 + 比对协议/命令面戳 + 索引结构；任一漂移即 invalid。 | `--target -t`: str |
-| `aw snapshot create` | 语义投影 → 快照文档 → 字节入 CAS → 账本追加（严格入口只拒坏树/未闭合发布；开放目录下 consistency=mixed 仍提交，无损证明需声明独占读窗口）。 | `directory`: 必需，str<br>`--label`: 必需，str<br>`--parent`: str |
+| `aw snapshot create` | 语义投影 → 快照文档 → 字节入 CAS → 账本追加（严格入口只拒坏树/未闭合发布；开放目录下 consistency=mixed 仍提交，无损证明需声明独占读窗口）。 | `directory`: 必需，str<br>`--label`: 必需，str<br>`--parent`: str<br>`--subtree`: str |
 | `aw snapshot diff` | 三维对账（书架 / 内容与文件 / 承诺元信息）：`wiki-diff/v1` 报告。 | `directory`: 必需，str<br>`--a`: 必需，str<br>`--b`: 必需，str |
 | `aw snapshot list` | 账本里的全部快照（含被压缩折叠的）与活跃 head。 | `directory`: 必需，str |
 | `aw snapshot show` | 读一条快照：账本行 + CAS 里的快照文档（校验 semantic_hash）。 | `directory`: 必需，str<br>`--snap`: str |
