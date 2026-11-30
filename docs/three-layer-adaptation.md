@@ -22,7 +22,7 @@
 | 第三层概念 | 第二层承载 | 物理落位（目录后端） | SQLite 承载 |
 |---|---|---|---|
 | Session | Page 子树（session-slug 目录 + page.json + 子页） | `<project>/<session-slug>/page.json` + 子目录 | `pages` 表按 `parent_id` 形成子树 |
-| Session 卡 | `page.json` 或 `files/session.json` | 同左 | `pages.title/body` 或 `files`+`file_blobs` 行 |
+| Session 卡 | `files/session.json`（推荐；见 §1.5）或 `page.json`（仅呈现兼容） | `files/session.json` | `files` 行（mime=application/json）+ `file_blobs` |
 | Session 归档 | **子树快照**（R1 新增）+ `archive/vN.json` | `archive/vN.json`（不可变文件）+ 账本 `scope=subtree:<id>` 行 | `snapshots.line_bytes` 中的同一账本行；归档切片文件落 `file_blobs` |
 | Network | `files/network.json`（nodes + edges JSON） | `<page>/files/network.json` | `files` 行（mime=application/json）+ `file_blobs` |
 | Network node | `network.json` 内条目（非独立 Page） | 同上（JSON 数组元素） | 同上 |
@@ -39,6 +39,31 @@
 2. **投影不手改**：Book/Chapter 的投影文件打 `FileRecord.projected=True`（Page 级聚合页打
    `PageRecord.generated=True`）；人改属改生成物，下一轮受管写入按投影重生成，load 仍如实
    报告当前字节（`generated_pages` notice）。
+
+## 1.5 三层抽象栈 vs 01 §2.2 包含层级
+
+01 §2.2 的「五层词汇」是**包含/所有权层级**（arca 根 → Space 书架 → Project 项目 →
+Page/File → 派生索引），回答「东西放在哪、属于谁」；本文件的「三层」是**抽象栈**
+（第一层物理后端 / 第二层底座原语 / 第三层业务组织），回答「谁提供什么能力」。
+两者正交，不是同一根轴上的「再加一层」：
+
+| 01 §2.2 包含层级 | 与三层抽象栈的关系 |
+|---|---|
+| arca 根 | arca 业务层自己的登记簿；不进入 wiki 三层栈，也不新增 wiki 原语 |
+| Space 书架 | 物理库的**装载单位**（一个目录 / 一个 `.db`）；第一层与第二层的边界 |
+| Project 项目 | **第二层上的业务 Page 子树**（`project_id` + `record.json` + 根页）；不是新原语、不是新层 |
+| Page / File | 第二层原语 |
+| 派生索引 | 第二层派生视图（不落第二份可写权威） |
+
+**Session 与 Project 的关系**：Session 是 Project Page 子树**内部**的又一层 Page 子树
+（01 §2.2 的项目层不因 Session 增加新层）。包含关系为
+`Space > Project 子树 > Session 子树 > Page/File`；Session 不拥有独立 `project_id`，
+也不单独占一个 Space（它靠子树快照 R1 取得自己的冻结凭证）。
+
+**Session 卡落位**：按 01 §2.3「卡 = `files/` 下 record JSON，机器权威在 File」，
+Session 卡应落 `files/session.json`（File 权威）；`page.json` 只承载呈现身份
+（title/slug），不承担机器权威。§1 表里的书写以本节为准：**推荐
+`files/session.json`**，`page.json` 仅作呈现/兼容。
 
 ## 2. R1 · 子树快照（Session 归档的冻结凭证）
 
@@ -80,7 +105,7 @@ aw snapshot create <space> --label <l> [--parent <snap>] [--subtree <page_id>]
 ```sql
 WITH RECURSIVE sub(page_id) AS (
     SELECT page_id FROM pages WHERE space_id = ? AND page_id = ?
-    UNION ALL
+    UNION
     SELECT p.page_id FROM pages p JOIN sub ON p.parent_id = sub.page_id
     WHERE p.space_id = ?
 )

@@ -179,6 +179,18 @@ P1.6+ 若出现并发读需求，可改为 `PRAGMA journal_mode=WAL`（一行连
 **语义变更**：必须同步改「单文件可移植」判据、关闭/检查点旁文件、并重新登记验收；
 本批不预支该变更。
 
+### 3.4 schema 版本与读路径迁移（P2-1 终修）
+
+`SCHEMA_VERSION` 记录在 `PRAGMA user_version`（当前 v2）。**读路径**在打开后检测
+`user_version < SCHEMA_VERSION` 时自动执行加列迁移（`BEGIN IMMEDIATE` 内
+`ALTER TABLE pages ADD COLUMN generated ... DEFAULT 0` + 版本号），提交后再做只读事务：
+
+- 迁移是**加列 + 默认值**的幂等 DDL，不删列、不改既有列；失败则整体回滚；
+- 只读介质/权限不足等无法写时，`load_space` 返回 `schema_outdated`（附
+  「调用 `connect(create=True)` 或专用迁移命令」提示），`load_subtree_model` 抛
+  `invalid_tree`（不再裸抛 `OperationalError`）；
+- 读旧库的语义：旧数据原样保留，`generated` 一律 `False`（v1 没有该标记）。
+
 ## 4. 修订口径（P13-4）
 
 - **Page**：`sha256(canonical_json{page_id,parent_id,order,title,content_profile,body,file_ids})`

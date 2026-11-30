@@ -118,6 +118,67 @@ def save(db, model=None, **kwargs):
     return SB.save_space(model, str(db), **kwargs)
 
 
+#: SQLite v1 表形状（P1.10 R3 之前：`pages` 没有 `generated` 列）。
+#: 手工建库用于验证「旧库读路径自动迁移」，不依赖当前 SCHEMA_VERSION。
+V1_DDL: tuple[str, ...] = (
+    """
+    CREATE TABLE spaces (
+        space_id TEXT PRIMARY KEY, root_id TEXT NOT NULL, revision TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE pages (
+        space_id TEXT NOT NULL, page_id TEXT NOT NULL, parent_id TEXT,
+        order_key TEXT NOT NULL, title TEXT NOT NULL, profile TEXT NOT NULL,
+        body TEXT NOT NULL, revision TEXT NOT NULL,
+        PRIMARY KEY (space_id, page_id),
+        FOREIGN KEY (space_id, parent_id) REFERENCES pages (space_id, page_id)
+    )
+    """,
+    """
+    CREATE TABLE files (
+        space_id TEXT NOT NULL, file_id TEXT NOT NULL, owner_page_id TEXT NOT NULL,
+        file_order INTEGER NOT NULL, filename TEXT NOT NULL, mime TEXT NOT NULL,
+        size INTEGER NOT NULL, sha256 TEXT NOT NULL, projected INTEGER NOT NULL DEFAULT 0,
+        locations_note TEXT, source_page_id TEXT, source_revision TEXT, revision TEXT NOT NULL,
+        PRIMARY KEY (space_id, file_id)
+    )
+    """,
+    """
+    CREATE TABLE file_blobs (
+        space_id TEXT NOT NULL, file_id TEXT NOT NULL, bytes BLOB NOT NULL,
+        PRIMARY KEY (space_id, file_id)
+    )
+    """,
+    "CREATE TABLE relations (space_id TEXT, relation_id TEXT, source_kind TEXT, source_id TEXT, target_kind TEXT, target_id TEXT, type TEXT, anchor TEXT, PRIMARY KEY (space_id, relation_id))",
+    "CREATE TABLE aliases (space_id TEXT, scope TEXT, alias TEXT, target_kind TEXT, target_id TEXT, PRIMARY KEY (space_id, scope, alias))",
+)
+
+
+def make_v1_db(db_path) -> str:
+    """手工构造 `user_version=1` 的旧库（pages 无 generated；root + A 两页）。"""
+
+    conn = sqlite_schema.connect(str(db_path))
+    try:
+        for statement in V1_DDL:
+            conn.execute(statement)
+        conn.execute("PRAGMA user_version = 1")
+        conn.execute(
+            "INSERT INTO spaces VALUES (?, ?, ?)", (SPACE, ROOT, "rev-v1")
+        )
+        conn.execute(
+            "INSERT INTO pages VALUES (?, ?, NULL, '000000', '根', 'plain-markdown/v1', '根页正文', 'rev-v1')",
+            (SPACE, ROOT),
+        )
+        conn.execute(
+            "INSERT INTO pages VALUES (?, ?, ?, '000000', 'A', 'plain-markdown/v1', 'A 的正文', 'rev-v1')",
+            (SPACE, A, ROOT),
+        )
+    finally:
+        conn.close()
+    return str(db_path)
+
+
 def test_inspect_reports_capability_honestly(tmp_path):
     db = tmp_path / "space.db"
     before = SB.inspect(str(db))
@@ -293,6 +354,102 @@ def test_load_non_sqlite_file_reports_schema_missing(tmp_path):
         ["sqlite_schema_missing"],
         ["sqlite_unreadable"],
     )
+
+
+# ---------------------------------------------------------------------------
+# P1.10 终修 · P2-1：旧 v1 库读路径（自动迁移 / 映射错误）
+# ---------------------------------------------------------------------------
+
+
+def test_v1_database_load_auto_migrates_and_preserves_data(tmp_path):
+    db = make_v1_db(tmp_path / "v1.db")
+    conn = sqlite_schema.connect(db)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert "generated" not in {row[1] for row in conn.execute("PRAGMA table_info(pages)")}
+    finally:
+        conn.close()
+
+    result = SB.load_space(db, trusted_window=True)
+    assert result.usable is True
+    assert set(result.model.pages) == {ROOT, A}
+    assert result.model.pages[ROOT].content == "根页正文"
+    assert all(record.generated is False for record in result.model.pages.values())
+
+    conn = sqlite_schema.connect(db)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == sqlite_schema.SCHEMA_VERSION
+        assert "generated" in {row[1] for row in conn.execute("PRAGMA table_info(pages)")}
+    finally:
+        conn.close()
+
+
+def test_v1_subtree_load_auto_migrates_and_generated_false(tmp_path):
+    db = make_v1_db(tmp_path / "v1.db")
+    model = SB.load_subtree_model(db, ROOT)
+    assert set(model.pages) == {ROOT, A}
+    assert model.pages[ROOT].generated is False
+    assert model.pages[A].generated is False
+
+    conn = sqlite_schema.connect(db)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == sqlite_schema.SCHEMA_VERSION
+    finally:
+        conn.close()
+
+
+def test_subtree_operational_error_is_mapped_to_rejection(tmp_path, monkeypatch):
+    """迁移被绕过时，裸 `OperationalError: no such column: generated` 不得漏出。"""
+
+    db = make_v1_db(tmp_path / "v1.db")
+    monkeypatch.setattr(SB, "_migrate_for_read", lambda conn, ref: None)
+    with pytest.raises(AdapterRejected) as info:
+        SB.load_subtree_model(db, ROOT)
+    assert info.value.code == "invalid_tree"
+    assert "子树读取失败" in info.value.message
+    assert isinstance(info.value.__cause__, sqlite3.Error)
+
+
+def test_v1_migration_failure_reports_schema_outdated(tmp_path, monkeypatch):
+    db = make_v1_db(tmp_path / "v1.db")
+
+    def boom(conn):
+        raise sqlite3.OperationalError("attempt to write a readonly database")
+
+    monkeypatch.setattr(SB.schema, "migrate", boom)
+    result = SB.load_space(db)
+    assert result.model is None
+    assert [item.code for item in result.violations] == ["schema_outdated"]
+    assert "自动迁移失败" in result.violations[0].message
+
+    conn = sqlite_schema.connect(db)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1  # 迁移事务整体回滚
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# P1.10 终修 · P3-3：generated_pages notice（与目录后端对称）
+# ---------------------------------------------------------------------------
+
+
+def test_load_reports_generated_pages_notice(tmp_path):
+    db = tmp_path / "space.db"
+    model = make_model()
+    pages = [
+        replace(record, generated=(record.page_id == C))
+        for record in model.pages.values()
+    ]
+    model = build_space(
+        SPACE, ROOT, pages, files=model.files.values(), relations=model.relations
+    )
+    save(db, model)
+    result = SB.load_space(str(db))
+    notices = [item for item in result.notices if item.code == "generated_pages"]
+    assert len(notices) == 1
+    assert C in notices[0].message
+    assert result.model.pages[C].generated is True
 
 
 def test_save_rejects_structural_errors(tmp_path):

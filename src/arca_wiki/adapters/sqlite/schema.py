@@ -20,7 +20,9 @@ from ...sqlite_schema import (
     connect,
     ensure_schema,
     iter_tables,
+    migrate,
     schema_present,
+    schema_version,
 )
 
 __all__ = [
@@ -33,5 +35,7 @@ __all__ = [
     "connect",
     "ensure_schema",
     "iter_tables",
+    "migrate",
     "schema_present",
+    "schema_version",
 ]

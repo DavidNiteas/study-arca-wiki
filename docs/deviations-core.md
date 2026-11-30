@@ -371,3 +371,11 @@ D-11 需要 warning 档，而 core 原先把 severity 域钉死为 `error|unreso
 | **P110-4** | `PageRecord.generated` / `page.json.generated` 为**可选**字段（只在 True 时落盘）；`PageMeta` 的未知字段基准改为显式 `PAGE_META_KEYS`；SQLite `pages.generated` 列（DDL v2 + 幂等迁移） | R3「Page 级生成标记」；契约 Page §2 字段表无该位。只在 True 时落盘保持既有 page.json 字节不变；生成标记不进语义投影与哈希（presentation 事实），但进 Page 修订（翻转可检测） | 已采纳（P1.10） |
 | **P110-5** | `list_files` 的 `schema` 过滤 = 读 JSON 载体（`application/json` / `*+json`）**顶层 `schema` 字段**；目录后端参数名 `schema`、SQLite 参数名 `schema_filter`；不可读/非法 JSON 一律拒绝 | R4「按类型检索」；契约没有「文件 schema」这一概念，卡文件（`files/session.json` 等）的类型身份写在字节内顶层 `schema`。lint 不接受「读不出就当没有」，因此 fail-closed | 已采纳（P1.10）；media_type 支持精确与 `type/*` 通配 |
 | **P110-6** | 账本 `head` 语义收窄为「**全 Space 链（scope=full）**的末条活跃快照」；子树链用 `head_of(scope)` / `walk_of(scope)`；父指针按 scope 各自成链 | 同一账本承载多 scope 时，字面末条可能属于子树链；若 head 仍取「末条活跃快照」，全 Space 快照的父指针会被子树快照污染。既有账本全是 full，行为与 P1.9 完全一致 | 已采纳（P1.10） |
+| **P110-7** | 旧 v1 库（`pages` 无 `generated` 列）的**读路径**自动迁移到 v2：`load_space` / `load_subtree_model` 检测 `PRAGMA user_version < SCHEMA_VERSION` 后，在 `BEGIN IMMEDIATE` 内执行加列迁移再继续读；迁移失败返回 `schema_outdated`（附迁移提示），`load_subtree_model` 的裸 `OperationalError` 映射为 `invalid_tree` | P2-1：迁移原先只在 `connect(create=True)` 触发，读旧库直接 `sqlite_unreadable`/裸 `OperationalError`。选**自动迁移**而非仅报错：迁移是**加列 + 默认值 0** 的幂等 DDL，单写者底座下读前自愈最用户友好；用事务包住保证「列与版本号」整体提交/回滚，只读介质则诚实降级为 `schema_outdated` | 已采纳（P1.10 终修） |
+
+## P1.10 终修 backlog（不改码）
+
+| 编号 | 缺口 | 建议 |
+|---|---|---|
+| **P3-2** | 跨 scope 压缩未定义：同一账本多 scope 时，`compress` 的 seq 区间/终态归属仍按全局区间处理 | P1.11+ 定义按 scope 的压缩边界（区间不跨 scope、终态归属该 scope 链）并补对账测试 |
+| **P3-4b** | 子树快照的 CAS 对象闭合「完整证据链口径」：当前验收已把 document + 子树文件字节镜像进 `cas_blobs`，但未定义「所有 recovery 对象是否都必须被 pin/账本引用」的强口径 | 与 GC 四类根 / 账本审计一并设计；如需重构证据链口径，另立批次 |

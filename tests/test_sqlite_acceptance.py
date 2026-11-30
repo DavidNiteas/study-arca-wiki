@@ -143,6 +143,8 @@ def test_sqlite_station_subtree_snapshot_roundtrip(tmp_path):
 
     store = S.SqliteStore.create(db)
     store.cas.put(document.document_bytes)
+    for data in SB.read_blob_map(db).values():
+        store.cas.put(data)  # P3-4：子树附件字节镜像进 CAS（闭合 blob_manifest）
     record = store.ledger.append_snapshot(
         snap_id=document.snap_id,
         label="subtree-v1",
@@ -152,6 +154,7 @@ def test_sqlite_station_subtree_snapshot_roundtrip(tmp_path):
         scope=document.scope,
     )
     assert record.scope == f"subtree:{A}"
+    assert set(document.objects) <= set(store.cas.inventory().objects)
     recovered = SnapshotDocument.from_bytes(
         store.cas.get(record.recovery_payload.snapshot_document)
     )

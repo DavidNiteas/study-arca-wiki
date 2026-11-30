@@ -1234,7 +1234,9 @@ def run_p1(work: Path, audit: Audit, artifacts: dict[str, Any]) -> dict[str, Any
     audit.not_covered(
         "P1-10",
         "MongoDB 站往返",
-        "无声明支持的 MongoDB 部署与预算；未排期（§2 要求「在声明支持的部署上」建立材料）",
+        "无声明支持的 MongoDB 部署与预算；未排期（§2 要求「在声明支持的部署上」建立材料）。"
+        "说明：P1-10 是 MongoDB not_covered 编号；SQLite 子树快照为 pytest 验收级用例"
+        "（tests/test_sqlite_subtree.py / test_sqlite_acceptance.py），不占 P1 站编号。",
     )
     section["stations"]["mongodb"] = {"status": "not_covered", "reason": "未排期"}
 
@@ -2351,7 +2353,7 @@ def main(argv: list[str] | None = None) -> int:
             "SQLite 别名物理住址归一：页别名落 aliases 表，读回统一为 AliasRecord（语义合表相等；与目录站「.wiki/aliases.json vs page.json」的同款归一）。",
             "SQLite 不落派生索引（P14-14）；CAS/账本/pins 的库内实现在 store/sqlite_impl.py（adapters 与 store 互不 import；共享 DDL 在 arca_wiki/sqlite_schema.py）。",
             "SQLite BLOB 上限 100 MiB：超限输入拒绝（object_write_failed），不截断、不写半份；journal_mode=DELETE 保单文件可移植。",
-            "MongoDB 站未覆盖：无声明支持的部署与预算，未排期。",
+            "MongoDB 站未覆盖：无声明支持的部署与预算，未排期。P1-10 是 MongoDB not_covered 编号；SQLite 子树快照为 pytest 验收级用例（tests/test_sqlite_subtree.py / test_sqlite_acceptance.py）。",
             "库未实现 import_snapshot（契约 Adapter §3）：导入用公开 API 组合（语义包 / 权威载荷包），验收侧组装包；两条路径分开登记，语义包路径含 plain→rich 预期升级。",
             "目录后端未实现 operation_id / 恢复日志（契约 Adapter §2）：P3 的「操作号/同号异请求/同号续作」判例无法执行，只能以面包屑 + 状态判定作为弱证据。",
             "CLI / actions 层无「声明独占读窗口」入口：aw snapshot create 在开放目录恒为 mixed，不能用于无损证明；本验收用 backend.load_space(trusted_window=True) 声明隔离读窗口。",

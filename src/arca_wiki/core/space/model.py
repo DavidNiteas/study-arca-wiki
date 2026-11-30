@@ -166,12 +166,16 @@ def ancestors(model: SpaceModel, page_id: str) -> tuple[PageRecord, ...]:
 
 
 def descendants(model: SpaceModel, page_id: str) -> tuple[PageRecord, ...]:
-    """深度优先的子孙页（不含自身）。"""
+    """深度优先的子孙页（不含自身）。环上按 visited 收敛（坏结构不制造无限遍历）。"""
 
     result: list[PageRecord] = []
     stack = list(reversed(children(model, page_id)))
+    visited: set[str] = {page_id}
     while stack:
         record = stack.pop()
+        if record.page_id in visited:
+            continue
+        visited.add(record.page_id)
         result.append(record)
         stack.extend(reversed(children(model, record.page_id)))
     return tuple(result)

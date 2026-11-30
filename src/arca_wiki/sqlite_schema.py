@@ -197,9 +197,25 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
 
     for statement in DDL:
         conn.execute(statement)
-    # v1 → v2 迁移（P1.10 R3）：老库的 pages 表补 generated 列（默认 0）
+    migrate(conn)
+
+
+def schema_version(conn: sqlite3.Connection) -> int:
+    """库的 DDL 版本（`PRAGMA user_version`；0 表示从未登记过）。"""
+
+    return int(conn.execute("PRAGMA user_version").fetchone()[0])
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    """把已有库形状推进到 `SCHEMA_VERSION`（只做**加列**式迁移，幂等）。
+
+    v1 → v2（P1.10 R3）：`pages` 补 `generated` 列（默认 0）。
+    不删列、不改既有列；重复调用无副作用。调用方负责事务边界
+    （读路径自动迁移用 `BEGIN IMMEDIATE`，见 `adapters/sqlite/backend.py`）。
+    """
+
     columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(pages)")}
-    if "generated" not in columns:
+    if columns and "generated" not in columns:
         conn.execute(
             "ALTER TABLE pages ADD COLUMN generated INTEGER NOT NULL DEFAULT 0 "
             "CHECK (generated IN (0, 1))"
@@ -235,5 +251,7 @@ __all__ = [
     "connect",
     "ensure_schema",
     "iter_tables",
+    "migrate",
     "schema_present",
+    "schema_version",
 ]

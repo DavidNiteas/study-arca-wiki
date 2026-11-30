@@ -197,6 +197,34 @@ def inspect(db_path: str) -> AdapterCapability:
 # ---------------------------------------------------------------------------
 
 
+def _migrate_for_read(conn: sqlite3.Connection, ref: str) -> str | None:
+    """读路径的 schema 自愈：检测 `user_version < SCHEMA_VERSION` 时执行加列迁移。
+
+    返回 `None` 表示已就绪；返回错误文本表示迁移失败（调用方转成
+    `schema_outdated` 诊断/拒绝）。迁移用 `BEGIN IMMEDIATE` 包住：
+    `ALTER TABLE ... ADD COLUMN` 与版本号要么一起提交、要么一起回滚。
+    """
+
+    current = -1
+    try:
+        current = schema.schema_version(conn)
+        if current >= schema.SCHEMA_VERSION:
+            return None
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            schema.migrate(conn)
+            conn.execute("COMMIT")
+        except BaseException:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:  # pragma: no cover - 连接可能已失效
+                pass
+            raise
+        return None
+    except sqlite3.Error as exc:
+        return f"user_version={current} < {schema.SCHEMA_VERSION}：{exc}"
+
+
 def load_space(
     db_path: str,
     *,
@@ -237,6 +265,22 @@ def load_space(
                 ),
                 consistency="mixed",
                 consistency_reason="表结构缺失，无法读取",
+            )
+        migration_error = _migrate_for_read(conn, ref)
+        if migration_error is not None:
+            return LoadResult(
+                space_ref=ref,
+                model=None,
+                violations=(
+                    violation(
+                        "schema_outdated",
+                        f"库 schema 过旧且自动迁移失败（{migration_error}）：{ref}；"
+                        "请调用 connect(create=True) 或专用迁移命令后重试",
+                        ref,
+                    ),
+                ),
+                consistency="mixed",
+                consistency_reason="schema 版本过旧（读路径自动迁移未成功）",
             )
         conn.execute("BEGIN")
         start_version = int(conn.execute("PRAGMA data_version").fetchone()[0])
@@ -339,7 +383,7 @@ def read_blob(db_path: str, file_id: str) -> bytes:
 _SUBTREE_CTE = """
 WITH RECURSIVE sub(page_id) AS (
     SELECT page_id FROM pages WHERE space_id = ? AND page_id = ?
-    UNION ALL
+    UNION
     SELECT p.page_id FROM pages p
     JOIN sub ON p.parent_id = sub.page_id
     WHERE p.space_id = ?
@@ -358,10 +402,19 @@ def load_subtree_model(db_path: str, page_id: str) -> Any:
     ref = os.fspath(db_path)
     if not os.path.isfile(ref):
         raise AdapterRejected("invalid_tree", f"SQLite 库文件不存在：{ref}", object_id=ref)
-    conn = schema.connect(ref)
+    conn: sqlite3.Connection | None = None
     try:
+        conn = schema.connect(ref)
         if not schema.schema_present(conn):
             raise AdapterRejected("invalid_tree", f"库文件没有本后端的表结构：{ref}", object_id=ref)
+        migration_error = _migrate_for_read(conn, ref)
+        if migration_error is not None:
+            raise AdapterRejected(
+                "invalid_tree",
+                f"库 schema 过旧且自动迁移失败（{migration_error}）：{ref}",
+                object_id=ref,
+                hints=("调用 connect(create=True) 或专用迁移命令后重试",),
+            )
         conn.execute("BEGIN")
         try:
             model = _read_subtree(conn, page_id)
@@ -372,8 +425,20 @@ def load_subtree_model(db_path: str, page_id: str) -> Any:
                 pass
             raise
         conn.execute("COMMIT")
+    except AdapterRejected:
+        raise
+    except sqlite3.Error as exc:
+        raise AdapterRejected(
+            "invalid_tree",
+            f"SQLite 子树读取失败：{exc}",
+            object_id=page_id,
+            hints=(
+                "读路径会自动迁移 v1→v2；仍失败则检查库 schema/迁移状态或调用 connect(create=True)",
+            ),
+        ) from exc
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
     if model is None:
         raise AdapterRejected(
             "invalid_tree", f"子树根页不存在：{page_id}", object_id=page_id
@@ -652,6 +717,16 @@ def _read_all(
     stored_revision = str(space_row["revision"])
 
     pages = _load_pages(conn, space_id, violations, notices)
+    generated_pages = sorted(record.page_id for record in pages if record.generated)
+    if generated_pages:
+        notices.append(
+            notice(
+                "generated_pages",
+                f"{len(generated_pages)} 个页带 generated 标记（生成视图）："
+                f"{generated_pages[:5]}…；正文是投影/聚合产物，人改属改生成物",
+                generated_pages[0],
+            )
+        )
     files = _load_files(conn, space_id, violations, notices)
     relations = _load_relations(conn, space_id, violations, notices)
     aliases = _load_aliases(conn, space_id, violations, notices)

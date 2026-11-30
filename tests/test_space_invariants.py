@@ -316,6 +316,20 @@ def test_derived_views_are_read_only():
     assert [record.page_id for record in space_model.ancestors(model, "page_b")] == ["page_a", "page_root"]
 
 
+def test_descendants_terminates_on_cycle():
+    """坏结构（环）不得让 descendants 无限遍历；也不把起点自身当子孙。"""
+
+    model = fx.space(
+        [
+            fx.page("page_root", None, "000000"),
+            fx.page("page_a", "page_b", "000000"),
+            fx.page("page_b", "page_a", "000000"),
+        ],
+        "page_root",
+    )
+    assert [record.page_id for record in space_model.descendants(model, "page_a")] == ["page_b"]
+
+
 def test_model_is_frozen():
     model = fx.simple_space()
     try:
