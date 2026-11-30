@@ -37,8 +37,11 @@ from .cas import (
     require_digest,
 )
 from .ledger import (
+    E_REVISION_CONFLICT,
+    SCOPE_FULL,
     CompressRecord,
     Ledger,
+    LedgerRejected,
     PinEventRecord,
     RecoveryPayload,
     SnapshotRecord,
@@ -49,7 +52,7 @@ from .ledger import (
     encode_record,
     read_ledger,
 )
-from .pins import PinEntry, PinStore, PinTarget, Pins
+from .pins import PinEntry, PinStore, PinTarget, Pins, PinsInvalid
 
 
 def _utc_now() -> str:
@@ -333,11 +336,19 @@ class SqliteLedger(Ledger):
         finally:
             conn.close()
 
-    def _append(self, builder) -> Any:
+    def _append(self, builder, *, if_match_sha256: str | None = None) -> Any:
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
-            read = read_ledger(self._lines(conn))
+            lines = self._lines(conn)
+            if if_match_sha256 is not None:
+                actual = hashlib.sha256(lines).hexdigest()
+                if actual != if_match_sha256:
+                    raise LedgerRejected(
+                        f"账本条件写失败：期望 sha256 {if_match_sha256[:12]}…，实际 {actual[:12]}…",
+                        code=E_REVISION_CONFLICT,
+                    )
+            read = read_ledger(lines)
             record = builder(read, chain_view(read))
             self._insert(conn, record)
             conn.execute("COMMIT")
@@ -388,6 +399,8 @@ class SqliteLedger(Ledger):
         semantic_hash: str,
         recovery_payload: RecoveryPayload,
         parent: str | None = None,
+        scope: str = SCOPE_FULL,
+        if_match_sha256: str | None = None,
     ) -> SnapshotRecord:
         return self._append(
             lambda read, view: build_snapshot_record(
@@ -399,7 +412,9 @@ class SqliteLedger(Ledger):
                 semantic_hash=semantic_hash,
                 recovery_payload=recovery_payload,
                 parent=parent,
-            )
+                scope=scope,
+            ),
+            if_match_sha256=if_match_sha256,
         )
 
     def append_compress(
@@ -416,7 +431,13 @@ class SqliteLedger(Ledger):
         )
 
     def append_pin_event(
-        self, *, action: str, target_kind: str, target_id: str, reason: str = ""
+        self,
+        *,
+        action: str,
+        target_kind: str,
+        target_id: str,
+        reason: str = "",
+        if_match_sha256: str | None = None,
     ) -> PinEventRecord:
         return self._append(
             lambda read, view: build_pin_event_record(
@@ -425,7 +446,8 @@ class SqliteLedger(Ledger):
                 target_kind=target_kind,
                 target_id=target_id,
                 reason=reason,
-            )
+            ),
+            if_match_sha256=if_match_sha256,
         )
 
 
@@ -453,29 +475,39 @@ class SqlitePins(PinStore):
     def load(self) -> Pins:
         conn = self._connect()
         try:
-            scope = self._scope(conn)
-            rows = conn.execute(
-                "SELECT target_kind, target_id, reason, added_at FROM pins "
-                "WHERE space_id = ? ORDER BY rowid",
-                (scope,),
-            ).fetchall()
-            entries = tuple(
-                PinEntry(
-                    target=PinTarget(kind=str(row["target_kind"]), id=str(row["target_id"])),
-                    reason=str(row["reason"] or ""),
-                    added_at=str(row["added_at"] or ""),
-                )
-                for row in rows
-            )
-            return Pins(entries)
+            return self._load(conn)
         finally:
             conn.close()
 
-    def save(self, pins: Pins) -> None:
+    def _load(self, conn: sqlite3.Connection) -> Pins:
+        scope = self._scope(conn)
+        rows = conn.execute(
+            "SELECT target_kind, target_id, reason, added_at FROM pins "
+            "WHERE space_id = ? ORDER BY rowid",
+            (scope,),
+        ).fetchall()
+        entries = tuple(
+            PinEntry(
+                target=PinTarget(kind=str(row["target_kind"]), id=str(row["target_id"])),
+                reason=str(row["reason"] or ""),
+                added_at=str(row["added_at"] or ""),
+            )
+            for row in rows
+        )
+        return Pins(entries)
+
+    def save(self, pins: Pins, *, if_match_sha256: str | None = None) -> None:
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
             scope = self._scope(conn)
+            if if_match_sha256 is not None:
+                current = self._load(conn).digest()
+                if current != if_match_sha256:
+                    raise PinsInvalid(
+                        f"pins 条件写失败：期望指纹 {if_match_sha256[:12]}…，实际 {current[:12]}…",
+                        code="revision_conflict",
+                    )
             conn.execute("DELETE FROM pins WHERE space_id = ?", (scope,))
             for entry in pins.entries:
                 conn.execute(

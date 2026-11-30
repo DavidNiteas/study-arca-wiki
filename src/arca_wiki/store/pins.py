@@ -236,8 +236,13 @@ class PinStore(abc.ABC):
         """读主表（不存在 = 空表）。"""
 
     @abc.abstractmethod
-    def save(self, pins: Pins) -> None:
-        """整表原子替换写。"""
+    def save(self, pins: Pins, *, if_match_sha256: str | None = None) -> None:
+        """整表原子替换写。
+
+        `if_match_sha256`（R2 条件写）：替换前的旧表指纹必须与期望一致。
+        FS 后端按 `pins.json` 原始字节的 sha256 判定；SQLite 后端按 `Pins.digest()`
+        （规范字节摘要）判定——两侧口径都是「调用方读到的旧表」，不混用。
+        """
 
     def add(
         self,

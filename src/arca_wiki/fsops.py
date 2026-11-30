@@ -39,6 +39,7 @@ TOCTOU 的**残余窗口**（如实写在这里，不假装没有）：
 from __future__ import annotations
 
 import errno
+import hashlib
 import os
 import re
 import secrets
@@ -60,6 +61,8 @@ E_CROSS_VOLUME = "E_CROSS_VOLUME"
 E_SLUG_COLLISION = "E_SLUG_COLLISION"
 E_SLUG_INVALID = "E_SLUG_INVALID"
 E_OFFLINE_PLACEHOLDER = "E_OFFLINE_PLACEHOLDER"
+#: 条件写失败（R2）：目标当前字节的 sha256 与调用方的期望不一致
+E_REVISION_CONFLICT = "revision_conflict"
 
 #: 单段名长度上限（字节）
 SEGMENT_MAX_BYTES = 80
@@ -515,9 +518,41 @@ def read_guarded(root: str, value: str, *, max_bytes: int | None = None) -> Veri
     return VerifiedBytes(data=b"".join(chunks), path=guarded.path, warnings=guarded.warnings)
 
 
-def write_guarded(root: str, value: str, data: bytes) -> GuardedPath:
-    """写入一个**已存在或待新建**的文件：暂存 → 同卷 `os.replace` 发布。"""
+def write_guarded(
+    root: str,
+    value: str,
+    data: bytes,
+    *,
+    if_match_sha256: str | None = None,
+) -> GuardedPath:
+    """写入一个**已存在或待新建**的文件：暂存 → 同卷 `os.replace` 发布。
 
+    `if_match_sha256`（P1.10 R2 条件写）：写入前先复核目标**当前**字节的 sha256，
+    与期望不一致即以 `revision_conflict` 拒绝（一个字节都不写）。两种期望值：
+
+    - 64 位小写 hex：要求目标存在且摘要相等；
+    - `MATCH_ABSENT`（`"absent"`）：要求目标**不存在**（归档切片的「只创建一次」语义）。
+
+    残余窗口（如实声明）：摘要复核与 `os.replace` 之间仍有极短间隔；本层的条件是
+    「单写者前提下可用的乐观锁」，不是跨进程互斥（与 fsops 其余部分的 TOCTOU 口径一致）。
+    """
+
+    if if_match_sha256 is not None:
+        current = sha256_if_exists(root, value)
+        if if_match_sha256 == MATCH_ABSENT:
+            if current is not None:
+                raise PathGuardError(
+                    E_REVISION_CONFLICT,
+                    f"条件写要求目标不存在，但已存在（sha256 {current[:12]}…）：{value}",
+                    value,
+                )
+        elif current != if_match_sha256:
+            raise PathGuardError(
+                E_REVISION_CONFLICT,
+                f"条件写失败：期望 sha256 {if_match_sha256[:12]}…，"
+                f"实际 {'<不存在>' if current is None else current[:12] + '…'}：{value}",
+                value,
+            )
     guarded = resolve_inside(root, value, writing=True, may_be_missing=True)
     parent = os.path.dirname(guarded.path) or "."
     try:
@@ -529,6 +564,22 @@ def write_guarded(root: str, value: str, data: bytes) -> GuardedPath:
     staging = stage_bytes(guarded.path, data)
     publish_staged(staging, guarded.path)
     return guarded
+
+
+#: `write_guarded(if_match_sha256=...)` 的「要求不存在」哨兵值
+MATCH_ABSENT = "absent"
+
+
+def sha256_if_exists(root: str, value: str) -> str | None:
+    """目标文件的 sha256；不存在返回 None（读路径防护照常生效，不可读不算不存在）。"""
+
+    try:
+        payload = read_guarded(root, value).data
+    except PathGuardError as exc:
+        if exc.code == E_PATH_MISSING:
+            return None
+        raise
+    return hashlib.sha256(payload).hexdigest()
 
 
 # ---------------------------------------------------------------------------
