@@ -126,6 +126,39 @@ def test_sqlite_station_snapshot_uses_sqlite_cas_and_ledger(tmp_path):
     assert set(store.cas.inventory().objects) >= set(document.objects)
 
 
+def test_sqlite_station_subtree_snapshot_roundtrip(tmp_path):
+    """P1.10 R1：SQLite 站的子树快照（递归 CTE 过滤）往返 + scope 入账。"""
+
+    from arca_wiki.snapshot import SnapshotDocument
+
+    db = str(tmp_path / "station.db")
+    model = make_model()
+    SB.save_space(model, db, blobs={F: F_BYTES, G: F_BYTES})
+    subtree = SB.load_subtree_model(db, A)
+    assert set(subtree.pages) == {A, B}
+    assert subtree.pages[A].parent_id is None
+    document = snapshot_document(
+        subtree, scope=f"subtree:{A}", created_at=CREATED_AT, consistency="observed"
+    )
+
+    store = S.SqliteStore.create(db)
+    store.cas.put(document.document_bytes)
+    record = store.ledger.append_snapshot(
+        snap_id=document.snap_id,
+        label="subtree-v1",
+        trigger=json.dumps({"kind": "acceptance", "label": "p1-subtree"}),
+        semantic_hash=document.semantic_hash,
+        recovery_payload=S.RecoveryPayload(**document.payload()),
+        scope=document.scope,
+    )
+    assert record.scope == f"subtree:{A}"
+    recovered = SnapshotDocument.from_bytes(
+        store.cas.get(record.recovery_payload.snapshot_document)
+    )
+    assert recovered.scope == f"subtree:{A}"
+    assert diff(document, recovered).equivalent is True
+
+
 def test_sqlite_station_is_single_file_portable(tmp_path):
     db = tmp_path / "station.db"
     model = make_model()

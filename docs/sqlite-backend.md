@@ -22,7 +22,7 @@ store/sqlite_impl.py              SqliteCas / SqliteLedger / SqlitePins / Sqlite
 
 ## 2. DDL（TBD 回填）
 
-每连接：`PRAGMA foreign_keys = ON`；创建时 `PRAGMA user_version = 1`；
+每连接：`PRAGMA foreign_keys = ON`；创建时 `PRAGMA user_version = 2`（v1→v2 迁移 = `pages` 补 `generated` 列，见 §6 P19-12）；
 `journal_mode = DELETE`（不落 `-wal`/`-shm`，复制 `.db` 即复制整个 Space）。
 
 ```sql
@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS pages (
     profile TEXT NOT NULL CHECK (profile IN ('plain-markdown/v1', 'rich-block/v1')),
     body TEXT NOT NULL,           -- Plain = 原 Markdown 文本；Rich = AST 的规范 JSON
     revision TEXT NOT NULL,
+    generated INTEGER NOT NULL DEFAULT 0 CHECK (generated IN (0, 1)),  -- P1.10 R3
     PRIMARY KEY (space_id, page_id),
     FOREIGN KEY (space_id, parent_id) REFERENCES pages (space_id, page_id)
 );
@@ -138,6 +139,8 @@ CREATE TABLE IF NOT EXISTS cas_blobs (
    - 页仍按**父先序**插入（`_parent_first`），环/悬空父尽早暴露。
 3. 条件写：`expected_revision` 在事务内比较 `spaces.revision`，不符即
    `revision_conflict`（一字节不改）；目标库不存在时条件写不能凭空成立，同样拒绝。
+   P1.10 R2 追加 `expected_file_sha256={file_id: sha256|"absent"}`：同一事务内逐行比较
+   `files.sha256`（行级乐观锁），任一不符整体回滚。
 4. 目标库若已属于另一个 Space → `invalid_tree`（对齐目录后端「拒绝覆盖别人的 Space」）；
    `spaces` 多行（>1）同样在写入口以 `SELECT count(*)` 前置拒绝（P19-8 / D4 终修），
    删除仍按 `WHERE space_id` 限定，不跨 Space 误删。
@@ -214,3 +217,6 @@ P1.6+ 若出现并发读需求，可改为 `PRAGMA journal_mode=WAL`（一行连
 | **P19-9** | 账本 `line_bytes` 为权威 + 展开列查询；CAS 整块 BLOB；pins 整表替换 | `read_ledger` 一套读口径不漂移；BLOB 后端的天然形态 | 已采纳 |
 | **P19-10** | 不落派生索引；`rebuild` 性质沿用 P14-14 | 路线图 P1.9 只要求最小读写；索引可重建性已在 P1.4 锁定 | 已采纳 |
 | **P19-11** | `journal_mode=DELETE`（非 WAL）：保单文件可移植（无 `-wal`/`-shm`）；代价是无 WAL 并发读、写事务 `EXCLUSIVE` 阻塞（读实测不被阻塞） | P1-09 判据「复制 `.db` 即整个 Space」依赖无旁文件；并发读需求未出现。改 WAL 需同步改单文件判据与验收 | 已采纳（D6 终修登记） |
+| **P19-12** | DDL v2：`pages.generated` 列（P1.10 R3）；`ensure_schema` 对老库幂等 `ALTER TABLE ... ADD COLUMN ... DEFAULT 0` | Page 级生成视图标记需要落库；`SCHEMA_VERSION` +1 并给出迁移，不重建表 | 已采纳（P1.10） |
+| **P19-13** | 子树读取 `load_subtree_model`：页/文件用递归 CTE 过滤；关系/别名按 `(kind,id)` 端点过滤（跨边界排除，外部地址保留） | P1.10 R1 的 SQLite 侧实现；语义投影与目录站同口径（`semantic_hash` 一致，见 `tests/test_sqlite_subtree.py`） | 已采纳（P1.10） |
+| **P19-14** | 按类型检索 `list_files(db, media_type=?, schema_filter=?, owner_page_id=?)`：`mime` 走 SQL WHERE；`schema_filter` 读 `file_blobs` 顶层 `schema` | P1.10 R4；lint 按类型找卡。参数名 `schema_filter` 避免与 `sqlite_schema` 概念混淆 | 已采纳（P1.10） |

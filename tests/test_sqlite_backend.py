@@ -430,7 +430,8 @@ def test_foreign_keys_enforced_on_each_connection(tmp_path):
             )
         conn.execute("INSERT INTO spaces VALUES ('space_x', 'page_root', 'rev-1')")
         conn.execute(
-            "INSERT INTO pages VALUES ('space_x', 'page_root', NULL, '000000', 'r', 'plain-markdown/v1', 'b', 'r')"
+            "INSERT INTO pages (space_id, page_id, parent_id, order_key, title, profile, body, revision) "
+            "VALUES ('space_x', 'page_root', NULL, '000000', 'r', 'plain-markdown/v1', 'b', 'r')"
         )
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute(
@@ -440,7 +441,8 @@ def test_foreign_keys_enforced_on_each_connection(tmp_path):
             )
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute(
-                "INSERT INTO pages VALUES ('space_other', 'page_z', 'page_root', '000000', 'z', 'plain-markdown/v1', 'b', 'r')"
+                "INSERT INTO pages (space_id, page_id, parent_id, order_key, title, profile, body, revision) "
+                "VALUES ('space_other', 'page_z', 'page_root', '000000', 'z', 'plain-markdown/v1', 'b', 'r')"
             )
     finally:
         conn.close()

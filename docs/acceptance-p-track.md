@@ -1,6 +1,6 @@
 # P1.7 · P 轨验收报告（目录站 + SQLite 站）
 
-- 生成时间：2026-11-29T17:38:24.729288+00:00
+- 生成时间：2026-11-30T08:47:13.122228+00:00
 - 运行目录：`C:\Users\15067\AppData\Local\Temp\p17-acceptance`
 - 结论：pass 26 / fail 0 / aux 1 / skipped 0 / not_covered 1
 
