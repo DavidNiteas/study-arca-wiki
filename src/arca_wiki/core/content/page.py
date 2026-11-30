@@ -42,6 +42,9 @@ class PageRecord:
     file_ids: tuple[str, ...] = ()
     aliases: tuple[str, ...] = ()
     revision: str = ""
+    #: 生成视图标记（P1.10 R3）：True = 该页由投影/聚合生成，人改正文属「改生成物」，
+    #: 下一次受管写入会按投影重生成（load 仍如实报告当前字节）。不进语义投影与哈希。
+    generated: bool = False
 
     schema: ClassVar[str] = PAGE_SCHEMA
 
@@ -54,13 +57,14 @@ class PageRecord:
 
         plain 的 content 用裸字符串（契约只规定「当前 Profile 的逻辑正文」，未规定
         JSON 载体；rich 用 wiki-content/v1 文档）。见偏离记录 D3。
+        `generated` 只在 True 时出现（保持既有 page.json 字节不动）。
         """
 
         if self.content_profile == PROFILE_RICH and isinstance(self.content, ast.Document):
             content: Any = ast.document_to_dict(self.content)
         else:
             content = self.content
-        return {
+        data: dict[str, Any] = {
             "schema": PAGE_SCHEMA,
             "page_id": self.page_id,
             "parent_id": self.parent_id,
@@ -72,6 +76,9 @@ class PageRecord:
             "aliases": list(self.aliases),
             "revision": self.revision,
         }
+        if self.generated:
+            data["generated"] = True
+        return data
 
 
 def _violation(code: str, message: str, object_id: str) -> Violation:
@@ -166,6 +173,15 @@ def validate_page(record: PageRecord) -> list[Violation]:
     if not isinstance(record.revision, str) or not record.revision:
         found.append(
             _violation("empty_revision", "revision 由 Backend 生成且不可省略（不透明修订值）", object_id)
+        )
+
+    if not isinstance(record.generated, bool):
+        found.append(
+            _violation(
+                "invalid_generated_flag",
+                f"generated 必须是 bool（生成视图标记）：{record.generated!r}",
+                object_id,
+            )
         )
 
     return found

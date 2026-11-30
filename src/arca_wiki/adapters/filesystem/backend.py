@@ -338,6 +338,102 @@ def load_space_model(root: str, **kwargs: Any) -> Any:
     return result.model
 
 
+# ---------------------------------------------------------------------------
+# 按类型检索（P1.10 R4）
+# ---------------------------------------------------------------------------
+
+#: 「按 schema 找卡」时视为 JSON 载体的 media_type（`+json` 后缀另按形态判）
+JSON_MEDIA_TYPES: frozenset[str] = frozenset({"application/json", "text/json"})
+
+
+def _is_json_media(media_type: str) -> bool:
+    value = (media_type or "").strip().lower()
+    return value in JSON_MEDIA_TYPES or value.endswith("+json")
+
+
+def _media_matches(actual: str, wanted: str) -> bool:
+    """media_type 过滤：精确匹配，或 `type/*` 通配子类型。"""
+
+    if actual == wanted:
+        return True
+    if wanted.endswith("/*"):
+        return actual.split("/", 1)[0] == wanted[:-2]
+    return False
+
+
+def list_files(
+    root: str,
+    model: Any,
+    file_paths: Mapping[str, str],
+    *,
+    media_type: str | None = None,
+    schema: str | None = None,
+    owner_page_id: str | None = None,
+) -> tuple[FileRecord, ...]:
+    """按类型检索文件（R4：lint 按类型找卡，不全量扫）。
+
+    - `media_type`：manifest 的 `media_type` 精确匹配或 `type/*` 通配（大小写敏感，
+      与 manifest 声明同口径）；
+    - `schema`：读取 JSON 载体（`application/json` / `*+json`）的**顶层 `schema` 字段**并
+      比对（卡文件如 `files/session.json` 的 `arca.session/1`）；非 JSON 文件不参与；
+      候选文件不可读 / JSON 非法即 `AdapterRejected`（lint 不接受「读不出就当没有」）；
+    - `owner_page_id`：只列某页拥有的文件（与 `file list --page` 同口径）。
+    """
+
+    selected: list[FileRecord] = []
+    for file_id in sorted(model.files):
+        record = model.files[file_id]
+        if owner_page_id is not None and record.owner_page_id != owner_page_id:
+            continue
+        if media_type is not None and not _media_matches(record.media_type, media_type):
+            continue
+        if schema is not None:
+            if not _is_json_media(record.media_type):
+                continue
+            relative = file_paths.get(file_id, "")
+            if not relative:
+                raise AdapterRejected(
+                    "invalid_tree",
+                    f"文件没有物理绑定，无法按 schema 检索：{file_id}",
+                    object_id=file_id,
+                )
+            payload = layout.read_bytes_required(root, relative, subject=file_id)
+            try:
+                data = json.loads(payload.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise AdapterRejected(
+                    "invalid_tree",
+                    f"按 schema 检索时 JSON 无法解析：{relative}（{exc}）",
+                    object_id=file_id,
+                ) from exc
+            if not isinstance(data, Mapping) or data.get("schema") != schema:
+                continue
+        selected.append(record)
+    return tuple(selected)
+
+
+def _check_expected_sha256(space_ref: str, expected: Mapping[str, str]) -> list[str]:
+    """逐个复核「目标当前字节」的 sha256（R2 条件写；返回不符项，空 = 全部成立）。"""
+
+    conflicts: list[str] = []
+    for relative, wanted in sorted(expected.items()):
+        try:
+            current = fsops.sha256_if_exists(space_ref, relative)
+        except fsops.PathGuardError as exc:
+            conflicts.append(f"{relative}: {exc.code}")
+            continue
+        if wanted == fsops.MATCH_ABSENT:
+            if current is not None:
+                conflicts.append(f"{relative}: 期望不存在，实际 sha256 {current[:12]}…")
+            continue
+        if current != wanted:
+            conflicts.append(
+                f"{relative}: 期望 {wanted[:12]}…，实际 "
+                f"{'<不存在>' if current is None else current[:12] + '…'}"
+            )
+    return conflicts
+
+
 def _as_baseline(value: Baseline | LoadResult | None) -> Baseline | None:
     if value is None or isinstance(value, Baseline):
         return value
@@ -484,6 +580,7 @@ def _load(space_ref: str, baseline: Baseline | None, *, verify_files: bool) -> L
             file_ids=owned,
             aliases=page_meta.aliases,
             revision=_page_revision(page_meta, content, space_ref, page_dir.relative),
+            generated=page_meta.generated,
         )
         for extra in page_meta.extras:
             notices.append(
@@ -495,6 +592,17 @@ def _load(space_ref: str, baseline: Baseline | None, *, verify_files: bool) -> L
             )
         page_records.append(record)
         page_paths[page_meta.page_id] = page_dir.relative
+
+    generated_pages = sorted(record.page_id for record in page_records if record.generated)
+    if generated_pages:
+        notices.append(
+            notice(
+                "generated_pages",
+                f"{len(generated_pages)} 个页带 generated 标记（生成视图）："
+                f"{generated_pages[:5]}…；正文是投影/聚合产物，人改属改生成物",
+                generated_pages[0],
+            )
+        )
 
     # --- 4. relations / aliases ---------------------------------------------------
     try:
@@ -839,10 +947,15 @@ def save_space(
     tracker: consistency.ConsistencyTracker | None = None,
     prune: bool = False,
     expected_revision: str | None = None,
+    expected_sha256: Mapping[str, str] | None = None,
 ) -> SaveResult:
     """把模型全量物化到目录（§12.2 骨架：独占窗口 → 暂存 → 逐项发布 → 校后像）。
 
     - `expected_revision` 非空即拒绝：本地开放目录给不出条件写保证（契约 §12.2）。
+    - `expected_sha256`（P1.10 R2 文件级条件写）：`{空间相对路径: 期望 sha256}`，写入前
+      逐个复核**当前**字节；不符（含「要求 absent 却存在」）即 `revision_conflict`，
+      一个字节都不发布。这是单写者乐观锁（不是整树 CAS）——`expected_revision` 的
+      「无法证明没有外部写者」结论仍然成立。
     - `blobs`：FileId → 字节；缺的从既有物理位置回读，仍缺则拒绝（不写半套）。
     - `prune=False`（默认）：磁盘上多余的受管产物只报告不删除（「扫描不到 ≠ 删除」）。
     """
@@ -889,6 +1002,15 @@ def save_space(
         model, page_paths=paths_map, space_meta=meta, file_bytes=resolved
     )
     notices.extend(render_notices)
+    # 文件级条件写（R2）：在所有暂存/发布之前复核，不符即一个字节都不写
+    if expected_sha256:
+        conflicts = _check_expected_sha256(space_ref, expected_sha256)
+        if conflicts:
+            raise AdapterRejected(
+                "revision_conflict",
+                f"{len(conflicts)} 个目标的前像 sha256 与期望不符（拒绝写半套）：{conflicts[:3]}",
+                hints=("重新 load 取得当前字节摘要后再提交（单写者乐观锁）",),
+            )
     # 投影漂移 → 旧人工稿另存（不覆盖、不丢弃），新投影照常写 index.md
     outputs.update(_manual_projection_archives(space_ref, model, paths_map, outputs, notices))
 

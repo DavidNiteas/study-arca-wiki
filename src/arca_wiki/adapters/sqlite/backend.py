@@ -331,6 +331,302 @@ def read_blob(db_path: str, file_id: str) -> bytes:
         conn.close()
 
 
+# ---------------------------------------------------------------------------
+# 子树读取（P1.10 R1）：递归 CTE 过滤 parents/children + files
+# ---------------------------------------------------------------------------
+
+#: 子树 CTE：从根页出发沿 `pages.parent_id` 反向递归（页 id 参数按序绑定 3 次）
+_SUBTREE_CTE = """
+WITH RECURSIVE sub(page_id) AS (
+    SELECT page_id FROM pages WHERE space_id = ? AND page_id = ?
+    UNION ALL
+    SELECT p.page_id FROM pages p
+    JOIN sub ON p.parent_id = sub.page_id
+    WHERE p.space_id = ?
+)
+"""
+
+
+def load_subtree_model(db_path: str, page_id: str) -> Any:
+    """只读某 Page 子树 → `SpaceModel`（子树根按根处理：`parent_id=None`）。
+
+    R1 的 SQLite 侧实现：页/文件用**递归 CTE**（`WHERE page_id IN (SELECT page_id FROM sub)`）
+    过滤；关系/别名按端点引用种类过滤（端点编码在 `*_kind/*_id` 两列，SQL 难以统一比较）。
+    子树根不存在 → `AdapterRejected`（不能对不存在的子树签发凭证）。
+    """
+
+    ref = os.fspath(db_path)
+    if not os.path.isfile(ref):
+        raise AdapterRejected("invalid_tree", f"SQLite 库文件不存在：{ref}", object_id=ref)
+    conn = schema.connect(ref)
+    try:
+        if not schema.schema_present(conn):
+            raise AdapterRejected("invalid_tree", f"库文件没有本后端的表结构：{ref}", object_id=ref)
+        conn.execute("BEGIN")
+        try:
+            model = _read_subtree(conn, page_id)
+        except BaseException:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:  # pragma: no cover - 连接可能已失效
+                pass
+            raise
+        conn.execute("COMMIT")
+    finally:
+        conn.close()
+    if model is None:
+        raise AdapterRejected(
+            "invalid_tree", f"子树根页不存在：{page_id}", object_id=page_id
+        )
+    return model
+
+
+def _read_subtree(conn: sqlite3.Connection, page_id: str) -> Any:
+    space_row = conn.execute("SELECT space_id, root_id FROM spaces").fetchone()
+    if space_row is None:
+        return None
+    space_id = str(space_row["space_id"])
+    exists = conn.execute(
+        "SELECT 1 FROM pages WHERE space_id = ? AND page_id = ?", (space_id, page_id)
+    ).fetchone()
+    if exists is None:
+        return None
+
+    page_rows = conn.execute(
+        _SUBTREE_CTE
+        + "SELECT page_id, parent_id, order_key, title, profile, body, revision, generated "
+        "FROM pages WHERE space_id = ? AND page_id IN (SELECT page_id FROM sub) ORDER BY page_id",
+        (space_id, page_id, space_id, space_id),
+    ).fetchall()
+    page_ids = {str(row["page_id"]) for row in page_rows}
+
+    file_rows = conn.execute(
+        _SUBTREE_CTE
+        + "SELECT file_id, owner_page_id, filename, mime, size, sha256, projected, "
+        "locations_note, source_page_id, source_revision, revision FROM files "
+        "WHERE space_id = ? AND owner_page_id IN (SELECT page_id FROM sub) ORDER BY file_id",
+        (space_id, page_id, space_id, space_id),
+    ).fetchall()
+    file_ids = {str(row["file_id"]) for row in file_rows}
+    owned: dict[str, list[str]] = {}
+    for row in conn.execute(
+        "SELECT owner_page_id, file_id FROM files WHERE space_id = ? "
+        "ORDER BY owner_page_id, file_order",
+        (space_id,),
+    ):
+        owned.setdefault(str(row["owner_page_id"]), []).append(str(row["file_id"]))
+
+    pages: list[PageRecord] = []
+    for row in page_rows:
+        current = str(row["page_id"])
+        profile = str(row["profile"])
+        body = str(row["body"])
+        content: Any
+        if profile == PROFILE_RICH:
+            content = ast.document_from_dict(json.loads(body))
+        else:
+            content = body
+        record = PageRecord(
+            page_id=current,
+            parent_id=None if current == page_id else row["parent_id"],
+            order=str(row["order_key"]),
+            title=str(row["title"]),
+            content_profile=profile,
+            content=content,
+            file_ids=tuple(owned.get(current, ())),
+            aliases=(),
+            revision="",
+            generated=bool(row["generated"]),
+        )
+        pages.append(replace(record, revision=_page_revision(record)))
+
+    files: dict[str, FileRecord] = {}
+    for row in file_rows:
+        file_id = str(row["file_id"])
+        sha = str(row["sha256"])
+        files[file_id] = FileRecord(
+            file_id=file_id,
+            owner_page_id=str(row["owner_page_id"]),
+            filename=str(row["filename"]),
+            media_type=str(row["mime"]),
+            size=int(row["size"]),
+            sha256=sha,
+            locations=({"kind": "sqlite-blobs", "path": f"{space_id}/{file_id}"},),
+            revision=f"rev-{sha[:16]}",
+            locations_note=row["locations_note"],
+            source_page_id=row["source_page_id"],
+            source_revision=row["source_revision"],
+            projected=bool(row["projected"]),
+        )
+
+    relations: list[RelationRecord] = []
+    for row in conn.execute(
+        "SELECT relation_id, source_kind, source_id, target_kind, target_id, type, anchor "
+        "FROM relations WHERE space_id = ? ORDER BY relation_id",
+        (space_id,),
+    ):
+        try:
+            source = _join_reference(str(row["source_kind"]), str(row["source_id"]))
+            target = _join_reference(str(row["target_kind"]), str(row["target_id"]))
+        except ValueError:  # pragma: no cover - 受管写入保证
+            continue
+        if _reference_within(source, page_ids, file_ids) and _reference_within(
+            target, page_ids, file_ids
+        ):
+            relations.append(
+                RelationRecord(
+                    relation_id=str(row["relation_id"]),
+                    source=source,
+                    target=target,
+                    type=str(row["type"]),
+                    anchor=row["anchor"],
+                )
+            )
+
+    aliases: list[AliasRecord] = []
+    for row in conn.execute(
+        "SELECT scope, alias, target_kind, target_id FROM aliases WHERE space_id = ? "
+        "ORDER BY scope, alias",
+        (space_id,),
+    ):
+        target = f"{row['target_kind']}:{row['target_id']}"
+        if _reference_within(target, page_ids, file_ids):
+            aliases.append(
+                AliasRecord(
+                    scope=str(row["scope"]), alias=str(row["alias"]), target=target
+                )
+            )
+
+    return space_model.build_space(
+        space_id,
+        page_id,
+        pages,
+        files=files.values(),
+        relations=tuple(relations),
+        aliases=tuple(aliases),
+        revision="rev-subtree",
+    )
+
+
+def _reference_within(
+    reference: str, page_ids: set[str], file_ids: set[str]
+) -> bool:
+    """端点引用是否落在子树内（外部地址一律视为「在」；坏引用保守排除）。"""
+
+    try:
+        ref = parse_reference(reference)
+    except Exception:  # noqa: BLE001 - 坏引用不属于子树语义，直接排除
+        return False
+    if ref.kind == KIND_PAGE:
+        return ref.id in page_ids
+    if ref.kind == KIND_FILE:
+        return ref.id in file_ids
+    if ref.kind == KIND_BLOCK:
+        return (ref.page_id or "") in page_ids
+    return True
+
+
+# ---------------------------------------------------------------------------
+# 按类型检索（P1.10 R4）：SQL WHERE + JSON schema 顶层字段
+# ---------------------------------------------------------------------------
+
+JSON_MEDIA_TYPES: frozenset[str] = frozenset({"application/json", "text/json"})
+
+
+def _is_json_media(media_type: str) -> bool:
+    value = (media_type or "").strip().lower()
+    return value in JSON_MEDIA_TYPES or value.endswith("+json")
+
+
+def _media_matches(actual: str, wanted: str) -> bool:
+    if actual == wanted:
+        return True
+    if wanted.endswith("/*"):
+        return actual.split("/", 1)[0] == wanted[:-2]
+    return False
+
+
+def list_files(
+    db_path: str,
+    *,
+    media_type: str | None = None,
+    schema_filter: str | None = None,
+    owner_page_id: str | None = None,
+) -> tuple[FileRecord, ...]:
+    """按类型检索文件（R4 SQLite 侧）：`files.mime` 用 SQL WHERE，`schema` 读 BLOB 判定。
+
+    `schema_filter` 与目录后端的 `schema` 同义：JSON 载体的顶层 `schema` 字段。
+    （参数名带 `_filter` 避免与 `arce_wiki.sqlite_schema` 的 schema 概念混淆。）
+    """
+
+    ref = os.fspath(db_path)
+    if not os.path.isfile(ref):
+        raise AdapterRejected("invalid_tree", f"SQLite 库文件不存在：{ref}", object_id=ref)
+    conn = schema.connect(ref)
+    try:
+        if not schema.schema_present(conn):
+            raise AdapterRejected("invalid_tree", f"库文件没有本后端的表结构：{ref}", object_id=ref)
+        sql = (
+            "SELECT f.file_id, f.owner_page_id, f.filename, f.mime, f.size, f.sha256, "
+            "f.projected, f.locations_note, f.source_page_id, f.source_revision, f.revision, "
+            "b.bytes FROM files f LEFT JOIN file_blobs b ON b.space_id = f.space_id "
+            "AND b.file_id = f.file_id WHERE f.space_id = (SELECT space_id FROM spaces LIMIT 1)"
+        )
+        params: list[Any] = []
+        if owner_page_id is not None:
+            sql += " AND f.owner_page_id = ?"
+            params.append(owner_page_id)
+        if media_type is not None and not media_type.endswith("/*"):
+            sql += " AND f.mime = ?"
+            params.append(media_type)
+        sql += " ORDER BY f.file_id"
+        selected: list[FileRecord] = []
+        for row in conn.execute(sql, params):
+            media = str(row["mime"])
+            if media_type is not None and not _media_matches(media, media_type):
+                continue
+            if schema_filter is not None:
+                if not _is_json_media(media):
+                    continue
+                raw = row["bytes"]
+                if raw is None:
+                    raise AdapterRejected(
+                        "invalid_tree",
+                        f"按 schema 检索时文件字节缺失：{row['file_id']}",
+                        object_id=str(row["file_id"]),
+                    )
+                try:
+                    data = json.loads(bytes(raw).decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise AdapterRejected(
+                        "invalid_tree",
+                        f"按 schema 检索时 JSON 无法解析：{row['file_id']}（{exc}）",
+                        object_id=str(row["file_id"]),
+                    ) from exc
+                if not isinstance(data, dict) or data.get("schema") != schema_filter:
+                    continue
+            sha = str(row["sha256"])
+            selected.append(
+                FileRecord(
+                    file_id=str(row["file_id"]),
+                    owner_page_id=str(row["owner_page_id"]),
+                    filename=str(row["filename"]),
+                    media_type=media,
+                    size=int(row["size"]),
+                    sha256=sha,
+                    locations=({"kind": "sqlite-blobs", "path": str(row["file_id"])},),
+                    revision=f"rev-{sha[:16]}",
+                    locations_note=row["locations_note"],
+                    source_page_id=row["source_page_id"],
+                    source_revision=row["source_revision"],
+                    projected=bool(row["projected"]),
+                )
+            )
+        return tuple(selected)
+    finally:
+        conn.close()
+
+
 def _read_all(
     conn: sqlite3.Connection, ref: str, verify_files: bool
 ) -> tuple[Any, list[Violation], list[Notice], str]:
@@ -407,7 +703,7 @@ def _load_pages(
 
     pages: list[PageRecord] = []
     rows = conn.execute(
-        "SELECT page_id, parent_id, order_key, title, profile, body, revision "
+        "SELECT page_id, parent_id, order_key, title, profile, body, revision, generated "
         "FROM pages WHERE space_id = ? ORDER BY page_id",
         (space_id,),
     ).fetchall()
@@ -440,6 +736,7 @@ def _load_pages(
             file_ids=tuple(owned.get(page_id, ())),
             aliases=(),
             revision="",
+            generated=bool(row["generated"]),
         )
         computed = _page_revision(record)
         stored = str(row["revision"])
@@ -596,9 +893,16 @@ def save_space(
     *,
     blobs: Mapping[str, bytes] | None = None,
     expected_revision: str | None = None,
+    expected_file_sha256: Mapping[str, str] | None = None,
     max_blob_bytes: int | None = None,
 ) -> SaveResult:
-    """全量物化到 SQLite（单事务：整体提交或整体回滚）。"""
+    """全量物化到 SQLite（单事务：整体提交或整体回滚）。
+
+    条件写（P1.10 R2 补齐）：
+    - `expected_revision`：事务内比较 `spaces.revision`；
+    - `expected_file_sha256`：事务内逐行比较 `files.sha256`（行级 sha 校验；值 `absent`
+      表示要求该 File 行当前不存在）。任一不符 → `revision_conflict`，事务回滚。
+    """
 
     ref = os.fspath(db_path)
     limit = schema.MAX_BLOB_BYTES if max_blob_bytes is None else int(max_blob_bytes)
@@ -660,6 +964,28 @@ def save_space(
                     f"{None if existing is None else str(existing['revision'])!r} 不符",
                     hints=("重新 load 取得当前修订后再提交",),
                 )
+        if expected_file_sha256:
+            conflicts: list[str] = []
+            for file_id, wanted in sorted(expected_file_sha256.items()):
+                row = conn.execute(
+                    "SELECT sha256 FROM files WHERE space_id = ? AND file_id = ?",
+                    (model.space_id, file_id),
+                ).fetchone()
+                current = None if row is None else str(row["sha256"])
+                if wanted == "absent":
+                    if current is not None:
+                        conflicts.append(f"{file_id}: 期望不存在，实际 {current[:12]}…")
+                elif current != wanted:
+                    conflicts.append(
+                        f"{file_id}: 期望 {wanted[:12]}…，实际 "
+                        f"{'<不存在>' if current is None else current[:12] + '…'}"
+                    )
+            if conflicts:
+                raise AdapterRejected(
+                    "revision_conflict",
+                    f"{len(conflicts)} 个文件行的 sha256 与期望不符（事务回滚）：{conflicts[:3]}",
+                    hints=("重新 load 取得当前文件摘要后再提交（行级乐观锁）",),
+                )
         # 先整体删（defer_foreign_keys 让自引用外键不阻碍子行先删）
         for table in ("aliases", "relations", "file_blobs", "files", "pages", "spaces"):
             conn.execute(f"DELETE FROM {table} WHERE space_id = ?", (model.space_id,))
@@ -669,8 +995,8 @@ def save_space(
         )
         for record in computed_pages:
             conn.execute(
-                "INSERT INTO pages (space_id, page_id, parent_id, order_key, title, profile, body, revision) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO pages (space_id, page_id, parent_id, order_key, title, profile, body, "
+                "revision, generated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     model.space_id,
                     record.page_id,
@@ -680,6 +1006,7 @@ def save_space(
                     record.content_profile,
                     _body_text(record),
                     record.revision,
+                    int(bool(record.generated)),
                 ),
             )
         for record, file_order in file_rows:
@@ -936,6 +1263,7 @@ def _page_revision(record: PageRecord) -> str:
         "content_profile": record.content_profile,
         "body": _body_canonical(record),
         "file_ids": list(record.file_ids),
+        "generated": bool(record.generated),
     }
     digest = hashlib.sha256(_dump_json(payload)).hexdigest()
     return f"rev-{digest[:16]}"

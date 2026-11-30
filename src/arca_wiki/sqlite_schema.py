@@ -44,7 +44,8 @@ import sqlite3
 from typing import Iterable
 
 #: DDL 版本（写入 `PRAGMA user_version`；改形状必须 +1 并登记迁移）
-SCHEMA_VERSION = 1
+#: v2（P1.10 R3）：`pages` 增 `generated` 列（生成视图标记；老库按默认 0 自动迁移）
+SCHEMA_VERSION = 2
 
 #: 单个 BLOB 的字节上限（CAS 对象与文件字节共用；超限拒绝，不截断）
 MAX_BLOB_BYTES = 100 * 1024 * 1024
@@ -72,6 +73,7 @@ DDL: tuple[str, ...] = (
         profile TEXT NOT NULL CHECK (profile IN ('plain-markdown/v1', 'rich-block/v1')),
         body TEXT NOT NULL,
         revision TEXT NOT NULL,
+        generated INTEGER NOT NULL DEFAULT 0 CHECK (generated IN (0, 1)),
         PRIMARY KEY (space_id, page_id),
         FOREIGN KEY (space_id, parent_id) REFERENCES pages (space_id, page_id)
     )
@@ -191,10 +193,17 @@ def connect(db_path: str | os.PathLike[str], *, create: bool = False) -> sqlite3
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
-    """幂等建表 + 记录 DDL 版本（不删不改既有表）。"""
+    """幂等建表 + 迁移 + 记录 DDL 版本（不删不改既有列）。"""
 
     for statement in DDL:
         conn.execute(statement)
+    # v1 → v2 迁移（P1.10 R3）：老库的 pages 表补 generated 列（默认 0）
+    columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(pages)")}
+    if "generated" not in columns:
+        conn.execute(
+            "ALTER TABLE pages ADD COLUMN generated INTEGER NOT NULL DEFAULT 0 "
+            "CHECK (generated IN (0, 1))"
+        )
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 

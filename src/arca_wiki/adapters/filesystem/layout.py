@@ -163,9 +163,11 @@ class PageMeta:
     content_profile: str = DEFAULT_PROFILE
     aliases: tuple[str, ...] = ()
     extras: tuple[str, ...] = ()
+    #: 生成视图标记（P1.10 R3；只在 True 时落盘，保持既有 page.json 字节不变）
+    generated: bool = False
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "schema": PAGE_SCHEMA,
             "page_id": self.page_id,
             "title": self.title,
@@ -173,6 +175,16 @@ class PageMeta:
             "content_profile": self.content_profile,
             "aliases": list(self.aliases),
         }
+        if self.generated:
+            data["generated"] = True
+        return data
+
+
+#: `page.json` 的已知字段（`extras` 判定的基准；含只在 True 时出现的 `generated`）
+PAGE_META_KEYS: frozenset[str] = frozenset(
+    {"schema", "page_id", "title", "order", "content_profile", "aliases", "generated"}
+)
+
 
 
 @dataclass(frozen=True)
@@ -409,7 +421,15 @@ def read_page_meta(root: str, relative: str) -> PageMeta:
             "invalid_tree", "invalid_page_meta", "page.json 的 aliases 必须是字符串数组", subject=subject
         )
     aliases = tuple(str(item) for item in raw_aliases)
-    extras = tuple(sorted(set(data) - set(PageMeta("x").to_dict())))
+    raw_generated = data.get("generated", False)
+    if not isinstance(raw_generated, bool):
+        raise StructureError(
+            "invalid_tree",
+            "invalid_page_meta",
+            f"page.json 的 generated 必须是布尔值：{raw_generated!r}",
+            subject=subject,
+        )
+    extras = tuple(sorted(set(data) - PAGE_META_KEYS))
     return PageMeta(
         page_id=page_id,
         title=str(title),
@@ -417,6 +437,7 @@ def read_page_meta(root: str, relative: str) -> PageMeta:
         content_profile=str(profile),
         aliases=aliases,
         extras=extras,
+        generated=raw_generated,
     )
 
 
@@ -1135,6 +1156,7 @@ def render_space(
             order=record.order,
             content_profile=record.content_profile,
             aliases=record.aliases,
+            generated=bool(getattr(record, "generated", False)),
         ).to_dict())
         if record.content_profile == PROFILE_RICH and isinstance(record.content, ast.Document):
             outputs[rich_body_rel(relative)] = dump_json(ast.document_to_dict(record.content))
