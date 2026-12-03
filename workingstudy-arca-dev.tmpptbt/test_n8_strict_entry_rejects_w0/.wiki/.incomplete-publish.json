@@ -1,0 +1,8 @@
+{
+  "schema": "wiki-publish-breadcrumb/v1",
+  "failed_at": "gamma/page.json",
+  "published": [
+    "alpha/index.md"
+  ],
+  "note": "模拟上次受管写入中途失败"
+}

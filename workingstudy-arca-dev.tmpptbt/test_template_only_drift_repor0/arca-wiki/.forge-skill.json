@@ -1,0 +1,12 @@
+{
+  "schema": "forge.skill-meta/1",
+  "tool": "study-arca-wiki",
+  "tool_version": "0.1.0",
+  "skill_name": "arca-wiki",
+  "protocol_version": "1",
+  "content_sha256": "ac5321644847541f0ae22f289d40181d2b35328347e04616ccb216ceba004087",
+  "commands_sha256": "6c9d9e879689fef0fa4355bc0c3cae7b24281c073a968a7abb22f3800fbb8131",
+  "injected_at": "2026-12-03T01:42:05+08:00",
+  "files": 1,
+  "rendered_from": "resources/skill-templates/arca-wiki/SKILL.md.tmpl"
+}

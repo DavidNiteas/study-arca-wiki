@@ -1,0 +1,14 @@
+{
+  "schema": "wiki-publish-breadcrumb/v1",
+  "failed_at": "alpha/beta/page.json",
+  "published": [
+    "alpha/files/report.md",
+    "alpha/files/manifest.json",
+    "alpha/beta/index.md",
+    "alpha/index.md",
+    "gamma/content.json",
+    "gamma/index.md",
+    "index.md"
+  ],
+  "note": "上一次受管写入中途失败：已发布的条目可能已生效，请重新 load 判定实际状态；本文件不是恢复日志，不提供幂等或回滚保证（P1.4 由 operation_id 取代）"
+}

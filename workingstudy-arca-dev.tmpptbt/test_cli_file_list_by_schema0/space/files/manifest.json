@@ -1,0 +1,26 @@
+{
+  "schema": "wiki-files/v1",
+  "files": [
+    {
+      "file_id": "file_card",
+      "path": "session.json",
+      "media_type": "application/json",
+      "sha256": "6b38fb0dea0da90124a42b79552315d116c54a5c22d02c2aadcbcbdbbd3222db",
+      "size": 43
+    },
+    {
+      "file_id": "file_note",
+      "path": "note.md",
+      "media_type": "text/markdown",
+      "sha256": "4874464a2b14eef4bf671cccfe7fbbfb60bc99c5fd166c320299c59f5e1061f6",
+      "size": 7
+    },
+    {
+      "file_id": "file_book",
+      "path": "book.json",
+      "media_type": "application/json",
+      "sha256": "3cee30cacbb44a04e17525643f66d4cabf4202b4d822ee6d343db432c3a6f4b6",
+      "size": 39
+    }
+  ]
+}

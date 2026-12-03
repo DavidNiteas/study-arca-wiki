@@ -1,0 +1,8 @@
+{
+  "schema": "wiki-page/v1",
+  "page_id": "page_c",
+  "title": "同名页",
+  "order": "000010",
+  "content_profile": "rich-block/v1",
+  "aliases": []
+}

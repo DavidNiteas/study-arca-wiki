@@ -210,6 +210,22 @@ def test_plain_declared_out_of_subset_syntax_is_reported(tmp_path):
     assert body.content.startswith("<div>")  # 原文保留，未丢弃
 
 
+def test_legacy_marker_comment_is_exempt_but_other_html_is_not(tmp_path):
+    """P4.5 D（W18）：迁移器 legacy 标记精确豁免，普通 HTML 注释仍报告。"""
+
+    root = _space(tmp_path)
+    fsfix.write_text(
+        root,
+        "alpha/index.md",
+        "<!-- legacy:ledger:g-0001 -->\n\n- `r-1` 标题 <!-- legacy:cycle:r-0001 -->\n\n<!-- keep me -->\n",
+    )
+    body = L.read_body(str(root), "alpha", "plain-markdown/v1", page_id=fsfix.ALPHA_ID)
+    degraded = [item for item in body.notices if item.code == "degraded_syntax"]
+    assert len(degraded) == 1
+    assert "keep me" in degraded[0].message
+    assert "legacy:ledger:g-0001" in body.content  # 标记原文保留
+
+
 def test_plain_local_link_resolved_to_logical_id(tmp_path):
     root = _space(tmp_path)
     fsfix.write_text(root, "alpha/index.md", "见 [B](beta/index.md)\n")

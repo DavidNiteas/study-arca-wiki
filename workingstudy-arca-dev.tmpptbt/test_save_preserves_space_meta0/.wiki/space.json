@@ -1,0 +1,6 @@
+{
+  "schema": "wiki-space/v2",
+  "space_id": "space_test",
+  "root_page_id": "page_root",
+  "default_content_profile": "rich-block/v1"
+}

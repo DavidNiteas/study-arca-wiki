@@ -1,0 +1,9 @@
+{
+  "schema": "wiki-page/v1",
+  "page_id": "page_a",
+  "title": "Alpha",
+  "order": "000000",
+  "content_profile": "plain-markdown/v1",
+  "aliases": [],
+  "color": "red"
+}

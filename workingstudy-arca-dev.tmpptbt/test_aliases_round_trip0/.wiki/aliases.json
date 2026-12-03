@@ -1,0 +1,10 @@
+{
+  "schema": "wiki-aliases/v1",
+  "aliases": [
+    {
+      "scope": "space_test",
+      "alias": "old-report",
+      "target": "file:file_report"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+# --- arca-wiki managed（01 §2.4 三级体系）---
+# 附件域（对象字节）不进 git：CAS 池与 GC trash 是字节域，链凭证在账本行 + pin。
+.wiki/objects/
+.wiki/trash/
+# 受管写入的暂存文件（同卷 os.replace 发布；崩溃后可能残留）
+.wiki/.stage-*

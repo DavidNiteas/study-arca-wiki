@@ -1,0 +1,29 @@
+{
+  "entries": [
+    {
+      "added_at": "2026-01-01",
+      "reason": "keep",
+      "target": {
+        "id": "s2",
+        "kind": "snapshot"
+      }
+    },
+    {
+      "added_at": "2026-01-01",
+      "reason": "keep",
+      "target": {
+        "id": "2a95943df27b7cd752f3f9b07dac7ac3004a8d574072cc4ef12fc7afdafb2f1f",
+        "kind": "object"
+      }
+    },
+    {
+      "added_at": "2026-01-01",
+      "reason": "keep",
+      "target": {
+        "id": "9162a3aec1bc085b75a47fbcd3761b5677da4a9022e3ae083c52024b7c728752",
+        "kind": "object"
+      }
+    }
+  ],
+  "schema": "wiki-pins/v1"
+}

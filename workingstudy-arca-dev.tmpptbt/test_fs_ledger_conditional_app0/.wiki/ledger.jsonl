@@ -1,0 +1,1 @@
+{"kind":"snapshot","label":"s1","parent":null,"recovery_payload":{"objects":[],"snapshot_document":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"semantic_hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","seq":1,"snap_id":"s1","trigger":"manual"}

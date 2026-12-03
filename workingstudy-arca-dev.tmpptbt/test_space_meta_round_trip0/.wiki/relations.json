@@ -1,0 +1,12 @@
+{
+  "schema": "wiki-relations/v1",
+  "relations": [
+    {
+      "relation_id": "rel_nav",
+      "source": "page:page_root",
+      "target": "page:page_a",
+      "type": "navigation_entry",
+      "anchor": null
+    }
+  ]
+}

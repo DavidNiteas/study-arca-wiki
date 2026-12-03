@@ -1,0 +1,6 @@
+{
+  "schema": "wiki-space/v2",
+  "space_id": "space_cli",
+  "root_page_id": "page_root",
+  "default_content_profile": "plain-markdown/v1"
+}

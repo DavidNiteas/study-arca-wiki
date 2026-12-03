@@ -1,0 +1,3 @@
+{"kind":"snapshot","label":"s1","parent":null,"recovery_payload":{"objects":[],"snapshot_document":"af4152b2b76e933064c6ede18452131c7dd519dc805fad2895ce3c12bec2b8b1"},"semantic_hash":"af4152b2b76e933064c6ede18452131c7dd519dc805fad2895ce3c12bec2b8b1","seq":1,"snap_id":"s1","trigger":"manual"}
+{"kind":"snapshot","label":"s2","parent":"s1","recovery_payload":{"objects":[],"snapshot_document":"ff5b5c597d808c7e698f26dfbd20a51e350334b921b980c2c98d9b94e64f665a"},"semantic_hash":"ff5b5c597d808c7e698f26dfbd20a51e350334b921b980c2c98d9b94e64f665a","seq":2,"snap_id":"s2","trigger":"manual"}
+{"audit_hashes":["1e93cb988c1087a12c03bc069d2305c53df16526377349ee17e3272f5a6b9937"],"folded_into":"s2","folds":{"from_seq":1,"to_seq":1},"kind":"compress","seq":3}

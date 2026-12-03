@@ -584,6 +584,25 @@ def _check_projection(
     return expected, tuple(extras)
 
 
+_LEGACY_MARKER_RE = re.compile(r"<!-- legacy:[a-z][a-z0-9_-]*:[A-Za-z0-9._-]+ -->")
+
+
+def _is_legacy_marker_only(item: Any) -> bool:
+    """P4.5 D（W18）：迁移器写入的 ``<!-- legacy:domain:id -->`` 标记不算声明外语法。
+
+    精确豁免：只认「整段就是该注释」的 raw HTML（行首整行或行内整段 HTML）；
+    其他 HTML 注释/标签仍按 ``degraded_syntax`` 报告。
+    """
+
+    if getattr(item, "kind", "") not in ("raw_html", "raw_html_inline"):
+        return False
+    detail = str(getattr(item, "detail", "") or "")
+    match = _LEGACY_MARKER_RE.search(detail)
+    if match is None:
+        return False
+    return detail[match.end():].strip() == ""
+
+
 def _scan_plain_links(
     text: str,
     page_rel: str,
@@ -607,6 +626,7 @@ def _scan_plain_links(
             page_id or page_rel or "<root>",
         )
         for item in conversion.degradations
+        if not _is_legacy_marker_only(item)
     ]
     resolutions: list[tuple[str, str | None]] = []
     for target in ast.link_targets(conversion.document):

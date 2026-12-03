@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "added_at": "2026-01-01",
+      "reason": "",
+      "target": {
+        "id": "fa2c8cc4f28176bbeed4b736df569a34c79cd3723e9ec42f9674b4d46ac6b8b8",
+        "kind": "object"
+      }
+    }
+  ],
+  "schema": "wiki-pins/v1"
+}

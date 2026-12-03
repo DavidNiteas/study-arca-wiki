@@ -1,0 +1,10 @@
+{
+  "schema": "wiki-page/v1",
+  "page_id": "page_b",
+  "title": "B",
+  "order": "000000",
+  "content_profile": "rich-block/v1",
+  "aliases": [
+    "old-b"
+  ]
+}

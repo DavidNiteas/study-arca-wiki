@@ -1,0 +1,29 @@
+{
+  "schema": "wiki-content/v1",
+  "blocks": [
+    {
+      "id": "b_c1",
+      "type": "paragraph",
+      "inlines": [
+        {
+          "type": "text",
+          "text": "见 "
+        },
+        {
+          "type": "link",
+          "target": "page:page_b",
+          "children": [
+            {
+              "type": "text",
+              "text": "B"
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "text": " 的结论。"
+        }
+      ]
+    }
+  ]
+}

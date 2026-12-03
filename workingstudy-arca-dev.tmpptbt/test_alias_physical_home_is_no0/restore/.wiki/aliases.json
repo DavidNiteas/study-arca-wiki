@@ -1,0 +1,10 @@
+{
+  "schema": "wiki-aliases/v1",
+  "aliases": [
+    {
+      "scope": "space_p19",
+      "alias": "old-b",
+      "target": "page:page_b"
+    }
+  ]
+}

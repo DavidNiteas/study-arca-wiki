@@ -1,0 +1,37 @@
+{
+  "schema": "wiki-content/v1",
+  "blocks": [
+    {
+      "id": "b_b1",
+      "type": "paragraph",
+      "inlines": [
+        {
+          "type": "text",
+          "text": "结论：支持"
+        }
+      ]
+    },
+    {
+      "id": "b_img1",
+      "type": "image",
+      "file_id": "file_f",
+      "alt": "输入"
+    },
+    {
+      "id": "b_img2",
+      "type": "image",
+      "file_id": "file_f",
+      "alt": "对照"
+    },
+    {
+      "id": "b_lit",
+      "type": "paragraph",
+      "inlines": [
+        {
+          "type": "text",
+          "text": "<model>.tsv"
+        }
+      ]
+    }
+  ]
+}

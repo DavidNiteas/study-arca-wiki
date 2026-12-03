@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "added_at": "2026-01-01",
+      "reason": "",
+      "target": {
+        "id": "ghost",
+        "kind": "snapshot"
+      }
+    }
+  ],
+  "schema": "wiki-pins/v1"
+}
