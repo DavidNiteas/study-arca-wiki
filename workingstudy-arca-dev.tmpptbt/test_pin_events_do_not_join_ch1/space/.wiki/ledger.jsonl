@@ -1,2 +1,0 @@
-{"kind":"snapshot","label":"s1","parent":null,"recovery_payload":{"objects":[],"snapshot_document":"139d544b821b13ebea14f1b0fe18577222e415c2966e3a3511c4196055232202"},"semantic_hash":"139d544b821b13ebea14f1b0fe18577222e415c2966e3a3511c4196055232202","seq":1,"snap_id":"s1","trigger":"manual"}
-{"action":"add","kind":"pin","reason":"","seq":2,"target":{"id":"s1","kind":"snapshot"}}

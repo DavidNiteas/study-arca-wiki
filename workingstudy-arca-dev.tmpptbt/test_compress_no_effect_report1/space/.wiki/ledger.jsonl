@@ -1,4 +1,0 @@
-{"kind":"snapshot","label":"s1","parent":null,"recovery_payload":{"objects":[],"snapshot_document":"139d544b821b13ebea14f1b0fe18577222e415c2966e3a3511c4196055232202"},"semantic_hash":"139d544b821b13ebea14f1b0fe18577222e415c2966e3a3511c4196055232202","seq":1,"snap_id":"s1","trigger":"manual"}
-{"kind":"snapshot","label":"s2","parent":"s1","recovery_payload":{"objects":[],"snapshot_document":"139d544b821b13ebea14f1b0fe18577222e415c2966e3a3511c4196055232202"},"semantic_hash":"139d544b821b13ebea14f1b0fe18577222e415c2966e3a3511c4196055232202","seq":2,"snap_id":"s2","trigger":"manual"}
-{"audit_hashes":["f25283391cb039c2c96cb87299c3404446d0a6254538f8bfdbb2a9e7eeef7b59"],"folded_into":"s2","folds":{"from_seq":1,"to_seq":1},"kind":"compress","seq":3}
-{"audit_hashes":["f25283391cb039c2c96cb87299c3404446d0a6254538f8bfdbb2a9e7eeef7b59"],"folded_into":"s2","folds":{"from_seq":1,"to_seq":1},"kind":"compress","seq":4}

@@ -1,8 +1,0 @@
-{
-  "schema": "wiki-page/v1",
-  "page_id": "page_c",
-  "title": "Gamma",
-  "order": "000020",
-  "content_profile": "rich-block/v1",
-  "aliases": []
-}

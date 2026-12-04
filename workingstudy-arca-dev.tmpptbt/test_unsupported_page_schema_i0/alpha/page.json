@@ -1,8 +1,0 @@
-{
-  "schema": "wiki-page/v0",
-  "page_id": "page_a",
-  "title": "page_a",
-  "order": "000000",
-  "content_profile": "plain-markdown/v1",
-  "aliases": []
-}

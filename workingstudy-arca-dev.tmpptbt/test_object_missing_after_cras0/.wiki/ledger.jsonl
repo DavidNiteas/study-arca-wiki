@@ -1,1 +1,0 @@
-{"kind":"snapshot","label":"s1","parent":null,"recovery_payload":{"objects":[],"snapshot_document":"af4152b2b76e933064c6ede18452131c7dd519dc805fad2895ce3c12bec2b8b1"},"semantic_hash":"af4152b2b76e933064c6ede18452131c7dd519dc805fad2895ce3c12bec2b8b1","seq":1,"snap_id":"s1","trigger":"manual"}
