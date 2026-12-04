@@ -25,7 +25,7 @@ def test_version_receipt_identifies_arca_wiki(capsys):
     assert payload["tool"] == "study-arca-wiki"
     assert payload["command"] == "version"
     assert payload["status"] == "ok"
-    assert payload["result"]["version"] == "0.1.0"
+    assert payload["result"]["version"] == "1.0.0"
 
 
 def test_capabilities_receipt_tool_and_schema(capsys):
