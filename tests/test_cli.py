@@ -48,8 +48,7 @@ def _init_space(tmp_path, name: str = "cli-space"):
 
 
 # ---------------------------------------------------------------------------
-# 握手面
-# ---------------------------------------------------------------------------
+# 握手：
 
 
 def test_capabilities_receipt_lists_command_surface():
@@ -72,7 +71,7 @@ def test_version_receipt():
 
     assert code == 0
     assert receipt["command"] == "version"
-    assert receipt["result"]["version"] == "1.0.1"
+    assert receipt["result"]["version"] == "1.0.2"
 
 
 # ---------------------------------------------------------------------------
@@ -112,7 +111,6 @@ def test_space_init_rejects_existing_space(tmp_path):
 
 # ---------------------------------------------------------------------------
 # P1-A / P1-B（初审打回）：space_id 合法化 + 不静默覆盖既有内容
-# ---------------------------------------------------------------------------
 
 
 def test_space_init_default_name_produces_valid_space_id_and_page_list_works(tmp_path):
@@ -182,7 +180,7 @@ def test_space_init_force_writes_space_files_and_keeps_user_files(tmp_path):
     assert (root / "page.json").is_file()
     assert (root / "index.md").read_bytes() == b""
     assert (root / "notes.md").read_bytes() == b"USER NOTES\n"
-    # 强制初始化后的 Space 必须立刻可读
+    # 强制初始化后，Space 必须立刻可读
     code, listed = _run("page", "list", str(root))
     assert code == 0 and listed["result"]["space_id"] == "space_forced"
 
@@ -443,8 +441,7 @@ def test_verify_lists_placeholders_for_unreadable_bytes(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# snapshot（显式版本法）
-# ---------------------------------------------------------------------------
+# snapshot（显式版本法）：
 
 
 def test_snapshot_create_appends_ledger_row_with_command_trigger(tmp_path):
@@ -605,7 +602,6 @@ def test_snapshot_create_on_broken_tree_is_rejected(tmp_path):
 
 # ---------------------------------------------------------------------------
 # P17-2（P1.8 顺手修）：帮助文案必须与 mixed 行为一致
-# ---------------------------------------------------------------------------
 
 
 def _snapshot_create_help() -> str:
@@ -623,7 +619,7 @@ def test_snapshot_create_help_documents_mixed_consistency():
     assert "混合态即拒" not in help_text
     assert "mixed" in help_text
     assert "独占读窗口" in help_text
-    # 「严格入口」仍存在，但只覆盖坏树/未闭合发布这两类真拒绝
+    # 「严格入口」仍存在，但只覆盖坏态/未闭合发布这两类真拒绝
     assert "未闭合" in help_text
 
 
@@ -637,14 +633,13 @@ def test_snapshot_create_on_open_directory_commits_mixed(tmp_path):
     assert code == 0
     assert receipt["status"] == "committed"
     assert receipt["result"]["consistency"] == "mixed"
-    # 文档里也必须是 mixed（一致性等级进语义投影，不进语义哈希）
+    # 文档里也必须提 mixed（一致性等级进语义投影，不进语义哈希）
     _, shown = _run("snapshot", "show", str(root), "--snap", "head")
     assert shown["result"]["document"]["semantics"]["consistency"]["kind"] == "mixed"
 
 
 # ---------------------------------------------------------------------------
-# gc（三段式 + 防护参数）
-# ---------------------------------------------------------------------------
+# gc（三段式 + 防护参数）：
 
 
 def test_gc_scan_empty_space_reports_zero_orphans(tmp_path):
@@ -810,8 +805,7 @@ def test_pin_remove_infers_kind_from_table(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 用法错误（click 默认 2 → 协议 3）
-# ---------------------------------------------------------------------------
+# 用法错误（click 默认 2 → 协议 3）：
 
 
 def test_missing_argument_exit_3_with_receipt(capsys):
