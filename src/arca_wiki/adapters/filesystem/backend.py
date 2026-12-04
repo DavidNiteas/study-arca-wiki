@@ -35,6 +35,7 @@ from ...core.identity.ids import is_valid_id
 from ...core.space import model as space_model
 from ...core.space.invariants import validate_space
 from ... import fsops
+from . import catalog as catalog_mod
 from . import consistency, layout
 from .errors import (
     STATUS_INDETERMINATE,
@@ -240,6 +241,8 @@ def inspect(space_ref: str) -> AdapterCapability:
             "atomic 不支持：需要单时刻只读卷快照（VSS/LVM/只读挂载）",
             "observed 有条件：调用方声明独占读窗口后仍需指纹未变 + 无受管写入",
             "open 目录默认等级 mixed：两轮哈希一致也不能排除中途改动再还原（契约 §12.3）",
+            "逐文件校验默认走 .wiki/catalog.json 的 stat 命中（P7.2）：命中=当时算过的 sha256，"
+            "不是无损证明（mtime 可伪造）；--deep / SA_DEEP_VERIFY=1 强制全量重哈希",
             "条件写（expected_space_revision）不支持：无法证明没有外部写者 → capability_unsupported",
             "readable 是契约 §1 的接口面；readable_implemented / readable_planned 才是实际可用性",
             "Plain 页的块锚点不承诺跨编辑稳定（core 契约 §1），Rich 页的 block.id 才是持久锚点",
@@ -289,8 +292,20 @@ def load_space(
     tracker: consistency.ConsistencyTracker | None = None,
     trusted_window: bool | None = None,
     verify_files: bool = True,
+    deep: bool = False,
+    catalog_write: bool = False,
 ) -> LoadResult:
-    """扫描整棵树 → `LoadResult`。**默认只读**（契约 §12.1：「扫描默认只读」）。"""
+    """扫描整棵树 → `LoadResult`。**默认只读**（契约 §12.1：「扫描默认只读」）。
+
+    `verify_files`（P7.1）：`False` 跳过逐文件回读，`FileRecord.sha256/size` 取 manifest 声明。
+
+    `deep`（P7.2）：强制逐文件重哈希，**忽略** stat 目录缓存（`--deep` /
+    `SA_DEEP_VERIFY=1` 的落地端）。本次结果标 `file_verify.mode = full`。
+
+    `catalog_write`（P7.2）：本轮结束后把校验结果写回 `.wiki/catalog.json`（**默认关**——
+    保持「扫描默认只读」这条契约字面成立）。产品层（arca）在自己的读路径上传 `True`；
+    目录内容不变时不会写盘（暖目录上的只读扫描仍然一个字节都不改）。
+    """
 
     space_ref = fsops.strip_long_prefix(str(root))
     if tracker is None:
@@ -299,12 +314,46 @@ def load_space(
         )
     elif trusted_window is not None:
         tracker.trusted_window = bool(trusted_window)
+    catalog = catalog_mod.load_catalog(space_ref) if verify_files else None
+    counters = {"hits": 0, "hashed": 0}
+    touched: set[str] = set()
     window = tracker.begin_read()
     try:
-        result = _load(space_ref, _as_baseline(baseline), verify_files=verify_files)
+        result = _load(
+            space_ref,
+            _as_baseline(baseline),
+            verify_files=verify_files,
+            catalog=catalog,
+            use_catalog=verify_files and not deep,
+            counters=counters,
+            touched=touched,
+        )
     finally:
         outcome = tracker.end_read(window)
-    return replace(result, consistency=outcome.level, consistency_reason=outcome.reason)
+    if verify_files:
+        mode = "full" if deep or not counters["hits"] else "catalog"
+        summary = catalog.summary(
+            mode=mode, hits=counters["hits"], hashed=counters["hashed"], touched=touched
+        )
+        summary["deep"] = deep
+        if catalog_write:
+            summary["catalog_write"] = catalog_mod.write_catalog(space_ref, catalog)
+    else:
+        summary = {
+            "mode": "skipped",
+            "hits": 0,
+            "hashed": 0,
+            "catalog": "unused",
+            "hash_at": {"oldest": None, "newest": None},
+            "note": "只读视图跳过逐文件回读（P7.1 读侧降档）",
+            "deep": deep,
+        }
+    return replace(
+        result,
+        consistency=outcome.level,
+        consistency_reason=outcome.reason,
+        file_verify=summary,
+    )
 
 
 def load_space_model(root: str, **kwargs: Any) -> Any:
@@ -440,7 +489,16 @@ def _as_baseline(value: Baseline | LoadResult | None) -> Baseline | None:
     return Baseline.of(value)
 
 
-def _load(space_ref: str, baseline: Baseline | None, *, verify_files: bool) -> LoadResult:
+def _load(
+    space_ref: str,
+    baseline: Baseline | None,
+    *,
+    verify_files: bool,
+    catalog: catalog_mod.Catalog | None = None,
+    use_catalog: bool = False,
+    counters: dict[str, int] | None = None,
+    touched: set[str] | None = None,
+) -> LoadResult:
     violations: list[Violation] = []
     notices: list[Notice] = []
     page_paths: dict[str, str] = {}
@@ -511,6 +569,7 @@ def _load(space_ref: str, baseline: Baseline | None, *, verify_files: bool) -> L
 
     file_index: dict[tuple[str, str], str] = {}
     file_records: dict[str, FileRecord] = {}
+    dir_cache: dict[str, str] = {}
     for page_dir in scan.page_dirs:
         page_rel = page_dir.relative
         page_id = page_index.get(page_rel, "")
@@ -524,7 +583,18 @@ def _load(space_ref: str, baseline: Baseline | None, *, verify_files: bool) -> L
             file_index[(page_rel, entry.path.replace("\\", "/"))] = entry.file_id
             file_paths[entry.file_id] = space_rel
         for record in _build_file_records(
-            space_ref, page_rel, page_id, entries, violations, notices, verify_files=verify_files
+            space_ref,
+            page_rel,
+            page_id,
+            entries,
+            violations,
+            notices,
+            verify_files=verify_files,
+            catalog=catalog,
+            use_catalog=use_catalog,
+            counters=counters,
+            touched=touched,
+            dir_cache=dir_cache,
         ):
             file_records[record.file_id] = record
 
@@ -707,8 +777,18 @@ def _build_file_records(
     notices: list[Notice],
     *,
     verify_files: bool,
+    catalog: catalog_mod.Catalog | None = None,
+    use_catalog: bool = False,
+    counters: dict[str, int] | None = None,
+    touched: set[str] | None = None,
+    dir_cache: dict[str, str] | None = None,
 ) -> list[FileRecord]:
-    """manifest 声明 vs 实际字节：不一致就报告，**不按大小/同名/同哈希推断 FileId**。"""
+    """manifest 声明 vs 实际字节：不一致就报告，**不按大小/同名/同哈希推断 FileId**。
+
+    P7.2：`use_catalog`（verify 且非 deep）时先 `stat`——`(size, mtime_ns)` 与目录一致
+    就信任目录里的 sha256（计数 `hits`）；否则读字节重算并记回目录（计数 `hashed`）。
+    `--deep` 传 `use_catalog=False`：全部重算，但仍刷新目录（修复过期条目）。
+    """
 
     built: list[FileRecord] = []
     listed = {entry.path.replace("\\", "/") for entry in entries}
@@ -717,8 +797,10 @@ def _build_file_records(
         actual_sha = entry.sha256
         actual_size = entry.size
         if verify_files:
+            info = None
+            reported = False
             try:
-                payload = fsops.read_guarded(space_ref, space_rel)
+                info = fsops.stat_guarded(space_ref, space_rel, dir_cache=dir_cache)
             except fsops.PathGuardError as exc:
                 code = (
                     "file_missing" if exc.code == fsops.E_PATH_MISSING else "file_bytes_unavailable"
@@ -730,9 +812,53 @@ def _build_file_records(
                         entry.file_id,
                     )
                 )
-            else:
-                actual_sha = hashlib.sha256(payload.data).hexdigest()
-                actual_size = len(payload.data)
+                reported = True
+            if info is None and not reported:
+                violations.append(
+                    violation(
+                        "file_missing",
+                        f"manifest 登记的字节不可用（{fsops.E_PATH_MISSING}）：{space_rel}",
+                        entry.file_id,
+                    )
+                )
+            if info is not None:
+                cached_sha = (
+                    catalog.lookup(space_rel, info)
+                    if (use_catalog and catalog is not None)
+                    else None
+                )
+                if cached_sha is not None:
+                    actual_sha = cached_sha
+                    actual_size = int(info.st_size)
+                    if counters is not None:
+                        counters["hits"] += 1
+                    if touched is not None:
+                        touched.add(space_rel)
+                else:
+                    try:
+                        payload = fsops.read_guarded(space_ref, space_rel)
+                    except fsops.PathGuardError as exc:
+                        code = (
+                            "file_missing"
+                            if exc.code == fsops.E_PATH_MISSING
+                            else "file_bytes_unavailable"
+                        )
+                        violations.append(
+                            violation(
+                                code,
+                                f"manifest 登记的字节不可用（{exc.code}）：{space_rel}",
+                                entry.file_id,
+                            )
+                        )
+                    else:
+                        actual_sha = hashlib.sha256(payload.data).hexdigest()
+                        actual_size = len(payload.data)
+                        if counters is not None:
+                            counters["hashed"] += 1
+                        if catalog is not None:
+                            _record_catalog_entry(
+                                catalog, space_ref, space_rel, info, actual_sha, dir_cache, touched
+                            )
                 if actual_sha != entry.sha256 or actual_size != entry.size:
                     violations.append(
                         violation(
@@ -777,6 +903,36 @@ def _build_file_records(
                     )
                 )
     return built
+
+
+def _record_catalog_entry(
+    catalog: catalog_mod.Catalog,
+    space_ref: str,
+    relative: str,
+    before: os.stat_result | None,
+    sha256: str,
+    dir_cache: dict[str, str] | None,
+    touched: set[str] | None,
+) -> None:
+    """把「刚算出的 sha256」绑到**读取之后**的 stat 上（本轮观察才配当缓存事实）。
+
+    若读取期间文件又变了（`(size, mtime_ns)` 与读前不同），这条观察不记——下一轮
+    会重新读并重算，宁慢勿错。
+    """
+
+    try:
+        after = fsops.stat_guarded(space_ref, relative, dir_cache=dir_cache)
+    except fsops.PathGuardError:
+        return
+    if after is None:
+        return
+    if before is not None and (
+        int(after.st_size), int(getattr(after, "st_mtime_ns", 0))
+    ) != (int(before.st_size), int(getattr(before, "st_mtime_ns", 0))):
+        return
+    catalog.record(relative, after, sha256)
+    if touched is not None:
+        touched.add(relative)
 
 
 def _dir_exists(root: str, relative: str) -> bool:
@@ -948,8 +1104,9 @@ def save_space(
     prune: bool = False,
     expected_revision: str | None = None,
     expected_sha256: Mapping[str, str] | None = None,
+    force: bool = False,
 ) -> SaveResult:
-    """把模型全量物化到目录（§12.2 骨架：独占窗口 → 暂存 → 逐项发布 → 校后像）。
+    """把模型物化到目录（§12.2 骨架：独占窗口 → 暂存 → 逐项发布 → 校后像）。
 
     - `expected_revision` 非空即拒绝：本地开放目录给不出条件写保证（契约 §12.2）。
     - `expected_sha256`（P1.10 R2 文件级条件写）：`{空间相对路径: 期望 sha256}`，写入前
@@ -958,6 +1115,17 @@ def save_space(
       「无法证明没有外部写者」结论仍然成立。
     - `blobs`：FileId → 字节；缺的从既有物理位置回读，仍缺则拒绝（不写半套）。
     - `prune=False`（默认）：磁盘上多余的受管产物只报告不删除（「扫描不到 ≠ 删除」）。
+
+    **P7.3 增量写**：只暂存/发布/回读的产物 = 字节真的变了的那些。判定顺序是
+
+    1. `.wiki/catalog.json` 的 `stat + sha256` 同时命中 → 跳过（不读字节）；
+    2. 否则读盘逐字节比较 → 相同跳过、不同才写；
+    3. 磁盘上不存在 → **无条件重写**（缺字节不是「无变化」，自愈语义保留）。
+
+    契约 §12.2「最后校验整组后像」的前提写在这里：**发布过的**路径逐个回读比对；
+    **跳过**的路径依赖「本轮 load 已校验 / 目录 stat+sha 命中」这一前提（`file_verify`
+    回执如实给出 `mode`、`hits`、`hash_at`）。前提不成立的调用方请传 `force=True`
+    强制全量重写（修复/排障逃生门）。
     """
 
     if expected_revision is not None:
@@ -997,9 +1165,39 @@ def save_space(
 
     # 目录分配只做一次：save 的归档检测与渲染必须看到同一份绑定
     paths_map = layout.assign_page_paths(model, page_paths)
-    resolved = _resolve_blobs(model, space_ref, blobs)
+    dir_cache: dict[str, str] = {}
+    catalog = catalog_mod.load_catalog(space_ref)
+    counters = {"hits": 0, "hashed": 0}
+    touched: set[str] = set()
+    pending: dict[str, str] = {}  # 需要重新拿字节的 FileId → 目标相对路径
+
+    def want_payload(file_id: str, target: str) -> bool:
+        """第一遍：只问每个 File 的目标落点，并登记「必须写」的那些（不嵌字节）。"""
+
+        if force:
+            pending[file_id] = target
+            return False
+        record = model.files[file_id]
+        info = _stat_or_none(space_ref, target, dir_cache)
+        if info is not None:
+            cached = catalog.lookup(target, info)
+            if (
+                cached is not None
+                and cached == record.sha256
+                and int(info.st_size) == record.size
+            ):
+                counters["hits"] += 1
+                touched.add(target)
+                return False
+        pending[file_id] = target
+        return False
+
     outputs, render_notices = layout.render_space(
-        model, page_paths=paths_map, space_meta=meta, file_bytes=resolved
+        model,
+        page_paths=paths_map,
+        space_meta=meta,
+        file_bytes=None,
+        payload_filter=want_payload,
     )
     notices.extend(render_notices)
     # 文件级条件写（R2）：在所有暂存/发布之前复核，不符即一个字节都不写
@@ -1014,6 +1212,28 @@ def save_space(
     # 投影漂移 → 旧人工稿另存（不覆盖、不丢弃），新投影照常写 index.md
     outputs.update(_manual_projection_archives(space_ref, model, paths_map, outputs, notices))
 
+    # 只给「需要写」的 File 取字节（其余不读 790MB）：源落点==目标落点即已就位
+    resolved, origins = _resolve_blobs(model, space_ref, blobs, only=set(pending))
+    for file_id, payload in resolved.items():
+        target = pending[file_id]
+        if not force and origins.get(file_id, "") == target:
+            # 既有物理位置就是目标落点，且字节已按声明校验 → 不重写，只记目录
+            info = _stat_or_none(space_ref, target, dir_cache)
+            if info is not None:
+                catalog.record(target, info, model.files[file_id].sha256)
+                touched.add(target)
+            continue
+        outputs[target] = payload
+
+    # 增量判定：字节相同 → 跳过（不暂存、不发布、不回读）
+    selected: dict[str, bytes] = {}
+    skipped: list[str] = []
+    for relative, expected in outputs.items():
+        if not force and _output_matches_disk(space_ref, relative, expected, catalog, dir_cache):
+            skipped.append(relative)
+            continue
+        selected[relative] = expected
+
     _ensure_root(space_ref)
     layout.ensure_space_gitignore(space_ref)  # P1.4-D-10：Space 建立时落盘；既有文件不覆盖
 
@@ -1021,10 +1241,11 @@ def save_space(
     removed: list[str] = []
     published: list[str] = []
     staged: dict[str, str] = {}
+    catalog_write = "skipped"
     try:
-        staged = _stage_all(space_ref, window.stage_dir, outputs)
-        published = _publish_all(space_ref, staged, outputs)
-        failures = _verify_postimages(space_ref, outputs)
+        staged = _stage_all(space_ref, window.stage_dir, selected)
+        published = _publish_all(space_ref, staged, selected)
+        failures = _verify_postimages(space_ref, selected)
         if failures:
             raise AdapterRejected(
                 "invalid_tree",
@@ -1042,11 +1263,24 @@ def save_space(
         else:
             notices.extend(_stale_notices(space_ref, outputs))
         _clear_publish_breadcrumb(space_ref)
+        catalog_write = _refresh_catalog(space_ref, catalog, published, selected, dir_cache)
     except BaseException:
         _cleanup_staged(staged)
         tracker.end_write(window, committed=False)
         raise
     tracker.end_write(window, committed=True)
+
+    summary = catalog.summary(
+        mode="incremental", hits=counters["hits"], hashed=counters["hashed"], touched=touched
+    )
+    summary.update(
+        {
+            "force": force,
+            "written": len(published),
+            "skipped": len(skipped),
+            "catalog_write": catalog_write,
+        }
+    )
     return SaveResult(
         space_ref=space_ref,
         published=tuple(published),
@@ -1056,7 +1290,65 @@ def save_space(
         stage_dir=window.stage_dir,
         blob_source=tuple(sorted(resolved)),
         violations=tuple(violations),
+        skipped=tuple(skipped),
+        file_verify=summary,
     )
+
+
+def _stat_or_none(
+    space_ref: str, relative: str, dir_cache: dict[str, str] | None = None
+) -> os.stat_result | None:
+    """`stat_guarded` 的「不存在/不可审计都当没有」包装（只用于增量判定）。"""
+
+    try:
+        return fsops.stat_guarded(space_ref, relative, dir_cache=dir_cache)
+    except fsops.PathGuardError:
+        return None
+
+
+def _output_matches_disk(
+    space_ref: str,
+    relative: str,
+    expected: bytes,
+    catalog: catalog_mod.Catalog,
+    dir_cache: dict[str, str] | None,
+) -> bool:
+    """目标磁盘上的字节是否**已经**等于本次要写的字节（复用目录缓存先试 stat）。"""
+
+    info = _stat_or_none(space_ref, relative, dir_cache)
+    if info is None:
+        return False
+    if int(info.st_size) != len(expected):
+        return False
+    digest = hashlib.sha256(expected).hexdigest()
+    cached = catalog.lookup(relative, info)
+    if cached is not None:
+        return cached == digest
+    try:
+        current = fsops.read_guarded(space_ref, relative).data
+    except fsops.PathGuardError:
+        return False
+    if current != expected:
+        return False
+    catalog.record(relative, info, digest)
+    return True
+
+
+def _refresh_catalog(
+    space_ref: str,
+    catalog: catalog_mod.Catalog,
+    published: Sequence[str],
+    selected: Mapping[str, bytes],
+    dir_cache: dict[str, str] | None,
+) -> str:
+    """发布后把新字节绑到新 stat 上，再尽力写回目录（失败不影响正确性）。"""
+
+    for relative in published:
+        info = _stat_or_none(space_ref, relative, dir_cache)
+        if info is None:
+            continue
+        catalog.record(relative, info, hashlib.sha256(selected[relative]).hexdigest())
+    return catalog_mod.write_catalog(space_ref, catalog)
 
 
 #: 部分发布失败时留下的面包屑（**不是**恢复日志：只记「上次写入没闭合」和已发布前缀）
@@ -1202,13 +1494,20 @@ def _manual_projection_archives(
 
 
 def _resolve_blobs(
-    model: Any, space_ref: str, blobs: Mapping[str, bytes] | None
-) -> dict[str, bytes]:
+    model: Any,
+    space_ref: str,
+    blobs: Mapping[str, bytes] | None,
+    *,
+    only: set[str] | None = None,
+) -> tuple[dict[str, bytes], dict[str, str]]:
     """补齐 File 字节并**按声明校验**：显式给 > 既有物理位置回读 > 拒绝（不留半套）。
 
     D3（初审打回）：`blobs` 是调用方给的字节，必须与 `FileRecord.sha256`/`size` 一致——
     否则「写进去的字节」与「清单声明的身份」对不上，下一次 load 立刻 `file_hash_mismatch`，
     等于受管写入自己制造损坏。校验发生在**任何写入之前**。
+
+    P7.3：`only` 非空时只解析这些 FileId（增量写只给「需要写」的取字节；其余不读）。
+    返回值第二项 `origins`：`file_id → 读到的既有相对路径`（来自 `blobs` 的记空串）。
     """
 
     provided = dict(blobs or {})
@@ -1220,9 +1519,12 @@ def _resolve_blobs(
             object_id=unknown[0],
         )
     resolved: dict[str, bytes] = {}
+    origins: dict[str, str] = {}
     missing: list[str] = []
     mismatched: list[str] = []
     for file_id, record in model.files.items():
+        if only is not None and file_id not in only:
+            continue
         if file_id in provided:
             payload = provided[file_id]
             actual_sha = hashlib.sha256(payload).hexdigest()
@@ -1233,9 +1535,11 @@ def _resolve_blobs(
                 )
                 continue
             resolved[file_id] = payload
+            origins[file_id] = ""
             continue
         found = None
         found_sha = ""
+        found_at = ""
         for location in record.locations:
             raw = str(location.get("path") or "")
             if not raw:
@@ -1245,6 +1549,7 @@ def _resolve_blobs(
             except fsops.PathGuardError:
                 continue
             found_sha = hashlib.sha256(found).hexdigest()
+            found_at = raw
             break
         if found is None:
             missing.append(file_id)
@@ -1256,6 +1561,7 @@ def _resolve_blobs(
             )
             continue
         resolved[file_id] = found
+        origins[file_id] = found_at
     if mismatched:
         raise AdapterRejected(
             "invalid_tree",
@@ -1268,7 +1574,7 @@ def _resolve_blobs(
             f"{len(missing)} 个 File 没有可用字节（save 不做全量物化时不得留半套）：{sorted(missing)[:5]}",
             hints=("把这些 FileId 的字节放进 blobs，或先把既有物理文件放回原位置",),
         )
-    return resolved
+    return resolved, origins
 
 
 def _ensure_root(space_ref: str) -> None:

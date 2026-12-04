@@ -143,6 +143,34 @@ fsops.write_guarded(root, relative, data, if_match_sha256=...)
 
 条件写失败**不留半套**：目录后端在任何暂存/发布之前拒绝；SQLite 事务回滚。
 
+## 3.5 P7 性能批：校验目录缓存 + 增量写（目录后端）
+
+### 3.5.1 `.wiki/catalog.json`（`wiki-catalog/v1`）
+
+```text
+{"schema": "wiki-catalog/v1", "entries": [{path, size, mtime_ns, sha256, verified_at}, ...]}
+```
+
+- **读侧**（`load_space(verify_files=True)`）：先 `fsops.stat_guarded` 比对 `(size, mtime_ns)`；
+  一致 → 信任目录里的 sha256（不读字节）；不一致/无条目 → 读文件重算并记回。
+  `--deep` 或 `SA_DEEP_VERIFY=1` 跳过命中、全量重算（同时修复过期条目）。
+- **写回**：`catalog_write=True` 才在**读窗口之外**写（避免被一致性指纹当成「窗口内改动」）；
+  内容不变时不落盘。`save_space` 自己维护目录（发布后按新 stat 记条目）。
+- **口径**：命中不是「刚刚验证过」。`LoadResult.file_verify` 给
+  `mode`（`full`/`catalog`/`skipped`）、`hits`、`hashed`、`hash_at{oldest,newest}`；
+  一致性等级不因此升级（开放目录仍是 `mixed`）。
+- **失效**：文件损坏/schema 不符 → `status=unusable`，退化全量并重建，不报错阻断。
+
+### 3.5.2 增量写（`save_space`）
+
+- 每个产物先判「磁盘是否已经是目标字节」：目录 `stat+sha` 命中 → 跳过；否则读盘逐字节比较；
+  相同跳过、不同才暂存/发布。`File` 字节只在**需要写**时才取（`payload_filter` 第一遍问落点）。
+- `SaveResult.published` = 真正发布；`skipped` = 跳过集。后像校验只回读**发布过**的路径
+  （§12.2 前提：跳过项由「目录命中」或「逐字节相同」担保）。
+- **缺字节 → 无条件重写**（自愈语义保留）；要写的字节写前仍按声明 sha256/size 校验，
+  不符即 `invalid_tree`（失败封闭性不变）。
+- `prune` / `stale_managed_artifact` 仍以模型全量产物为基准；`force=True` 强制全量重写。
+
 ## 4. R3 · Page 级 `generated` 标记
 
 - `PageRecord.generated: bool = False`；只在 True 时落 `page.json`（既有字节不变）；

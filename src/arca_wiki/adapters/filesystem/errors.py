@@ -140,6 +140,9 @@ class LoadResult:
     notices: tuple[Notice, ...] = ()
     consistency: str = "mixed"
     consistency_reason: str = ""
+    #: P7.2：本次逐文件校验的口径（`mode` = full/catalog/skipped + hits/hashed/hash_at）。
+    #: **不是**一致性等级，也不升级等级；只回答「这些 sha256 是刚算的，还是目录里记的」。
+    file_verify: dict[str, Any] | None = None
 
     @property
     def errors(self) -> tuple[Violation, ...]:
@@ -167,6 +170,7 @@ class LoadResult:
             "file_paths": dict(self.file_paths),
             "violations": [item.to_dict() for item in self.violations],
             "notices": [item.to_dict() for item in self.notices],
+            "file_verify": self.file_verify,
         }
 
 
@@ -188,14 +192,20 @@ class SaveResult:
     stage_dir: str = ""
     blob_source: Any = ()
     violations: tuple[Violation, ...] = ()
+    #: P7.3：本轮**跳过**的产物（字节与磁盘相同，未暂存、未发布、未回读校验）
+    skipped: tuple[str, ...] = ()
+    #: P7.3：增量写口径摘要（written/skipped/catalog_hits/rehashed/hash_at/force）
+    file_verify: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "space_ref": self.space_ref,
             "published": list(self.published),
             "removed": list(self.removed),
+            "skipped": list(self.skipped),
             "notices": [item.to_dict() for item in self.notices],
             "violations": [item.to_dict() for item in self.violations],
             "consistency": self.consistency,
             "blob_source": list(self.blob_source),
+            "file_verify": self.file_verify,
         }

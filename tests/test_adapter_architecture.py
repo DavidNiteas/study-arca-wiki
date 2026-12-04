@@ -54,6 +54,7 @@ ALLOWED_STDLIB = {
     "abc",
     "copy",
     "time",
+    "datetime",  # P7.2：校验目录缓存要记 UTC 时间戳（verified_at / hash-at）
     "math",
     "string",
     "sqlite3",

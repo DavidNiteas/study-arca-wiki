@@ -180,13 +180,23 @@ def test_fs_save_space_rejects_stale_expected_sha(tmp_path):
         )
     assert getattr(exc.value, "code", "") == "revision_conflict"
 
-    # 正确的前像摘要可以覆盖
+    # 正确的前像摘要可以覆盖（P7.3：增量写只写变了的；先制造一次外部改动）
+    (root / "index.md").write_bytes("外部改\n".encode("utf-8"))
     result = backend.save_space(
+        model,
+        str(root),
+        expected_sha256={"index.md": sha("外部改\n".encode("utf-8"))},
+    )
+    assert "index.md" in result.published
+    assert (root / "index.md").read_bytes() == "正文".encode("utf-8")
+    # 字节未变时同一调用不发布任何产物（增量写语义），但仍是一次成功提交
+    again = backend.save_space(
         model,
         str(root),
         expected_sha256={"index.md": sha("正文".encode("utf-8"))},
     )
-    assert result.published
+    assert again.published == ()
+    assert "index.md" in again.skipped
 
 
 def test_sqlite_save_space_row_level_sha_check(tmp_path):

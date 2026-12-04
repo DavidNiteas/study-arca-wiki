@@ -477,6 +477,87 @@ def _inside(path: str, root: str, **kwargs: object) -> GuardedPath:
 _STAT = os.stat
 
 
+def stat_guarded(
+    root: str, value: str, *, dir_cache: dict[str, str] | None = None
+) -> os.stat_result | None:
+    """只取**状态**（不读字节）的防护查询：P7.2 校验目录缓存的比较底座。
+
+    与 :func:`read_guarded` 的差别只在「不需要打开文件」：逐组件 `os.stat` +
+    重解析点拒绝 + 云占位拒绝，末段允许不存在（返回 `None`）。
+
+    性能边界（为什么单独一个函数）：`resolve_inside` 每个组件都做一次
+    `_real()`（`getfinalpathname`），829MB Space 上实测 11156 次、占 load 的 ~0.6s。
+    这里对普通目录/文件**免去 realpath**；一旦遇到任何重解析点就退回完整防护
+    （`resolve_inside`），所以安全语义不打折，只是「无链接树」的快路径。
+
+    `dir_cache`：同一次遍历内复用已审计过的父目录（逻辑相对路径 → 物理 API 路径）。
+    调用方负责只在一棵树的一次扫描内复用它（目录被换成链接后缓存就旧了）。
+    """
+
+    parts = logical_parts(value)
+    root_raw = strip_long_prefix(root)
+    root_api = to_api_path(root_raw)
+    try:
+        root_info = os.stat(root_api, follow_symlinks=False)
+    except OSError as exc:
+        raise PathGuardError(E_PATH_MISSING, f"根目录不可读：{root_raw}（{exc}）", root_raw) from exc
+    if not stat_module.S_ISDIR(root_info.st_mode):
+        raise PathGuardError(E_PATH_INVALID, f"根路径不是目录：{root_raw}", root_raw)
+
+    current = root_api
+    prefix = ""
+    for name in parts[:-1]:
+        prefix = f"{prefix}/{name}" if prefix else name
+        if dir_cache is not None and prefix in dir_cache:
+            current = dir_cache[prefix]
+            continue
+        api = to_api_path(os.path.join(current, name))
+        try:
+            info = os.stat(api, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise PathGuardError(
+                E_PATH_INVALID, f"无法读取路径状态：{name!r}（{api}）", api
+            ) from exc
+        if file_attributes(info) & FILE_ATTRIBUTE_REPARSE_POINT:
+            return _stat_via_full_guard(root, value)
+        if not stat_module.S_ISDIR(info.st_mode):
+            raise PathGuardError(E_PATH_INVALID, f"中间组件不是目录：{name!r}（{api}）", api)
+        current = api
+        if dir_cache is not None:
+            dir_cache[prefix] = api
+
+    leaf = to_api_path(os.path.join(current, parts[-1])) if parts else root_api
+    try:
+        info = os.stat(leaf, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise PathGuardError(E_PATH_INVALID, f"无法读取路径状态：{value!r}（{exc}）", leaf) from exc
+    if file_attributes(info) & FILE_ATTRIBUTE_REPARSE_POINT:
+        return _stat_via_full_guard(root, value)
+    if is_cloud_placeholder(info):
+        raise PathGuardError(
+            E_OFFLINE_PLACEHOLDER,
+            f"云占位文件未在本机（不隐式下载）：{value}（先设为「始终保留在此设备」）",
+            leaf,
+        )
+    return info
+
+
+def _stat_via_full_guard(root: str, value: str) -> os.stat_result | None:
+    """快路径遇到重解析点时的兜底：走完整逐组件审计（内部链接/越界判定全保留）。"""
+
+    try:
+        guarded = resolve_inside(root, value)
+    except PathGuardError as exc:
+        if exc.code == E_PATH_MISSING:
+            return None
+        raise
+    return guarded.stat
+
+
 def read_guarded(root: str, value: str, *, max_bytes: int | None = None) -> VerifiedBytes:
     """校验 → 打开 → `fstat` 复核身份 → 从**已复核句柄**读全部字节。"""
 

@@ -217,7 +217,8 @@ def test_save_produces_no_cr_or_stage_residue(tmp_path):
 def test_save_publishes_bytes_before_manifests_before_structure(tmp_path):
     root = _space(tmp_path)
     result = B.load_space(str(root))
-    save = B.save_space(result.model, str(root), page_paths=result.page_paths)
+    # P7.3：标准夹具树已是规范字节 → 强制全量发布，才谈得上发布顺序
+    save = B.save_space(result.model, str(root), page_paths=result.page_paths, force=True)
     order = list(save.published)
     assert order.index("alpha/files/report.md") < order.index("alpha/files/manifest.json")
     assert order.index("alpha/files/manifest.json") < order.index("alpha/page.json")
@@ -580,7 +581,8 @@ def test_d1_failed_save_leaves_no_staging_residue(tmp_path, monkeypatch):
 
     monkeypatch.setattr(P, "publish_staged", exploding)
     with pytest.raises(AdapterRejected):
-        B.save_space(result.model, str(root), page_paths=result.page_paths)
+        # P7.3：标准夹具树已是规范字节 → 增量写会全部跳过；失败注入要全量发布
+        B.save_space(result.model, str(root), page_paths=result.page_paths, force=True)
 
     leftovers = [path for path in tmp_path.rglob("*") if path.name.startswith(".stage-")]
     assert leftovers == [], f"失败后残留暂存：{leftovers}"
@@ -714,7 +716,7 @@ def test_d5_breadcrumb_documents_its_own_limits(tmp_path, monkeypatch):
 
     monkeypatch.setattr(P, "publish_staged", exploding)
     with pytest.raises(AdapterRejected):
-        B.save_space(result.model, str(root), page_paths=result.page_paths)
+        B.save_space(result.model, str(root), page_paths=result.page_paths, force=True)
 
     payload = fsfix.read_json(root, ".wiki/.incomplete-publish.json")
     assert payload["schema"] == "wiki-publish-breadcrumb/v1"
@@ -874,7 +876,7 @@ def test_d5_publish_failure_reports_indeterminate_with_published_prefix(tmp_path
 
     monkeypatch.setattr(P, "publish_staged", exploding)
     with pytest.raises(AdapterRejected) as excinfo:
-        B.save_space(result.model, str(root), page_paths=result.page_paths)
+        B.save_space(result.model, str(root), page_paths=result.page_paths, force=True)
 
     rejected = excinfo.value
     assert rejected.status == "indeterminate"
@@ -903,7 +905,7 @@ def test_d5_reload_after_partial_publish_reports_mixed_state(tmp_path, monkeypat
 
     monkeypatch.setattr(P, "publish_staged", exploding)
     with pytest.raises(AdapterRejected):
-        B.save_space(result.model, str(root), page_paths=result.page_paths)
+        B.save_space(result.model, str(root), page_paths=result.page_paths, force=True)
     monkeypatch.setattr(P, "publish_staged", real_publish)
 
     reloaded = B.load_space(str(root))

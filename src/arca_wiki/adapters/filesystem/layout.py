@@ -7,7 +7,8 @@
 ├── .wiki/
 │   ├── space.json          # wiki-space/v2
 │   ├── relations.json      # 独立 Relation 才登记（可省略）
-│   └── aliases.json        # 独立 AliasRecord（可省略；见偏离 P13-2）
+│   ├── aliases.json        # 独立 AliasRecord（可省略；见偏离 P13-2）
+│   └── catalog.json        # 派生校验缓存（P7.2；可删，全量校验自动重建）
 ├── page.json               # 根 Page 元信息（根目录既是挂载点也是根 Page）
 ├── index.md                # Plain 权威 / Rich 可读投影
 ├── content.json            # Rich 权威（可选）
@@ -37,7 +38,7 @@ import json
 import posixpath
 import re
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from ...core.content import ast
 from ...core.content.alias import AliasRecord
@@ -259,6 +260,8 @@ SPACE_GITIGNORE_BYTES = (
     ".wiki/trash/\n"
     "# 受管写入的暂存文件（同卷 os.replace 发布；崩溃后可能残留）\n"
     ".wiki/.stage-*\n"
+    "# 派生校验缓存（P7.2）：含本机 mtime_ns，跨机器无意义；可删，全量校验自动重建\n"
+    ".wiki/catalog.json\n"
 ).encode("utf-8")
 
 
@@ -1153,11 +1156,16 @@ def render_space(
     page_paths: Mapping[str, str] | None = None,
     space_meta: SpaceMeta | None = None,
     file_bytes: Mapping[str, bytes] | None = None,
+    payload_filter: Callable[[str, str], bool] | None = None,
 ) -> tuple[dict[str, bytes], tuple[Notice, ...]]:
     """模型 → 「逻辑相对路径 → 字节」。不落地（落地是 backend 的暂存/发布）。
 
     `file_bytes` 为 FileId → 原始字节；缺失的 File 会渲染 manifest 条目但**不写字节**
     （调用方须先补齐，或由 backend 从既有物理位置回读）。
+
+    `payload_filter(file_id, relative)`（P7.3）：返回 `False` 即「这批字节不嵌进 outputs」。
+    backend 用它做增量写的第一遍——先只渲染文本/清单产物并**问出每个 File 的目标落点**，
+    再只给「需要重写」的 File 补字节。默认 `None` = 全量嵌入（既有行为）。
     """
 
     paths_map = assign_page_paths(model, page_paths)
@@ -1215,8 +1223,10 @@ def render_space(
                 )
             )
             payload = (file_bytes or {}).get(file_id)
-            if payload is not None:
-                outputs[fsops.join_relative(files_dir_rel(relative), relative_file)] = payload
+            target = fsops.join_relative(files_dir_rel(relative), relative_file)
+            embed = True if payload_filter is None else payload_filter(file_id, target)
+            if payload is not None and embed:
+                outputs[target] = payload
         outputs[manifest_rel(relative)] = dump_json(
             {"schema": FILES_SCHEMA, "files": [item.to_dict() for item in entries]}
         )

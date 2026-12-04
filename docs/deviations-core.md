@@ -379,3 +379,14 @@ D-11 需要 warning 档，而 core 原先把 severity 域钉死为 `error|unreso
 |---|---|---|
 | **P3-2** | 跨 scope 压缩未定义：同一账本多 scope 时，`compress` 的 seq 区间/终态归属仍按全局区间处理 | P1.11+ 定义按 scope 的压缩边界（区间不跨 scope、终态归属该 scope 链）并补对账测试 |
 | **P3-4b** | 子树快照的 CAS 对象闭合「完整证据链口径」：当前验收已把 document + 子树文件字节镜像进 `cas_blobs`，但未定义「所有 recovery 对象是否都必须被 pin/账本引用」的强口径 | 与 GC 四类根 / 账本审计一并设计；如需重构证据链口径，另立批次 |
+
+## P7 性能批 · P7.2 校验目录缓存 / P7.3 增量写（2026-12-04）
+
+| 编号 | 内容 | 理由 | 裁决 |
+|---|---|---|---|
+| **P72-1** | `.wiki/catalog.json`（`wiki-catalog/v1`）：逐文件 `{path, size, mtime_ns, sha256, verified_at}`；`load_space(deep=False, catalog_write=False)` | 任务书要求 stat 级校验目录。目录是**派生缓存**（可删、自动重建、不进语义），因此放 `.wiki/` 并进 Space 默认 `.gitignore`；`catalog_write` 默认关以保持契约 §12.1「扫描默认只读」字面成立，产品层显式开启 | 已采纳（P7.2）；目录损坏 → `unusable` 退化全量并重建，不阻断 |
+| **P72-2** | 命中口径 = `(size, mtime_ns)` 相同即信任目录 sha256；`file_verify={mode,hits,hashed,hash_at,note}` | stat 缓存**不是无损证明**（mtime 可伪造）。所以不升级一致性等级（仍 `mixed`），回执给出「哈希真实算出的时间窗口」与逃生门提示；`--deep` / `SA_DEEP_VERIFY=1` 全量重哈希 | 已采纳（P7.2）；已知缺口见 arca D-83（同长度改写+还原 mtime 需 deep 才看得见） |
+| **P72-3** | `fsops.stat_guarded(root, relative, dir_cache=...)`：普通树走免 realpath 的快路径，遇重解析点退回 `resolve_inside` | 829MB Space 上 `resolve_inside` 的 `getfinalpathname` 实测 11156 次（~0.6s）。快路径只省「无链接树」的重复解析；安全语义靠「遇重解析点即退回完整防护」保持 | 已采纳（P7.2）；adapter 依赖白名单补 `datetime`（verified_at 需要 UTC 时间戳） |
+| **P73-1** | `save_space` 默认增量：只暂存/发布/回读字节变了的产物；`SaveResult.published` = 真发布，新增 `skipped`；新增 `force=True` 逃生门 | 契约 §12.2「最后校验整组后像」的前提写进 docstring：发布过的逐项回读，跳过项依赖「目录命中」或「逐字节比较相同」。`prune`/`stale` 仍以模型全量产物为基准 | 已采纳（P7.3） |
+| **P73-2** | `layout.render_space(..., payload_filter=callable)`：第一遍只问每个 File 的目标落点，第二遍只给需要写的补字节 | 原实现让 `_resolve_blobs` 读全部 File 字节再全量暂存——增量写必须能「不读不改的 790MB」。用回调而不是复制 `_file_relative_name` 的命名逻辑（碰撞处理只允许一份实现） | 已采纳（P7.3） |
+| **P73-3** | `save_space` 的写回后目录刷新（`_refresh_catalog`）在写窗口内、后像校验之后执行；失败只影响下次速度 | 目录是加速器不是正确性前提；写失败不能掩盖真正的发布结果 | 已采纳（P7.3） |
