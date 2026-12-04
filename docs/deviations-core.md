@@ -390,3 +390,11 @@ D-11 需要 warning 档，而 core 原先把 severity 域钉死为 `error|unreso
 | **P73-1** | `save_space` 默认增量：只暂存/发布/回读字节变了的产物；`SaveResult.published` = 真发布，新增 `skipped`；新增 `force=True` 逃生门 | 契约 §12.2「最后校验整组后像」的前提写进 docstring：发布过的逐项回读，跳过项依赖「目录命中」或「逐字节比较相同」。`prune`/`stale` 仍以模型全量产物为基准 | 已采纳（P7.3） |
 | **P73-2** | `layout.render_space(..., payload_filter=callable)`：第一遍只问每个 File 的目标落点，第二遍只给需要写的补字节 | 原实现让 `_resolve_blobs` 读全部 File 字节再全量暂存——增量写必须能「不读不改的 790MB」。用回调而不是复制 `_file_relative_name` 的命名逻辑（碰撞处理只允许一份实现） | 已采纳（P7.3） |
 | **P73-3** | `save_space` 的写回后目录刷新（`_refresh_catalog`）在写窗口内、后像校验之后执行；失败只影响下次速度 | 目录是加速器不是正确性前提；写失败不能掩盖真正的发布结果 | 已采纳（P7.3） |
+
+## 1.0.1 维护批 · 页面正文基线（2026-12-04）
+
+| 编号 | 内容 | 理由 | 裁决 |
+|---|---|---|---|
+| **V101-1** | 新增 `.wiki/page-baseline.json`（`wiki-page-baseline/v1`）：逐页 `{page_id, path, body_sha256, endorsed_at}`；只由 `save_space` 成功后背书、`init_space` 背书空根页；读路径永不写 | P7.2 终端追查的缺口：页面正文没有预期声明，篡改只能被「更新记录」不能「检出」。catalog 不能承担这个职责——它是**观测缓存**，读路径会刷新它，读一次就能把篡改吸收成新事实。基线是**期望声明**，与写路径的「我知道刚写了什么」对齐 | 已采纳（1.0.1）；与 P72-1 的 `.gitignore` 不同，基线**进 git**（不含本机 mtime，跨机器可复现） |
+| **V101-2** | 摘要口径 = **逻辑正文**（plain：解码 + 行尾归一后的文本；rich：AST 规范 JSON）。Markdown 投影不进摘要；`page_body_drift` 是 **Notice**，arca 落 P7.2 体检的 WARN | 手改 plain 页 `index.md` 是 docs 语义允许的编辑方式（它就是正文权威），硬判成结构错误会破坏「可手改」定位。CRLF 另存与 mtime 变化不算篡改（契约 §9 同口径）；rich 页投影漂移已有 `projection_drift` 口径，不重复报告 | 已采纳（1.0.1）；「偏离 = WARN，下一次受管写重新背书」写成 `SaveResult.page_verify.drifted_before`，把静默接受变成显式接受 |
+| **V101-3** | 基线缺失 → `absent`、损坏 → `unusable`，都不阻断读取、不出 drift；下一次受管写重建 | 1.0.1 之前的 Space 没有基线，不能因缺文件就报错或把全部页面报成漂移；「读不到就不假装读到」与 P72-1 同哲学 | 已采纳（1.0.1）；arca 体检把 absent 标 WARN 并提示跑一次受管写 |

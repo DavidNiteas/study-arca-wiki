@@ -36,7 +36,7 @@ from ...core.space import model as space_model
 from ...core.space.invariants import validate_space
 from ... import fsops
 from . import catalog as catalog_mod
-from . import consistency, layout
+from . import consistency, layout, page_baseline
 from .errors import (
     STATUS_INDETERMINATE,
     WRITE_INDETERMINATE,
@@ -305,6 +305,11 @@ def load_space(
     `catalog_write`（P7.2）：本轮结束后把校验结果写回 `.wiki/catalog.json`（**默认关**——
     保持「扫描默认只读」这条契约字面成立）。产品层（arca）在自己的读路径上传 `True`；
     目录内容不变时不会写盘（暖目录上的只读扫描仍然一个字节都不改）。
+
+    1.0.1：`verify_files=True` 时还把页面正文的逻辑摘要与 `.wiki/page-baseline.json`
+    比对，结果进 `LoadResult.page_verify` 与 `page_body_drift` 等 notices。基线是**期望
+    声明**（只由 `save_space` 背书），本函数**永远不写它**——读路径不能把自己的观测
+    升格成预期，否则「读一次就把篡改吸收掉」。`deep` 不改变本项结论（正文本来就全读）。
     """
 
     space_ref = fsops.strip_long_prefix(str(root))
@@ -348,11 +353,22 @@ def load_space(
             "note": "只读视图跳过逐文件回读（P7.1 读侧降档）",
             "deep": deep,
         }
+
+    # 1.0.1：页面正文基线比对（期望声明，读路径不刷新它）。
+    # 正文在 load 时本来就要读全，摘要用逻辑正文算，零额外 I/O；`--deep` 不改变本项结论。
+    page_summary: dict[str, Any] | None = None
+    if verify_files and result.model is not None:
+        stored = page_baseline.load_baseline(space_ref)
+        drift_notices, page_summary = page_baseline.compare(
+            stored, result.model, result.page_paths
+        )
+        result = replace(result, notices=tuple(result.notices) + drift_notices)
     return replace(
         result,
         consistency=outcome.level,
         consistency_reason=outcome.reason,
         file_verify=summary,
+        page_verify=page_summary,
     )
 
 
@@ -1126,6 +1142,11 @@ def save_space(
     **跳过**的路径依赖「本轮 load 已校验 / 目录 stat+sha 命中」这一前提（`file_verify`
     回执如实给出 `mode`、`hits`、`hash_at`）。前提不成立的调用方请传 `force=True`
     强制全量重写（修复/排障逃生门）。
+
+    1.0.1：成功后把当前模型态背书为 `.wiki/page-baseline.json`（`SaveResult.page_verify`）。
+    这是页面正文的**期望声明**，与 catalog 的观测缓存不同：手改过的正文在此被显式接受为
+    新基线（回执 `drifted_before` 给出吞下的页数），下一次 load 才能检出新的偏离。
+    基线写失败不改变本次写入结果（`status=failed`，下一次受管写重试）。
     """
 
     if expected_revision is not None:
@@ -1167,6 +1188,9 @@ def save_space(
     paths_map = layout.assign_page_paths(model, page_paths)
     dir_cache: dict[str, str] = {}
     catalog = catalog_mod.load_catalog(space_ref)
+    # 1.0.1：受管写的「上一次背书」——用于给出本次吞下的正文漂移数，并把未变页面的
+    # endorsed_at 沿用到新基线（diff 只反映真实变化）。
+    previous_baseline = page_baseline.load_baseline(space_ref)
     counters = {"hits": 0, "hashed": 0}
     touched: set[str] = set()
     pending: dict[str, str] = {}  # 需要重新拿字节的 FileId → 目标相对路径
@@ -1270,6 +1294,13 @@ def save_space(
         raise
     tracker.end_write(window, committed=True)
 
+    # 1.0.1：发布 + 后像校验都通过之后，才把当前模型态背书为页面正文基线。
+    # 写失败只影响下一次的检出能力（基线偏旧 = 报 drift），不影响本次写入结果。
+    page_verify, page_notices = page_baseline.endorse(
+        space_ref, model, paths_map, previous=previous_baseline
+    )
+    notices.extend(page_notices)
+
     summary = catalog.summary(
         mode="incremental", hits=counters["hits"], hashed=counters["hashed"], touched=touched
     )
@@ -1292,6 +1323,7 @@ def save_space(
         violations=tuple(violations),
         skipped=tuple(skipped),
         file_verify=summary,
+        page_verify=page_verify,
     )
 
 
@@ -1922,6 +1954,19 @@ def init_space(
     }
     for relative, data in payloads.items():
         fsops.write_guarded(space_ref, relative, data)
+    # 1.0.1：空 Space 的根页正文也进基线——否则新建的 Space 第一次 check 会报
+    # 「基线未建立」；init_space 是受管写，它刚写下的空正文就是被背书的内容。
+    page_baseline.write_entries(
+        space_ref,
+        space_id=space_id,
+        entries=(
+            page_baseline.BaselineEntry(
+                page_id=root_page_id,
+                path="",
+                body_sha256=page_baseline.body_digest(""),
+            ),
+        ),
+    )
     return meta
 
 

@@ -171,6 +171,30 @@ fsops.write_guarded(root, relative, data, if_match_sha256=...)
   不符即 `invalid_tree`（失败封闭性不变）。
 - `prune` / `stale_managed_artifact` 仍以模型全量产物为基准；`force=True` 强制全量重写。
 
+### 3.5.3 `.wiki/page-baseline.json`（`wiki-page-baseline/v1`，1.0.1）
+
+```text
+{"schema": "wiki-page-baseline/v1", "space_id": "...", "endorsed_at": "...",
+ "entries": [{page_id, path, body_sha256, endorsed_at}, ...]}
+```
+
+- **它是什么**：页面正文的**期望声明**（不是观测缓存）。`body_sha256` 是逻辑正文摘要：
+  plain 页 = 解码归一行尾后的 `index.md` 文本；rich 页 = AST 的规范 JSON（`content.json`）。
+  Markdown 投影不进来（它有自己的 `projection_drift` 口径）。
+- **写时机**：只有 `save_space` 在「发布 + 后像校验」都通过之后才背书；`init_space` 背书
+  空根页。**读路径永远不写它** —— 这是与 catalog 的核心差别：catalog 读一次就会把篡改
+  吸收成新事实（`hash` 证明不了「以前是什么」），本文件证明「受管写背书过什么」。
+- **检出**：`load_space(verify_files=True)` 把模型里每页的摘要与基线比对，结果进
+  `LoadResult.page_verify`（`status` = `ok`/`absent`/`unusable` + `checked`/`drifted`/
+  `unendorsed`/`stale`）与 `page_body_drift` / `page_body_unendorsed` /
+  `page_body_baseline_stale` notices。正文在 load 时本来就全读，摘要**零额外 I/O**；
+  `--deep` 只影响 File 字节口径，不改变本项结论。
+- **不是结构错误**：plain 页的 `index.md` 就是正文权威，手改是允许的编辑方式。偏离只
+  报告（arca `project check` 里是 WARN，不判 FAIL）；下一次受管写把当前态背书为新基线，
+  `SaveResult.page_verify.drifted_before` 如实给出「本次吞下的偏离页数」。
+- **失效**：基线缺失/损坏/schema 不符 → `absent`/`unusable`，不阻断读取；下一次受管写
+  重建。`endorsed_at` 对未变化的条目沿用旧值（diff 只反映真实正文变化）。
+
 ## 4. R3 · Page 级 `generated` 标记
 
 - `PageRecord.generated: bool = False`；只在 True 时落 `page.json`（既有字节不变）；

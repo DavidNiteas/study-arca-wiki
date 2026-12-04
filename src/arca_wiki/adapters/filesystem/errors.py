@@ -143,6 +143,9 @@ class LoadResult:
     #: P7.2：本次逐文件校验的口径（`mode` = full/catalog/skipped + hits/hashed/hash_at）。
     #: **不是**一致性等级，也不升级等级；只回答「这些 sha256 是刚算的，还是目录里记的」。
     file_verify: dict[str, Any] | None = None
+    #: 1.0.1：页面正文基线比对口径（`status` = ok/absent/unusable + checked/drifted/
+    #: unendorsed/stale）。基线是**期望声明**（只由 save_space 背书），不是观测缓存。
+    page_verify: dict[str, Any] | None = None
 
     @property
     def errors(self) -> tuple[Violation, ...]:
@@ -171,6 +174,7 @@ class LoadResult:
             "violations": [item.to_dict() for item in self.violations],
             "notices": [item.to_dict() for item in self.notices],
             "file_verify": self.file_verify,
+            "page_verify": self.page_verify,
         }
 
 
@@ -196,6 +200,8 @@ class SaveResult:
     skipped: tuple[str, ...] = ()
     #: P7.3：增量写口径摘要（written/skipped/catalog_hits/rehashed/hash_at/force）
     file_verify: dict[str, Any] | None = None
+    #: 1.0.1：本轮页面正文基线背书口径（status/endorsed/drifted_before/unendorsed/stale）
+    page_verify: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -208,4 +214,5 @@ class SaveResult:
             "consistency": self.consistency,
             "blob_source": list(self.blob_source),
             "file_verify": self.file_verify,
+            "page_verify": self.page_verify,
         }

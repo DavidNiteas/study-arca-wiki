@@ -21,4 +21,12 @@ cli.py     arca-wiki / aw —— 全部命令产出 forge.cli-receipt/1 回执
 - 三层适配：`docs/three-layer-adaptation.md`（Session/Network/叙事 → Page 子树/文件/Relation；R1 子树快照 / R2 条件写 / R3 generated / R4 按类型检索）
 - 本库不认识业务（claim/cycle/WorkPackage 是上层 `study-arca` 的事）
 
-设计契约与判例：`study-arca-dev/_dev/ark-refoundation/` + 归档 `wiki-foundation` 契约族。
+安装：
+
+```powershell
+pip install study-arca-wiki    # 依赖 study-arca-forge；通常随 study-arca 一并安装
+aw --help
+```
+
+设计与判例以本仓 `docs/` 为准（快照语义、SQLite 后端、崩溃语义、三层适配、偏离登记）；
+开发仓中的工单与设计路线不随本包发布。

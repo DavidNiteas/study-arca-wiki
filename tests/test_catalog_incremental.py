@@ -198,8 +198,8 @@ def test_save_publishes_only_the_changed_page(tmp_path):
     assert result.skipped
     after = _tree_state(root)
     touched = {path for path in after if after[path] != before.get(path)}
-    # 派生缓存会随本轮结论更新（这是它的职责）；业务内容只动了那一页
-    assert touched - {".wiki/catalog.json"} == {"alpha/index.md"}
+    # 派生记录会随本轮结论更新（这是它们的职责）；业务内容只动了那一页
+    assert touched - {".wiki/catalog.json", ".wiki/page-baseline.json"} == {"alpha/index.md"}
     assert fsfix.read_text(root, "alpha/index.md") == "改过的正文\n"
 
 
