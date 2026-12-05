@@ -71,7 +71,7 @@ def test_version_receipt():
 
     assert code == 0
     assert receipt["command"] == "version"
-    assert receipt["result"]["version"] == "1.0.3"
+    assert receipt["result"]["version"] == "1.0.4"
 
 
 # ---------------------------------------------------------------------------
