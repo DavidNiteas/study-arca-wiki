@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "study-arca-wiki"
-version = "1.0.4"
+version = "1.0.5"
 description = "Study Arca wiki substrate: Space/Page/File/Relation semantics, physical adapters, CAS snapshot chain + GC"
 readme = "README.md"
 license = { text = "MIT" }
