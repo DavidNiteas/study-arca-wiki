@@ -11,7 +11,7 @@
 本库不认识调研/复盘/报告等业务语义——那是 `study-arca`（第三层）的事。
 """
 
-__version__ = "1.0.6"
+__version__ = "1.1.1"
 
 #: 支持的 schema 集（读对象先比对 schema 字段，不在集合内即 schema_unsupported）
 SUPPORTED_SCHEMAS = frozenset(
