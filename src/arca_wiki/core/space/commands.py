@@ -643,6 +643,8 @@ def apply_command(
             source_page_id=existing.source_page_id if existing else None,
             source_revision=existing.source_revision if existing else None,
             projected=existing.projected if existing else False,
+            # 存放域随记录沿用：PutFile 更新既有 File 不得把 objects 静默降回 text
+            storage=existing.storage if existing else "text",
         )
         _reject_violations(validate_file(record), object_id=file_id)
 
@@ -693,6 +695,8 @@ def apply_command(
             source_page_id=record.source_page_id,
             source_revision=record.source_revision,
             projected=record.projected,
+            # 移交只改归属：存放域属于字节事实，不得随移交改变
+            storage=record.storage,
         )
         updated_old = _with_revision(old_owner, revisions.next(), file_ids=tuple(old_ids))
         updated_new = _with_revision(new_owner, revisions.next(), file_ids=tuple(new_ids))

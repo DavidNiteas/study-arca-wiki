@@ -28,7 +28,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Mapping, Sequence
 
 from ...core.content import ast
-from ...core.content.file import FileRecord
+from ...core.content.file import FileRecord, STORAGE_OBJECTS
 from ...core.content.page import PROFILE_PLAIN, PROFILE_RICH, PageRecord
 from ...core.content.relation import KIND_FILE, KIND_PAGE, parse_reference
 from ...core.errors import Violation
@@ -38,6 +38,7 @@ from ...core.space.invariants import validate_space
 from ... import fsops
 from . import catalog as catalog_mod
 from . import consistency, layout, page_baseline
+from . import objects as objects_mod
 from .errors import (
     STATUS_INDETERMINATE,
     WRITE_INDETERMINATE,
@@ -247,6 +248,9 @@ def inspect(space_ref: str) -> AdapterCapability:
             "readable 是契约 §1 的接口面；readable_implemented / readable_planned 才是实际可用性",
             "Plain 页的块锚点不承诺跨编辑稳定（core 契约 §1），Rich 页的 block.id 才是持久锚点",
             "当前只开放全量物化写入；逐命令 apply 与 operation_id/恢复日志后续落地",
+            "Page 自持对象区（files/objects/ab/cd/<sha256>）由 save_space 对 storage=objects 的 "
+            "File 双写；本轮读路径仍按 files/<path> 物化视图（按 storage 切换读取来源在 M1-B）",
+            "对象区零跨页去重、不进 git；同 Page 同 sha 写入幂等（已在位即 no-op）",
             "云占位文件（OneDrive 等）读取前拒绝，不隐式触发下载",
             "Windows 不 fsync 目录（打不开目录句柄），崩溃语义依赖 NTFS 元数据日志",
             "部分发布失败按 indeterminate 语义回报（write_indeterminate + 已发布前缀清单），"
@@ -894,6 +898,8 @@ def _build_file_records(
                 sha256=actual_sha,
                 locations=({"kind": "local-files", "path": space_rel},),
                 revision=f"rev-{actual_sha[:16]}",
+                # M1-A：只把 v2 的存放域声明带进模型（读来源仍是 files/<path>；M1-B 才切）
+                storage=entry.storage,
             )
         )
 
@@ -1266,7 +1272,13 @@ def save_space(
     published: list[str] = []
     staged: dict[str, str] = {}
     catalog_write = "skipped"
+    object_stats: dict[str, int] = {"files": 0, "written": 0, "present": 0}
     try:
+        # --- Page 自持对象双写（version-chain M1-A）----------------------------
+        # 顺序：**先落对象字节，再物化 files/<path> 并写 manifest**。M1-A 只做写入面，
+        # 读路径仍按既有逻辑（M1-B 才按 storage 切换读取来源）。对象是内容寻址的，
+        # 中途失败留下的最坏后果是一份「暂时没人引用」的对象（GC 面在 M1-D）。
+        object_stats = _write_objects(space_ref, model, paths_map, blobs, resolved)
         staged = _stage_all(space_ref, window.stage_dir, selected)
         published = _publish_all(space_ref, staged, selected)
         failures = _verify_postimages(space_ref, selected)
@@ -1310,6 +1322,7 @@ def save_space(
             "written": len(published),
             "skipped": len(skipped),
             "catalog_write": catalog_write,
+            "objects": object_stats,
         }
     )
     return SaveResult(
@@ -1607,6 +1620,91 @@ def _resolve_blobs(
             hints=("把这些 FileId 的字节放进 blobs，或先把既有物理文件放回原位置",),
         )
     return resolved, origins
+
+
+def _write_objects(
+    space_ref: str,
+    model: Any,
+    paths_map: Mapping[str, str],
+    blobs: Mapping[str, bytes] | None,
+    resolved: Mapping[str, bytes],
+) -> dict[str, int]:
+    """把 `storage=objects` 的 File 先写进各自 Page 的对象区（双写第一步）。
+
+    判定口径（与 `objects.probe` 同源，M1-A 返修 P2-1）：
+
+    - `probe` 说「在位且内容 sha 对得上」→ 幂等 no-op（计入 `present`）；
+    - 不在位 → 写；**在位但内容不符** → `overwrite=True` 用本次 save 的字节重写（自愈）；
+    - 探测/写入抛 `PathGuardError`（硬链接、重解析点、目录占位、逃逸…）→ 包装成
+      `invalid_tree` 的 `AdapterRejected`，不裸逸出 `save_space`；
+    - 缺字节时按既有优先级补齐：显式 `blobs` > 既有物理位置回读 > 拒绝（不留半套）；
+    - 写对象发生在**任何文本产物发布之前**：对象写入失败时，磁盘上不会出现
+      「manifest 说 objects、对象区却没有」的半套状态。
+
+    `written` 含「新写」与「自愈重写」两类（都是本轮真的落了字节的对象数）。
+    """
+
+    targets: dict[str, str] = {}
+    for file_id, record in model.files.items():
+        if getattr(record, "storage", "") != STORAGE_OBJECTS:
+            continue
+        if record.owner_page_id not in paths_map:
+            raise AdapterRejected(
+                "invalid_tree",
+                f"File {file_id} 的 owner_page_id 不在模型中：{record.owner_page_id}",
+                object_id=file_id,
+            )
+        targets[file_id] = paths_map[record.owner_page_id]
+    if not targets:
+        return {"files": 0, "written": 0, "present": 0}
+
+    present = 0
+    missing: list[str] = []
+    healed: list[str] = []
+    for file_id, page_rel in sorted(targets.items()):
+        record = model.files[file_id]
+        try:
+            state = objects_mod.probe(space_ref, page_rel, record.sha256)
+        except fsops.PathGuardError as exc:
+            raise AdapterRejected(
+                "invalid_tree",
+                f"Page 对象探测失败（{exc.code}）：{exc.message}",
+                object_id=file_id,
+                hints=("对象落点必须是本 Page 对象区里的普通文件（非重解析点、非硬链接）",),
+            ) from exc
+        if state.present and state.ok:
+            present += 1
+            continue
+        missing.append(file_id)
+        if state.present:
+            healed.append(file_id)
+
+    if missing:
+        supplied: dict[str, bytes] = {
+            file_id: resolved[file_id] for file_id in missing if file_id in resolved
+        }
+        need = [file_id for file_id in missing if file_id not in supplied]
+        if need:
+            extra, _origins = _resolve_blobs(model, space_ref, blobs, only=set(need))
+            supplied.update(extra)
+        for file_id in missing:
+            record = model.files[file_id]
+            try:
+                objects_mod.put(
+                    space_ref,
+                    targets[file_id],
+                    supplied[file_id],
+                    sha256=record.sha256,
+                    overwrite=file_id in healed,
+                )
+            except fsops.PathGuardError as exc:
+                raise AdapterRejected(
+                    "invalid_tree",
+                    f"Page 对象写入失败（{exc.code}）：{exc.message}",
+                    object_id=file_id,
+                    hints=("对象区必须与 Space 同卷，且不得是重解析点/硬链接",),
+                ) from exc
+    return {"files": len(targets), "written": len(missing), "present": present}
 
 
 def _ensure_root(space_ref: str) -> None:

@@ -13,7 +13,8 @@
 ├── index.md                # Plain 权威 / Rich 可读投影
 ├── content.json            # Rich 权威（可选）
 ├── files/
-│   └── manifest.json       # wiki-files/v1
+│   └── manifest.json       # 文本域清单：wiki-files/v1（纯文本）/ v2（条目增 storage+ref）
+│   └── objects/ab/cd/<sha256>  # Page 自持对象（字节域，不进 git；manifest 声明 storage=objects）
 └── <child-slug>/…          # 子 Page 直接位于父目录下，无 children/ 层级
 ```
 
@@ -43,7 +44,13 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from ...core.content import ast
 from ...core.content.alias import AliasRecord
-from ...core.content.file import DEFAULT_MEDIA_TYPE, FileRecord
+from ...core.content.file import (
+    DEFAULT_MEDIA_TYPE,
+    STORAGE_KINDS as FILE_STORAGE_KINDS,
+    STORAGE_OBJECTS as FILE_STORAGE_OBJECTS,
+    STORAGE_TEXT as FILE_STORAGE_TEXT,
+    FileRecord,
+)
 from ...core.content.page import PROFILE_PLAIN, PROFILE_RICH
 from ...core.content.relation import RelationRecord
 from ...core.errors import Violation
@@ -71,7 +78,21 @@ MANUAL_ARCHIVE_NAME = "index.manual.md"
 
 SPACE_SCHEMA = "wiki-space/v2"
 PAGE_SCHEMA = "wiki-page/v1"
-FILES_SCHEMA = "wiki-files/v1"
+#: v1：只有文本域的清单（每条 = files/<path> 一处物理字节）
+FILES_SCHEMA_V1 = "wiki-files/v1"
+FILES_SCHEMA = FILES_SCHEMA_V1
+#: v2（version-chain M1）：条目增 `storage`（text|objects）与 `ref`（上游引用坐标）。
+#: **只有真正用到 objects/ref 的页才写 v2**；文本-only 页继续写 v1，减小既有面冲击。
+FILES_SCHEMA_V2 = "wiki-files/v2"
+FILES_SCHEMAS = frozenset({FILES_SCHEMA_V1, FILES_SCHEMA_V2})
+
+#: 条目字节的存放域（manifest `storage` 字段；词汇表由 core 的 FileRecord 定义）
+STORAGE_TEXT = FILE_STORAGE_TEXT
+STORAGE_OBJECTS = FILE_STORAGE_OBJECTS
+STORAGE_KINDS = FILE_STORAGE_KINDS
+
+#: Page 自持对象区（`<page>/files/objects/ab/cd/<sha256>`；不进 git，零跨页去重）
+OBJECTS_DIR_NAME = "objects"
 #: `relations.json` / `aliases.json` 的 schema 契约未命名，本实现自定
 RELATIONS_SCHEMA = "wiki-relations/v1"
 ALIASES_SCHEMA = "wiki-aliases/v1"
@@ -192,22 +213,43 @@ PAGE_META_KEYS: frozenset[str] = frozenset(
 
 @dataclass(frozen=True)
 class ManifestEntry:
-    """`files/manifest.json` 的一条（契约 §6）。`path` 是相对 `files/` 的路径。"""
+    """`files/manifest.json` 的一条（契约 §6）。`path` 是相对 `files/` 的路径。
+
+    v2 增两个字段（version-chain 01 §7 OP-1/OP-4）：
+
+    - `storage`：`text`（字节在 `files/<path>`，v1 语义）或 `objects`
+      （权威字节在 Page 自持对象区 `files/objects/ab/cd/<sha256>`，`files/<path>` 只是物化视图）。
+    - `ref`：`None`（自有字节）或上游引用坐标 `{project, page, sha256, commit}`
+      （fork 得来的节点：数据不属于本 Page，只在 verify 里标 `reference-only`）。
+
+    **文本-only 条目序列化时绝不写这两个键**，因此文本页的 manifest 字节与 v1 完全一致。
+    """
 
     file_id: str
     path: str
     media_type: str
     sha256: str
     size: int
+    storage: str = STORAGE_TEXT
+    ref: Mapping[str, str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "file_id": self.file_id,
             "path": self.path,
             "media_type": self.media_type,
             "sha256": self.sha256,
             "size": self.size,
         }
+        if self.storage != STORAGE_TEXT:
+            data["storage"] = self.storage
+        if self.ref is not None:
+            data["ref"] = dict(self.ref)
+        return data
+
+    @property
+    def uses_objects(self) -> bool:
+        return self.storage == STORAGE_OBJECTS
 
 
 @dataclass(frozen=True)
@@ -304,6 +346,12 @@ def rich_body_rel(page_rel: str) -> str:
 
 def files_dir_rel(page_rel: str) -> str:
     return fsops.join_relative(page_rel, FILES_DIR)
+
+
+def objects_dir_rel(page_rel: str) -> str:
+    """Page 自持对象区的相对路径：`<page>/files/objects`（单一所有者，零跨页去重）。"""
+
+    return fsops.join_relative(page_rel, FILES_DIR, OBJECTS_DIR_NAME)
 
 
 def manifest_rel(page_rel: str) -> str:
@@ -656,9 +704,57 @@ def _scan_plain_links(
 # manifest / relations / aliases
 # ---------------------------------------------------------------------------
 
+#: v2 条目 `ref` 的字段表（上游引用坐标；顺序即诊断信息里的顺序）
+MANIFEST_REF_KEYS: tuple[str, ...] = ("project", "page", "sha256", "commit")
+
+
+def _parse_manifest_ref(raw: Any, subject: str, index: int) -> dict[str, str] | None:
+    """解析 manifest v2 条目里的 `ref`：`None` 或 `{project,page,sha256,commit}`。
+
+    fail-closed：形状不对一律 `invalid_files_manifest`（不在读路径上做「猜」）。
+    """
+
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise StructureError(
+            "invalid_tree",
+            "invalid_files_manifest",
+            f"files[{index}] 的 ref 必须是对象或 null，实际 {type(raw).__name__}",
+            subject=subject,
+        )
+    missing = [key for key in MANIFEST_REF_KEYS if key not in raw]
+    extra = sorted(set(raw) - set(MANIFEST_REF_KEYS))
+    if missing or extra:
+        raise StructureError(
+            "invalid_tree",
+            "invalid_files_manifest",
+            f"files[{index}] 的 ref 字段不符（缺 {missing}，多 {extra}）："
+            f"必须是 {list(MANIFEST_REF_KEYS)}",
+            subject=subject,
+        )
+    parsed: dict[str, str] = {}
+    for key in MANIFEST_REF_KEYS:
+        value = raw[key]
+        if not isinstance(value, str) or not value:
+            raise StructureError(
+                "invalid_tree",
+                "invalid_files_manifest",
+                f"files[{index}] 的 ref.{key} 必须是非空字符串：{value!r}",
+                subject=subject,
+            )
+        parsed[key] = value
+    return parsed
+
 
 def read_manifest(root: str, page_rel: str) -> tuple[tuple[ManifestEntry, ...], tuple[Notice, ...]]:
-    """读 `files/manifest.json`（只看声明，不验字节——验字节要读文件，由 backend 做）。"""
+    """读 `files/manifest.json`（只看声明，不验字节——验字节要读文件，由 backend 做）。
+
+    **v1 与 v2 都接受**：v1 条目没有 `storage`/`ref`，按 `storage=text`、`ref=None` 解读；
+    v2 条目按声明读取。**v1 条目夹带 v2 字段 → `invalid_files_manifest`（fail-closed）**：
+    版本号与内容必须一致，否则只认 v1 的读者会把对象字节当文本域静默处理。
+    未知 schema 一律 `unsupported_schema`（不猜）。
+    """
 
     relative = manifest_rel(page_rel)
     if not _exists(root, relative):
@@ -666,11 +762,12 @@ def read_manifest(root: str, page_rel: str) -> tuple[tuple[ManifestEntry, ...], 
     data = parse_json(read_bytes_required(root, relative), subject=relative)
     if not isinstance(data, Mapping):
         raise StructureError("invalid_tree", "invalid_files_manifest", "manifest.json 必须是对象", subject=relative)
-    if data.get("schema") != FILES_SCHEMA:
+    schema = data.get("schema")
+    if schema not in FILES_SCHEMAS:
         raise StructureError(
             "invalid_tree",
             "unsupported_schema",
-            f"manifest schema 必须是 {FILES_SCHEMA}，实际 {data.get('schema')!r}",
+            f"manifest schema 必须是 {' / '.join(sorted(FILES_SCHEMAS))}，实际 {schema!r}",
             subject=relative,
         )
     raw_files = data.get("files") or []
@@ -689,11 +786,30 @@ def read_manifest(root: str, page_rel: str) -> tuple[tuple[ManifestEntry, ...], 
                 media_type=str(item.get("media_type") or DEFAULT_FILE_MEDIA_TYPE),
                 sha256=str(item["sha256"]),
                 size=int(item["size"]),
+                storage=str(item.get("storage") or STORAGE_TEXT),
+                ref=_parse_manifest_ref(item.get("ref"), relative, index),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise StructureError(
                 "invalid_tree", "invalid_files_manifest", f"files[{index}] 字段不全：{exc}", subject=relative
             ) from exc
+        if entry.storage not in STORAGE_KINDS:
+            raise StructureError(
+                "invalid_tree",
+                "invalid_files_manifest",
+                f"files[{index}] 的 storage 必须是 {' / '.join(sorted(STORAGE_KINDS))}，实际 {entry.storage!r}",
+                subject=relative,
+            )
+        if schema == FILES_SCHEMA_V1 and (entry.storage != STORAGE_TEXT or entry.ref is not None):
+            # fail-closed：v1 清单不许夹带 v2 字段——否则「版本号说 v1、实际用了 objects」
+            # 会让只认 v1 的读者把对象字节当文本域静默处理。
+            raise StructureError(
+                "invalid_tree",
+                "invalid_files_manifest",
+                f"files[{index}] 使用了 v2 字段（storage={entry.storage!r} / ref），"
+                f"但 manifest schema 是 {FILES_SCHEMA_V1}；请显式写 {FILES_SCHEMA_V2}",
+                subject=relative,
+            )
         # path 是相对 files/ 的路径，不允许逃逸所属 Page（契约 §6）
         try:
             fsops.logical_parts(entry.path)
@@ -1225,6 +1341,7 @@ def render_space(
                     media_type=file_record.media_type,
                     sha256=file_record.sha256,
                     size=file_record.size,
+                    storage=getattr(file_record, "storage", STORAGE_TEXT),
                 )
             )
             payload = (file_bytes or {}).get(file_id)
@@ -1233,7 +1350,15 @@ def render_space(
             if payload is not None and embed:
                 outputs[target] = payload
         outputs[manifest_rel(relative)] = dump_json(
-            {"schema": FILES_SCHEMA, "files": [item.to_dict() for item in entries]}
+            {
+                # 只有真正用到 v2 字段（objects/ref）的页才升 schema；文本-only 页保持 v1 字节。
+                "schema": (
+                    FILES_SCHEMA_V2
+                    if any(item.storage != STORAGE_TEXT or item.ref is not None for item in entries)
+                    else FILES_SCHEMA_V1
+                ),
+                "files": [item.to_dict() for item in entries],
+            }
         )
 
     if model.relations:

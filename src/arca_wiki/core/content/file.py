@@ -30,6 +30,12 @@ FILE_SCHEMA = "wiki-file/v1"
 #: 未声明类型的默认 MIME（契约 §3）
 DEFAULT_MEDIA_TYPE = "application/octet-stream"
 
+#: File 字节的存放域（version-chain M1）：`text` = 页面 files/<path>；
+#: `objects` = Page 自持对象区 `files/objects/ab/cd/<sha256>`（物化视图仍可存在）。
+STORAGE_TEXT = "text"
+STORAGE_OBJECTS = "objects"
+STORAGE_KINDS = frozenset({STORAGE_TEXT, STORAGE_OBJECTS})
+
 #: 裸 64 位小写十六进制
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -55,6 +61,9 @@ class FileRecord:
     source_page_id: str | None = None
     source_revision: str | None = None
     projected: bool = False
+    #: 字节存放域（version-chain M1）：`text` 是 v1 语义；`objects` 表示权威字节在
+    #: Page 自持对象区（manifest v2 的 `storage` 字段即由此写出）。缺省不写进 to_dict。
+    storage: str = STORAGE_TEXT
 
     schema: ClassVar[str] = FILE_SCHEMA
 
@@ -78,6 +87,8 @@ class FileRecord:
             data["source_revision"] = self.source_revision
         if self.projected:
             data["projected"] = True
+        if self.storage != STORAGE_TEXT:
+            data["storage"] = self.storage
         return data
 
 
@@ -176,6 +187,15 @@ def validate_file(record: FileRecord) -> list[Violation]:
             _violation(
                 "invalid_projected_flag",
                 f"projected 必须是 bool（投影产物标记）：{record.projected!r}",
+                object_id,
+            )
+        )
+
+    if not isinstance(record.storage, str) or record.storage not in STORAGE_KINDS:
+        found.append(
+            _violation(
+                "invalid_storage",
+                f"storage 必须是 {' / '.join(sorted(STORAGE_KINDS))}：{record.storage!r}",
                 object_id,
             )
         )
