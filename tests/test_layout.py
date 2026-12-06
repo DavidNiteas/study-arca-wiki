@@ -559,3 +559,76 @@ def test_ensure_trailing_newline_helper():
     assert L._ensure_trailing_newline("") == ""
     assert L._ensure_trailing_newline("x") == "x\n"
     assert L._ensure_trailing_newline("x\n") == "x\n"
+
+# ---------------------------------------------------------------------------
+# Space .gitignore：Page 自持对象区（version-chain M1-B）
+# ---------------------------------------------------------------------------
+
+
+def _objects_rule_covers(relative: str) -> bool:
+    """按 gitignore 规则 `**/files/objects/` 的语义判定：`**/` = 任意深度（含 0 层）。
+
+    这里不依赖外部 git：`**/files/objects/` 在 gitignore 里表示「任意目录下名为
+    files/objects 的目录」，等价于「路径中出现连续的 `files/objects` 段」。用该等价
+    判据做行为断言（根 Page 的 `files/objects/` 命中 0 层、子 Page 命中更深层）。
+    """
+
+    parts = relative.replace("\\", "/").split("/")
+    for index in range(len(parts) - 1):
+        if parts[index] == L.FILES_DIR and parts[index + 1] == L.OBJECTS_DIR_NAME:
+            return True
+    return False
+
+
+def test_space_gitignore_covers_page_owned_objects_at_any_depth():
+    text = L.SPACE_GITIGNORE_BYTES.decode("utf-8")
+    rules = {
+        line.strip()
+        for line in text.splitlines()
+        if line.strip() and not line.startswith("#")
+    }
+    assert "**/files/objects/" in rules
+
+    # 根 Page：`<space>/files/objects/...`
+    assert _objects_rule_covers("files/objects/ab/cd/" + "0" * 64)
+    # 子 Page：`<page>/files/objects/...`
+    assert _objects_rule_covers("alpha/files/objects/ab/cd/" + "0" * 64)
+    # 深层子 Page + 对象区暂存残片
+    assert _objects_rule_covers("alpha/beta/files/objects/.stage-xyz")
+    # 非对象区不得被误忽略
+    assert not _objects_rule_covers("files/report.md")
+    assert not _objects_rule_covers("objects/")
+
+
+def test_ensure_space_gitignore_writes_objects_rule(tmp_path):
+    root = tmp_path / "space"
+    root.mkdir()
+
+    status = L.ensure_space_gitignore(str(root))
+
+    assert status == "written"
+    text = (root / ".gitignore").read_text(encoding="utf-8")
+    assert "**/files/objects/" in text
+
+
+# ---------------------------------------------------------------------------
+# manifest sha256 形态（P2-1：畸形摘要 fail-closed，v1/v2 同口径）
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("schema", [L.FILES_SCHEMA_V1, L.FILES_SCHEMA_V2])
+@pytest.mark.parametrize("bad", ["A" * 64, "not-a-hex", "0" * 63, "0" * 65, ""])
+def test_manifest_rejects_malformed_sha256(tmp_path, schema, bad):
+    root = _space(tmp_path)
+    fsfix.write_json(
+        root,
+        "alpha/files/manifest.json",
+        fsfix.manifest([{"file_id": "f", "path": "a.md", "sha256": bad, "size": 1}], schema=schema),
+    )
+    assert _structure_code(lambda: L.read_manifest(str(root), "alpha")) == "invalid_files_manifest"
+
+
+def test_manifest_accepts_wellformed_sha256(tmp_path):
+    root = _space(tmp_path)
+    entries, _ = L.read_manifest(str(root), "alpha")
+    assert entries[0].sha256 == fsfix.REPORT_SHA

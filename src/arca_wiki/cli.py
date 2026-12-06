@@ -165,8 +165,8 @@ def _root(directory: str) -> str:
     return fsops.strip_long_prefix(str(directory))
 
 
-def _load(directory: str) -> LoadResult:
-    return backend.load_space(_root(directory))
+def _load(directory: str, **kwargs: Any) -> LoadResult:
+    return backend.load_space(_root(directory), **kwargs)
 
 
 def _usable(result: LoadResult) -> Any:
@@ -632,6 +632,9 @@ def _verify_report(result: LoadResult, core: list[Any]) -> tuple[bool, dict[str,
             for item in result.violations
             if item.code in _PLACEHOLDER_CODES
         ],
+        # 1.3.0（M1-B）：完整性判定（complete/history-only/broken 按页汇总 +
+        # 不完整明细；reference_only 单列，不计 invalid）。既有字段一个不删。
+        "integrity": result.integrity,
         "notices": [item.to_dict() for item in result.notices],
     }
     return usable, payload
@@ -641,9 +644,9 @@ def _verify_report(result: LoadResult, core: list[Any]) -> tuple[bool, dict[str,
 @receipt_command("verify")
 @cli_errors
 def verify(directory: str = typer.Argument(..., help="Space 根目录")) -> tuple[str, dict]:
-    """全树合法性：结构 + 清单哈希（load 已校验）+ 面包屑/占位单列报告。"""
+    """全树合法性：结构 + 清单哈希（load 已校验）+ 面包屑/占位/完整性单列报告。"""
 
-    result = _load(directory)
+    result = _load(directory, integrity=True)
     core = validate_space(result.model) if result.model is not None else []
     usable, payload = _verify_report(result, core)
     if usable:

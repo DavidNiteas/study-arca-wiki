@@ -36,6 +36,7 @@ from ...core.identity.ids import is_valid_id
 from ...core.space import model as space_model
 from ...core.space.invariants import validate_space
 from ... import fsops
+from ... import integrity as integrity_mod
 from . import catalog as catalog_mod
 from . import consistency, layout, page_baseline
 from . import objects as objects_mod
@@ -298,6 +299,7 @@ def load_space(
     verify_files: bool = True,
     deep: bool = False,
     catalog_write: bool = False,
+    integrity: bool = False,
 ) -> LoadResult:
     """扫描整棵树 → `LoadResult`。**默认只读**（契约 §12.1：「扫描默认只读」）。
 
@@ -314,7 +316,11 @@ def load_space(
         比对，结果进 `LoadResult.page_verify` 与 `page_body_drift` 等 notices。基线是**期望
         声明**（只由 `save_space` 背书），本函数**永远不写它**——读路径不能把自己的观测
         升格成预期，否则「读一次就把篡改吸收掉」。`deep` 不改变本项结论（正文本来就全读）。
-        
+
+        `integrity`：额外产出完整性判定（`complete/history-only/broken` 按页汇总 +
+        不完整明细），进 `LoadResult.integrity`。复用逐文件校验已经拿到的字节观测
+        （不重复读；`verify_files=False` 时不产出）。`aw verify` 用它做回执。
+
     """
 
     space_ref = fsops.strip_long_prefix(str(root))
@@ -327,6 +333,7 @@ def load_space(
     catalog = catalog_mod.load_catalog(space_ref) if verify_files else None
     counters = {"hits": 0, "hashed": 0}
     touched: set[str] = set()
+    outcomes: dict[str, integrity_mod.ProbeOutcome] = {}
     window = tracker.begin_read()
     try:
         result = _load(
@@ -337,6 +344,7 @@ def load_space(
             use_catalog=verify_files and not deep,
             counters=counters,
             touched=touched,
+            outcomes=outcomes,
         )
     finally:
         outcome = tracker.end_read(window)
@@ -368,12 +376,16 @@ def load_space(
             stored, result.model, result.page_paths
         )
         result = replace(result, notices=tuple(result.notices) + drift_notices)
+    integrity_payload = None
+    if integrity and verify_files and result.model is not None:
+        integrity_payload = _integrity_report(space_ref, result, outcomes)
     return replace(
         result,
         consistency=outcome.level,
         consistency_reason=outcome.reason,
         file_verify=summary,
         page_verify=page_summary,
+        integrity=integrity_payload,
     )
 
 
@@ -518,6 +530,7 @@ def _load(
     use_catalog: bool = False,
     counters: dict[str, int] | None = None,
     touched: set[str] | None = None,
+    outcomes: dict[str, "integrity_mod.ProbeOutcome"] | None = None,
 ) -> LoadResult:
     violations: list[Violation] = []
     notices: list[Notice] = []
@@ -615,6 +628,7 @@ def _load(
             counters=counters,
             touched=touched,
             dir_cache=dir_cache,
+            outcomes=outcomes,
         ):
             file_records[record.file_id] = record
 
@@ -780,6 +794,72 @@ def _result(
     )
 
 
+def _integrity_report(
+    space_ref: str,
+    result: LoadResult,
+    outcomes: Mapping[str, Any],
+) -> dict[str, Any]:
+    """把「逐条字节观测」按 Page 汇总成完整性回执（`aw verify` 的 `integrity` 段落）。
+
+    复用 `_build_file_records` 已经拿到的观测（`outcomes`：file_id → ProbeOutcome），
+    **不重复读字节**。`reference-only` 单列，不计入 broken；summary 只看
+    `complete / history-only / broken` 三类。
+    """
+
+    pages: list[dict[str, Any]] = []
+    tally = {
+        integrity_mod.COMPLETE: 0,
+        integrity_mod.HISTORY_ONLY: 0,
+        integrity_mod.BROKEN: 0,
+    }
+    reference_only = 0
+    for page_id in sorted(result.page_paths, key=lambda item: (result.page_paths[item], item)):
+        page_rel = result.page_paths[page_id]
+        try:
+            entries, _ = layout.read_manifest(space_ref, page_rel)
+        except (StructureError, fsops.PathGuardError) as exc:
+            # manifest 本身不可读：_load 已把它报成结构错误；完整性段落按 broken 记。
+            tally[integrity_mod.BROKEN] += 1
+            pages.append(
+                {
+                    "page_id": page_id,
+                    "path": page_rel,
+                    "state": integrity_mod.BROKEN,
+                    "reason": getattr(exc, "detail_code", None) or "manifest_unreadable",
+                    "counts": {"entries": 0, **integrity_mod.empty_counts()},
+                    "incomplete": [],
+                }
+            )
+            continue
+        page_integrity = integrity_mod.judge(entries, lambda item: outcomes.get(item.file_id))
+        counts = page_integrity.counts()
+        tally[page_integrity.state] = tally.get(page_integrity.state, 0) + 1
+        reference_only += counts.get(integrity_mod.STATE_REFERENCE_ONLY, 0)
+        pages.append(
+            {
+                "page_id": page_id,
+                "path": page_rel,
+                "state": page_integrity.state,
+                "counts": {"entries": len(page_integrity.entries), **counts},
+                "incomplete": [item.to_dict() for item in page_integrity.incomplete()],
+            }
+        )
+
+    if tally[integrity_mod.BROKEN]:
+        state = integrity_mod.BROKEN
+    elif tally[integrity_mod.HISTORY_ONLY]:
+        state = integrity_mod.HISTORY_ONLY
+    else:
+        state = integrity_mod.COMPLETE
+
+    return {
+        "state": state,
+        "counts": {"pages": len(pages), **tally},
+        "reference_only": reference_only,
+        "pages": pages,
+    }
+
+
 def _manifest_order(space_ref: str, page_rel: str) -> tuple[layout.ManifestEntry, ...]:
     try:
         entries, _ = layout.read_manifest(space_ref, page_rel)
@@ -802,10 +882,16 @@ def _build_file_records(
     counters: dict[str, int] | None = None,
     touched: set[str] | None = None,
     dir_cache: dict[str, str] | None = None,
+    outcomes: dict[str, "integrity_mod.ProbeOutcome"] | None = None,
 ) -> list[FileRecord]:
     """manifest 声明 vs 实际字节：不一致就报告，**不按大小/同名/同哈希推断 FileId**。：`use_catalog`（verify 且非 deep）时先 `stat`——`(size, mtime_ns)` 与目录一致
         就信任目录里的 sha256（计数 `hits`）；否则读字节重算并记回目录（计数 `hashed`）。
         `--deep` 传 `use_catalog=False`：全部重算，但仍刷新目录（修复过期条目）。
+
+        M1-B 读路径：`storage=objects` 的条目**先读** Page 自持对象区；对象缺失但物化视图
+        还在就回退读它并记 `legacy_blob_location`（供迁移定位，不静默）；两者都缺才报
+        `file_missing`。`ref != None` 的条目是上游引用（`reference-only`），不读、不判坏。
+        `outcomes` 非空时顺带记录每条条目的字节观测，供完整性判定复用（不重复读）。
         
     """
 
@@ -815,79 +901,46 @@ def _build_file_records(
         space_rel = layout.space_relative_file_path(page_rel, entry.path)
         actual_sha = entry.sha256
         actual_size = entry.size
-        if verify_files:
-            info = None
-            reported = False
-            try:
-                info = fsops.stat_guarded(space_ref, space_rel, dir_cache=dir_cache)
-            except fsops.PathGuardError as exc:
-                code = (
-                    "file_missing" if exc.code == fsops.E_PATH_MISSING else "file_bytes_unavailable"
+        reference_only = entry.ref is not None
+        if verify_files and not reference_only:
+            if entry.uses_objects:
+                actual_sha, actual_size = _verify_object_entry(
+                    space_ref,
+                    page_rel,
+                    entry,
+                    violations,
+                    notices,
+                    catalog=catalog,
+                    use_catalog=use_catalog,
+                    counters=counters,
+                    touched=touched,
+                    dir_cache=dir_cache,
+                    outcomes=outcomes,
                 )
-                violations.append(
-                    violation(
-                        code,
-                        f"manifest 登记的字节不可用（{exc.code}）：{space_rel}",
-                        entry.file_id,
-                    )
+            else:
+                actual_sha, actual_size = _verify_text_entry(
+                    space_ref,
+                    entry,
+                    space_rel,
+                    violations,
+                    catalog=catalog,
+                    use_catalog=use_catalog,
+                    counters=counters,
+                    touched=touched,
+                    dir_cache=dir_cache,
+                    outcomes=outcomes,
                 )
-                reported = True
-            if info is None and not reported:
-                violations.append(
-                    violation(
-                        "file_missing",
-                        f"manifest 登记的字节不可用（{fsops.E_PATH_MISSING}）：{space_rel}",
-                        entry.file_id,
-                    )
-                )
-            if info is not None:
-                cached_sha = (
-                    catalog.lookup(space_rel, info)
-                    if (use_catalog and catalog is not None)
-                    else None
-                )
-                if cached_sha is not None:
-                    actual_sha = cached_sha
-                    actual_size = int(info.st_size)
-                    if counters is not None:
-                        counters["hits"] += 1
-                    if touched is not None:
-                        touched.add(space_rel)
-                else:
-                    try:
-                        payload = fsops.read_guarded(space_ref, space_rel)
-                    except fsops.PathGuardError as exc:
-                        code = (
-                            "file_missing"
-                            if exc.code == fsops.E_PATH_MISSING
-                            else "file_bytes_unavailable"
-                        )
-                        violations.append(
-                            violation(
-                                code,
-                                f"manifest 登记的字节不可用（{exc.code}）：{space_rel}",
-                                entry.file_id,
-                            )
-                        )
-                    else:
-                        actual_sha = hashlib.sha256(payload.data).hexdigest()
-                        actual_size = len(payload.data)
-                        if counters is not None:
-                            counters["hashed"] += 1
-                        if catalog is not None:
-                            _record_catalog_entry(
-                                catalog, space_ref, space_rel, info, actual_sha, dir_cache, touched
-                            )
-                if actual_sha != entry.sha256 or actual_size != entry.size:
-                    violations.append(
-                        violation(
-                            "file_hash_mismatch",
-                            f"manifest 与实际字节不符：{space_rel}"
-                            f"（声明 {entry.sha256[:12]}/{entry.size}B，"
-                            f"实际 {actual_sha[:12]}/{actual_size}B）",
-                            entry.file_id,
-                        )
-                    )
+        elif verify_files and reference_only and outcomes is not None:
+            # reference-only：字节不属于本 Page（M1-D 才校验上游），本片不判坏
+            outcomes[entry.file_id] = integrity_mod.ProbeOutcome(
+                present=False, matches=False, reason="upstream-reference"
+            )
+        if reference_only:
+            locations: tuple[Mapping[str, str], ...] = ()
+            locations_note = "reference-only（上游引用，字节不属于本 Page）"
+        else:
+            locations = ({"kind": "local-files", "path": space_rel},)
+            locations_note = None
         built.append(
             FileRecord(
                 file_id=entry.file_id,
@@ -896,9 +949,10 @@ def _build_file_records(
                 media_type=entry.media_type,
                 size=actual_size,
                 sha256=actual_sha,
-                locations=({"kind": "local-files", "path": space_rel},),
+                locations=locations,
+                locations_note=locations_note,
                 revision=f"rev-{actual_sha[:16]}",
-                # M1-A：只把 v2 的存放域声明带进模型（读来源仍是 files/<path>；M1-B 才切）
+                # 存放域声明进模型；M1-B 读来源按 storage 走（objects 读对象区）
                 storage=entry.storage,
             )
         )
@@ -924,6 +978,297 @@ def _build_file_records(
                     )
                 )
     return built
+
+
+def _verify_text_entry(
+    space_ref: str,
+    entry: layout.ManifestEntry,
+    space_rel: str,
+    violations: list[Violation],
+    *,
+    catalog: catalog_mod.Catalog | None = None,
+    use_catalog: bool = False,
+    counters: dict[str, int] | None = None,
+    touched: set[str] | None = None,
+    dir_cache: dict[str, str] | None = None,
+    outcomes: dict[str, "integrity_mod.ProbeOutcome"] | None = None,
+) -> tuple[str, int]:
+    """`storage=text`：物化视图 `<page>/files/<path>` 即权威字节（v1 语义，行为不变）。"""
+
+    actual_sha = entry.sha256
+    actual_size = entry.size
+    present = False
+    reason = ""
+    info = None
+    reported = False
+    try:
+        info = fsops.stat_guarded(space_ref, space_rel, dir_cache=dir_cache)
+    except fsops.PathGuardError as exc:
+        code = "file_missing" if exc.code == fsops.E_PATH_MISSING else "file_bytes_unavailable"
+        violations.append(
+            violation(code, f"manifest 登记的字节不可用（{exc.code}）：{space_rel}", entry.file_id)
+        )
+        reported = True
+        reason = "bytes_unavailable"
+    if info is None and not reported:
+        violations.append(
+            violation(
+                "file_missing",
+                f"manifest 登记的字节不可用（{fsops.E_PATH_MISSING}）：{space_rel}",
+                entry.file_id,
+            )
+        )
+        reason = "missing"
+    if info is not None:
+        present = True
+        cached_sha = (
+            catalog.lookup(space_rel, info)
+            if (use_catalog and catalog is not None)
+            else None
+        )
+        if cached_sha is not None:
+            actual_sha = cached_sha
+            actual_size = int(info.st_size)
+            if counters is not None:
+                counters["hits"] += 1
+            if touched is not None:
+                touched.add(space_rel)
+        else:
+            try:
+                payload = fsops.read_guarded(space_ref, space_rel)
+            except fsops.PathGuardError as exc:
+                code = (
+                    "file_missing"
+                    if exc.code == fsops.E_PATH_MISSING
+                    else "file_bytes_unavailable"
+                )
+                violations.append(
+                    violation(
+                        code,
+                        f"manifest 登记的字节不可用（{exc.code}）：{space_rel}",
+                        entry.file_id,
+                    )
+                )
+                present = False
+                reason = "bytes_unavailable" if code == "file_bytes_unavailable" else "missing"
+            else:
+                actual_sha = hashlib.sha256(payload.data).hexdigest()
+                actual_size = len(payload.data)
+                if counters is not None:
+                    counters["hashed"] += 1
+                if catalog is not None:
+                    _record_catalog_entry(
+                        catalog, space_ref, space_rel, info, actual_sha, dir_cache, touched
+                    )
+        if present and (actual_sha != entry.sha256 or actual_size != entry.size):
+            violations.append(
+                violation(
+                    "file_hash_mismatch",
+                    f"manifest 与实际字节不符：{space_rel}"
+                    f"（声明 {entry.sha256[:12]}/{entry.size}B，"
+                    f"实际 {actual_sha[:12]}/{actual_size}B）",
+                    entry.file_id,
+                )
+            )
+            reason = "sha_mismatch"
+    if outcomes is not None:
+        outcomes[entry.file_id] = integrity_mod.ProbeOutcome(
+            present=present,
+            matches=present and actual_sha == entry.sha256 and actual_size == entry.size,
+            reason=reason,
+            size=actual_size if present else 0,
+        )
+    return actual_sha, actual_size
+
+
+def _verify_object_entry(
+    space_ref: str,
+    page_rel: str,
+    entry: layout.ManifestEntry,
+    violations: list[Violation],
+    notices: list[Notice],
+    *,
+    catalog: catalog_mod.Catalog | None = None,
+    use_catalog: bool = False,
+    counters: dict[str, int] | None = None,
+    touched: set[str] | None = None,
+    dir_cache: dict[str, str] | None = None,
+    outcomes: dict[str, "integrity_mod.ProbeOutcome"] | None = None,
+) -> tuple[str, int]:
+    """`storage=objects`：**先读** Page 自持对象区；缺失时回退物化视图并记 notice。
+
+    读数走 `objects.measure`（流式、常量内存），与 `objects.probe/verify` 同源。
+    判定口径（不新增错误码语义）：
+
+    - 对象在位且 sha 对得上 → 正常；
+    - 对象在位但 sha 对不上 → `file_hash_mismatch`；
+    - 对象缺失、物化视图在 → 读物化视图 + `legacy_blob_location` notice（供 M4 迁移定位）；
+    - 两者都缺 → `file_missing`。
+    """
+
+    actual_sha = entry.sha256
+    actual_size = entry.size
+    present = False
+    matches = False
+    reason = ""
+
+    def finish(present_state: bool, match_state: bool, why: str) -> tuple[str, int]:
+        if outcomes is not None:
+            outcomes[entry.file_id] = integrity_mod.ProbeOutcome(
+                present=present_state,
+                matches=match_state,
+                reason=why,
+                size=actual_size if present_state else 0,
+            )
+        return actual_sha, actual_size
+
+    try:
+        object_rel = objects_mod.object_rel(page_rel, entry.sha256)
+    except fsops.PathGuardError as exc:
+        # 纵深防御：manifest 层已 fail-closed 校验 sha256 形态（layout.read_manifest），
+        # 但直接构造 ManifestEntry 的调用方仍可能喂畸形值——这里转成诊断而不是抛异常。
+        violations.append(
+            violation(
+                "invalid_files_manifest",
+                f"对象摘要形态非法（{exc.code}）：{entry.sha256!r}",
+                entry.file_id,
+            )
+        )
+        return finish(False, False, "invalid_sha256")
+
+    # --- 1) 权威源：Page 自持对象区 -----------------------------------------
+    try:
+        info = fsops.stat_guarded(space_ref, object_rel, dir_cache=dir_cache)
+    except fsops.PathGuardError as exc:
+        code = "file_missing" if exc.code == fsops.E_PATH_MISSING else "file_bytes_unavailable"
+        violations.append(
+            violation(code, f"manifest 登记的对象字节不可用（{exc.code}）：{object_rel}", entry.file_id)
+        )
+        return finish(False, False, "bytes_unavailable" if code == "file_bytes_unavailable" else "missing")
+
+    if info is not None:
+        cached_sha = (
+            catalog.lookup(object_rel, info)
+            if (use_catalog and catalog is not None)
+            else None
+        )
+        if cached_sha is not None:
+            actual_sha = cached_sha
+            actual_size = int(info.st_size)
+            present = True
+            if counters is not None:
+                counters["hits"] += 1
+            if touched is not None:
+                touched.add(object_rel)
+        else:
+            try:
+                ok, actual_sha, actual_size = objects_mod.measure(
+                    space_ref, page_rel, entry.sha256
+                )
+            except fsops.PathGuardError as exc:
+                code = (
+                    "file_missing"
+                    if exc.code == fsops.E_PATH_MISSING
+                    else "file_bytes_unavailable"
+                )
+                violations.append(
+                    violation(
+                        code,
+                        f"manifest 登记的对象字节不可用（{exc.code}）：{object_rel}",
+                        entry.file_id,
+                    )
+                )
+                return finish(
+                    False, False, "bytes_unavailable" if code == "file_bytes_unavailable" else "missing"
+                )
+            if ok:
+                present = True
+                if counters is not None:
+                    counters["hashed"] += 1
+                if catalog is not None:
+                    _record_catalog_entry(
+                        catalog, space_ref, object_rel, info, actual_sha, dir_cache, touched
+                    )
+            else:  # 统计与读取之间对象消失 → 视为缺失，走 legacy 回退
+                actual_sha = entry.sha256
+                actual_size = entry.size
+                info = None
+
+    if present:
+        matches = actual_sha == entry.sha256 and actual_size == entry.size
+        if not matches:
+            violations.append(
+                violation(
+                    "file_hash_mismatch",
+                    f"manifest 与实际对象字节不符：{object_rel}"
+                    f"（声明 {entry.sha256[:12]}/{entry.size}B，"
+                    f"实际 {actual_sha[:12]}/{actual_size}B）",
+                    entry.file_id,
+                )
+            )
+            reason = "sha_mismatch"
+        return finish(True, matches, reason)
+
+    # --- 2) legacy 回退：对象缺失但物化视图还在 ------------------------------
+    legacy_rel = layout.space_relative_file_path(page_rel, entry.path)
+    try:
+        legacy_info = fsops.stat_guarded(space_ref, legacy_rel, dir_cache=dir_cache)
+    except fsops.PathGuardError as exc:
+        code = "file_missing" if exc.code == fsops.E_PATH_MISSING else "file_bytes_unavailable"
+        violations.append(
+            violation(
+                code,
+                f"对象与物化视图都不可用（{exc.code}）：{object_rel} / {legacy_rel}",
+                entry.file_id,
+            )
+        )
+        return finish(False, False, "bytes_unavailable" if code == "file_bytes_unavailable" else "missing")
+    if legacy_info is None:
+        violations.append(
+            violation(
+                "file_missing",
+                f"manifest 登记的对象与物化视图都不可用（{fsops.E_PATH_MISSING}）："
+                f"{object_rel} / {legacy_rel}",
+                entry.file_id,
+            )
+        )
+        return finish(False, False, "missing")
+
+    notices.append(
+        notice(
+            "legacy_blob_location",
+            f"对象缺失，从物化视图读取（供迁移定位）：{legacy_rel}",
+            entry.file_id,
+        )
+    )
+    try:
+        payload = fsops.read_guarded(space_ref, legacy_rel)
+    except fsops.PathGuardError as exc:
+        code = "file_missing" if exc.code == fsops.E_PATH_MISSING else "file_bytes_unavailable"
+        violations.append(
+            violation(code, f"物化视图字节不可用（{exc.code}）：{legacy_rel}", entry.file_id)
+        )
+        return finish(False, False, "bytes_unavailable" if code == "file_bytes_unavailable" else "missing")
+    actual_sha = hashlib.sha256(payload.data).hexdigest()
+    actual_size = len(payload.data)
+    if counters is not None:
+        counters["hashed"] += 1
+    if catalog is not None:
+        _record_catalog_entry(
+            catalog, space_ref, legacy_rel, legacy_info, actual_sha, dir_cache, touched
+        )
+    if actual_sha != entry.sha256 or actual_size != entry.size:
+        violations.append(
+            violation(
+                "file_hash_mismatch",
+                f"manifest 与实际物化视图字节不符：{legacy_rel}"
+                f"（声明 {entry.sha256[:12]}/{entry.size}B，"
+                f"实际 {actual_sha[:12]}/{actual_size}B）",
+                entry.file_id,
+            )
+        )
+        return finish(True, False, "sha_mismatch")
+    return finish(True, True, "legacy_blob_location")
 
 
 def _record_catalog_entry(

@@ -50,6 +50,7 @@ from ...core.content.file import (
     STORAGE_OBJECTS as FILE_STORAGE_OBJECTS,
     STORAGE_TEXT as FILE_STORAGE_TEXT,
     FileRecord,
+    is_valid_sha256,
 )
 from ...core.content.page import PROFILE_PLAIN, PROFILE_RICH
 from ...core.content.relation import RelationRecord
@@ -296,12 +297,18 @@ class ScanResult:
 #: Space 根 `.gitignore` 文件名
 SPACE_GITIGNORE_NAME = ".gitignore"
 
-#: Space 建立时写入的规则：只忽略字节域与受管暂存；账本/pins/正文都是文本域，必须进 git
+#: Space 建立时写入的规则：只忽略字节域与受管暂存；账本/pins/正文都是文本域，必须进 git。
+#: `**/files/objects/` 用 `**/` 前缀匹配**任意目录深度**（含 0 层），因此一条规则同时
+#: 覆盖根 Page `<space>/files/objects/` 与子 Page `<page>/files/objects/`；对象区里的
+#: 暂存文件 `.stage-*` 也随目录一并忽略。
 SPACE_GITIGNORE_BYTES = (
     "# --- arca-wiki managed（01 §2.4 三级体系）---\n"
     "# 附件域（对象字节）不进 git：CAS 池与 GC trash 是字节域，链凭证在账本行 + pin。\n"
     ".wiki/objects/\n"
     ".wiki/trash/\n"
+    "# Page 自持对象区（version-chain M1-B）：`**/` = 任意深度，根 Page 与子 Page 同时覆盖；\n"
+    "# 对象区内暂存文件 `.stage-*` 随目录一并忽略。\n"
+    "**/files/objects/\n"
     "# 受管写入的暂存文件（同卷 os.replace 发布；崩溃后可能残留）\n"
     ".wiki/.stage-*\n"
     "# 派生校验缓存：含本机 mtime_ns，跨机器无意义；可删，全量校验自动重建\n"
@@ -793,6 +800,16 @@ def read_manifest(root: str, page_rel: str) -> tuple[tuple[ManifestEntry, ...], 
             raise StructureError(
                 "invalid_tree", "invalid_files_manifest", f"files[{index}] 字段不全：{exc}", subject=relative
             ) from exc
+        if not is_valid_sha256(entry.sha256):
+            # fail-closed：sha256 是对象地址/内容身份，形态非法一律拒（v1/v2 同口径）。
+            # 否则 `storage=objects` 会把畸形摘要当对象路径拼，读路径直接抛路径防护错误，
+            # 让整个 Space 从「可报告 broken」退化成「不可读」。
+            raise StructureError(
+                "invalid_tree",
+                "invalid_files_manifest",
+                f"files[{index}] 的 sha256 必须是裸 64 位小写十六进制：{entry.sha256!r}",
+                subject=relative,
+            )
         if entry.storage not in STORAGE_KINDS:
             raise StructureError(
                 "invalid_tree",

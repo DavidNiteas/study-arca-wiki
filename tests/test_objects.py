@@ -355,3 +355,57 @@ def test_object_is_hardlink_rejected_on_write(tmp_path):
     with pytest.raises(fsops.PathGuardError) as excinfo:
         O.put(root, "alpha", PAYLOAD)
     assert excinfo.value.code == fsops.E_HARDLINK_TARGET
+
+# ---------------------------------------------------------------------------
+# P3-1：probe 流式读（常量内存），不再整份读回
+# ---------------------------------------------------------------------------
+
+
+def test_probe_does_not_use_full_read_path(tmp_path, monkeypatch):
+    """证据一：把全量读入口打挂，probe 仍能工作 → 它没有走 `read_guarded` 的整份读。"""
+
+    root = _space(tmp_path)
+    O.put(root, "alpha", PAYLOAD)
+
+    def boom(*args, **kwargs):  # pragma: no cover - 被调用即失败
+        raise AssertionError("probe 不应调用 fsops.read_guarded（那是整份读入内存）")
+
+    monkeypatch.setattr(fsops, "read_guarded", boom)
+    result = O.probe(root, "alpha", PAYLOAD_SHA)
+    assert (result.present, result.ok, result.size) == (True, True, len(PAYLOAD))
+
+
+def test_probe_streams_with_constant_memory(tmp_path):
+    """证据二：16 MiB 对象探测的 Python 分配峰值远小于对象大小（逐块 os.read + 增量哈希）。"""
+
+    import tracemalloc
+
+    root = _space(tmp_path)
+    size = 16 * 1024 * 1024
+    big = b"x" * size
+    digest = hashlib.sha256(big).hexdigest()
+    target = _object_path(root, "alpha", digest)
+    target.parent.mkdir(parents=True)
+    target.write_bytes(big)
+    del big
+
+    tracemalloc.start()
+    try:
+        result = O.probe(root, "alpha", digest)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert (result.present, result.ok) == (True, True)
+    assert peak < 4 * 1024 * 1024, f"峰值 {peak} 字节接近对象大小，说明仍在整份读入内存"
+
+
+def test_measure_reports_actual_sha_for_corrupt_object(tmp_path):
+    root = _space(tmp_path)
+    O.put(root, "alpha", PAYLOAD)
+    _object_path(root, "alpha", PAYLOAD_SHA).write_bytes(b"tampered")
+
+    present, actual, size = O.measure(root, "alpha", PAYLOAD_SHA)
+    assert present is True
+    assert actual == hashlib.sha256(b"tampered").hexdigest()
+    assert size == len(b"tampered")

@@ -832,3 +832,86 @@ def test_read_command_on_missing_space_is_invalid(tmp_path):
     assert code in (1, 4)
     assert receipt["status"] in ("rejected", "unavailable", "invalid")
     assert receipt["error"] is not None
+
+# ---------------------------------------------------------------------------
+# verify：完整性段落（version-chain M1-B）
+# ---------------------------------------------------------------------------
+
+
+def _objects_page(root):
+    from arca_wiki.adapters.filesystem import layout as L
+    from arca_wiki.adapters.filesystem import objects as O
+
+    entry = {
+        "file_id": fsfix.FILE_ID,
+        "path": "report.md",
+        "media_type": "text/markdown",
+        "sha256": fsfix.REPORT_SHA,
+        "size": len(fsfix.REPORT_BYTES),
+        "storage": "objects",
+    }
+    fsfix.write_json(root, "alpha/files/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V2))
+    fsfix.write_bytes(root, O.object_rel("alpha", fsfix.REPORT_SHA), fsfix.REPORT_BYTES)
+    return O
+
+
+def test_verify_reports_integrity_section(tmp_path):
+    root = _space(tmp_path)
+    _objects_page(root)
+
+    code, receipt = _run("verify", str(root))
+
+    assert code == 0
+    result = receipt["result"]
+    # 既有字段一个不删（避免破坏外部脚本）
+    for key in ("usable", "counts", "errors", "placeholders", "breadcrumb", "notices"):
+        assert key in result
+    integrity = result["integrity"]
+    assert integrity["state"] == "complete"
+    assert integrity["counts"]["pages"] == 4
+    assert integrity["counts"]["broken"] == 0
+    assert integrity["reference_only"] == 0
+    alpha = next(p for p in integrity["pages"] if p["page_id"] == fsfix.ALPHA_ID)
+    assert alpha["state"] == "complete"
+    assert alpha["counts"]["ok"] == 1
+
+
+def test_verify_integrity_broken_lists_incomplete_detail(tmp_path):
+    root = _space(tmp_path)
+    O = _objects_page(root)
+    # 对象与物化视图都删掉 → 字节缺失
+    (root / O.object_rel("alpha", fsfix.REPORT_SHA)).unlink()
+    (root / "alpha" / "files" / "report.md").unlink()
+
+    code, receipt = _run("verify", str(root))
+
+    assert code == 4
+    result = receipt["result"]
+    integrity = result["integrity"]
+    assert integrity["state"] == "broken"
+    alpha = next(p for p in integrity["pages"] if p["page_id"] == fsfix.ALPHA_ID)
+    assert alpha["state"] == "broken"
+    assert [item["file_id"] for item in alpha["incomplete"]] == [fsfix.FILE_ID]
+
+def test_verify_malformed_sha256_is_invalid_not_indeterminate(tmp_path):
+    """P2-1：畸形 sha256（objects）必须如实 invalid + 带 integrity 段，不得退化为 indeterminate。"""
+
+    from arca_wiki.adapters.filesystem import layout as L
+
+    root = _space(tmp_path)
+    entry = {
+        "file_id": fsfix.FILE_ID,
+        "path": "report.md",
+        "media_type": "text/markdown",
+        "sha256": "A" * 64,
+        "size": len(fsfix.REPORT_BYTES),
+        "storage": "objects",
+    }
+    fsfix.write_json(root, "alpha/files/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V2))
+
+    code, receipt = _run("verify", str(root))
+
+    assert code == 4
+    assert receipt["status"] == "invalid"
+    assert "invalid_files_manifest" in {item["code"] for item in receipt["result"]["errors"]}
+    assert receipt["result"]["integrity"]["state"] == "broken"

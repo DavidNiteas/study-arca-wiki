@@ -14,6 +14,11 @@
 "在位"按**写路径**审计（普通文件、非重解析点、`st_nlink==1`）；**内容是否符合地址**由
 :func:`probe` / :func:`verify` 判——`probe` 报 `ok=False`（在位但坏了）时，调用方用
 `overwrite=True` 重写（自愈）。`put` 自身不做全量回读，避免每次写入都白读一遍。
+
+**读侧内存**：:func:`measure` / :func:`verify` / :func:`probe` 都走
+:func:`_stream_sha256`（逐块 `os.read` + 增量哈希），内存与对象大小无关（常量内存）。
+I/O 仍是 O(size)——M2 再考虑 catalog 式的 `size/mtime` 信任缓存，本片不加 `fast` 之类旋钮
+（"save 时校验"是唯一默认）。
 """
 
 from __future__ import annotations
@@ -119,6 +124,50 @@ def _root_ref(root: str | os.PathLike[str]) -> str:
     return fsops.strip_long_prefix(str(root))
 
 
+def _stream_sha256(root: str, relative: str, chunk: int = DEFAULT_CHUNK) -> tuple[str, int]:
+    """流式读一份受管文件并增量算 sha256（**常量内存**）。
+
+    与 :func:`fsops.read_guarded` 的区别只在「不把整份字节拼进内存」：同样走
+    `resolve_inside` 逐组件审计 + 打开前 `stat` 复核（云占位拒绝、TOCTOU 身份复核），
+    只是把 `os.read` 的块直接喂给 `hashlib`。
+    """
+
+    guarded = fsops.resolve_inside(root, relative)
+    api = fsops.to_api_path(guarded.path)
+    try:
+        before = os.stat(api, follow_symlinks=False)
+    except OSError as exc:  # pragma: no cover - 刚校验过，仍失败说明并发删除
+        raise fsops.PathGuardError(
+            fsops.E_PATH_MISSING, f"对象在复核前消失：{relative!r}", guarded.path
+        ) from exc
+    if fsops.is_cloud_placeholder(before):
+        raise fsops.PathGuardError(
+            fsops.E_OFFLINE_PLACEHOLDER,
+            f"云占位对象未在本机（不隐式下载）：{guarded.relative}",
+            guarded.path,
+        )
+    fd = os.open(api, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        after = os.fstat(fd)
+        if (after.st_ino, after.st_dev) != (before.st_ino, before.st_dev):
+            raise fsops.PathGuardError(
+                fsops.E_PATH_CHANGED,
+                f"对象在防护与打开之间身份变了：{guarded.relative}",
+                guarded.path,
+            )
+        while True:
+            block = os.read(fd, chunk)
+            if not block:
+                break
+            digest.update(block)
+            size += len(block)
+    finally:
+        os.close(fd)
+    return digest.hexdigest(), size
+
+
 def object_rel(page_rel: str, sha256: str) -> str:
     """某 Page 内一份对象相对路径：`<page>/files/objects/ab/cd/<sha256>`。"""
 
@@ -155,32 +204,46 @@ def get(root: str, page: str, sha256: str, *, max_bytes: int | None = None) -> b
     return payload.data
 
 
+def measure(root: str, page: str, sha256: str, *, chunk: int = DEFAULT_CHUNK) -> tuple[bool, str, int]:
+    """**读路径**测量：流式读一份对象并增量算 sha（常量内存）。
+
+    返回 `(present, actual_sha256, size)`：
+
+    - `present=False`：对象不在位（`actual_sha256=""`，`size=0`）；
+    - `present=True`：`actual_sha256` 是实际字节的摘要（可能 != 地址，调用方自己比对）。
+
+    路径防护类错误（逃逸/重解析点/云占位/打开前后身份变化）**不吞**——那不是「对象不存在」，
+    是环境问题。内存与对象大小无关：逐块 `os.read`（默认 1 MiB）+ 增量哈希；I/O 仍是
+    O(size)（M2 再考虑 `size/mtime` 信任缓存来省读）。
+    """
+
+    check_sha256(sha256)
+    relative = object_rel(page, sha256)
+    try:
+        actual, size = _stream_sha256(_root_ref(root), relative, chunk)
+    except fsops.PathGuardError as exc:
+        if exc.code == fsops.E_PATH_MISSING:
+            return False, "", 0
+        raise
+    return True, actual, size
+
+
 def verify(root: str, page: str, sha256: str) -> VerifyResult:
     """完整性判定：`present`（在位否）与 `ok`（字节 sha 对得上否）。
 
     `reason`：`""`（正常）/ `missing`（不在位）/ `sha_mismatch`（在位但内容不符）。
     路径防护类错误（逃逸/重解析点/云占位）**不吞**——那不是「对象不存在」，是环境问题。
+    读字节走 :func:`measure`（流式、常量内存）。
     """
 
-    check_sha256(sha256)
-    try:
-        payload = get(root, page, sha256)
-    except fsops.PathGuardError as exc:
-        if exc.code == fsops.E_PATH_MISSING:
-            return VerifyResult(page=page, sha256=sha256, present=False, ok=False, reason="missing")
-        if exc.code == E_OBJECT_CORRUPT:
-            size = 0
-            try:
-                info = fsops.stat_guarded(_root_ref(root), object_rel(page, sha256))
-            except fsops.PathGuardError:  # pragma: no cover - 刚读过，极端并发
-                info = None
-            if info is not None:
-                size = int(info.st_size)
-            return VerifyResult(
-                page=page, sha256=sha256, present=True, ok=False, size=size, reason="sha_mismatch"
-            )
-        raise
-    return VerifyResult(page=page, sha256=sha256, present=True, ok=True, size=len(payload))
+    present, actual, size = measure(root, page, sha256)
+    if not present:
+        return VerifyResult(page=page, sha256=sha256, present=False, ok=False, reason="missing")
+    if actual != sha256:
+        return VerifyResult(
+            page=page, sha256=sha256, present=True, ok=False, size=size, reason="sha_mismatch"
+        )
+    return VerifyResult(page=page, sha256=sha256, present=True, ok=True, size=size)
 
 
 def probe(root: str, page: str, sha256: str) -> ProbeResult:
@@ -190,8 +253,11 @@ def probe(root: str, page: str, sha256: str) -> ProbeResult:
 
     - 末段必须是**普通文件**、非重解析点、`st_nlink == 1`（否则抛 `PathGuardError`，
       与 `put` 的写路径审计同口径——硬链接 = 字节被共享，重解析点 = 可能写穿边界）；
-    - 在位还必须**内容对得上**：读出来重算 sha，`ok=False` 表示「在位但坏了」，
-      调用方应带 `overwrite=True` 重写（自愈）。
+    - 在位还必须**内容对得上**：:func:`measure` **流式**读并重算 sha（常量内存），
+      `ok=False` 表示「在位但坏了」，调用方应带 `overwrite=True` 重写（自愈）。
+
+    P3-1：旧实现 `get` 全量读回再算 sha（大 blob 每次 save 全量入内存）；现在改为流式
+    读 + 增量哈希，I/O 次数不变（仍是 O(size) 读，M2 再考虑 catalog 式信任缓存）。
     """
 
     check_sha256(sha256)
@@ -202,19 +268,10 @@ def probe(root: str, page: str, sha256: str) -> ProbeResult:
     )
     if guard.stat is None:
         return ProbeResult(page=page, sha256=sha256, present=False, ok=False)
-    try:
-        payload = get(root, page, sha256)
-    except fsops.PathGuardError as exc:
-        if exc.code == E_OBJECT_CORRUPT:
-            return ProbeResult(
-                page=page,
-                sha256=sha256,
-                present=True,
-                ok=False,
-                size=int(getattr(guard.stat, "st_size", 0) or 0),
-            )
-        raise
-    return ProbeResult(page=page, sha256=sha256, present=True, ok=True, size=len(payload))
+    present, actual, size = measure(root, page, sha256)
+    if not present:  # pragma: no cover - 刚审计过在位，极端并发删除
+        return ProbeResult(page=page, sha256=sha256, present=False, ok=False)
+    return ProbeResult(page=page, sha256=sha256, present=True, ok=(actual == sha256), size=size)
 
 
 def inventory(root: str, page: str) -> tuple[ObjectRef, ...]:
@@ -430,6 +487,7 @@ __all__ = [
     "exists",
     "get",
     "inventory",
+    "measure",
     "object_rel",
     "objects_rel",
     "probe",

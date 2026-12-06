@@ -26,7 +26,7 @@ cycle / WorkPackage 是上层 `study-arca`（`sa`）的事。
 | tool | `study-arca-wiki` |
 | tool_version | `1.1.2` |
 | protocol_version | `1` |
-| commands_sha256 | `6c9d9e879689fef0fa4355bc0c3cae7b24281c073a968a7abb22f3800fbb8131` |
+| commands_sha256 | `3553d3a549ad241ab73df9684a9ca8b60c6d93a47cb2240aa15d8882d1b5aff1` |
 
 ## 1. 适用范围
 
@@ -80,7 +80,7 @@ cycle / WorkPackage 是上层 `study-arca`（`sa`）的事。
 | `aw snapshot show` | 读一条快照：账本行 + CAS 里的快照文档（校验 semantic_hash）。 | `directory`: 必需，str<br>`--snap`: str |
 | `aw space init` | 布局初始化（`.wiki/space.json` + 根页）+ `.gitignore` 落盘（已有文件不覆盖）。 | `directory`: 必需，str<br>`--name`: str<br>`--force`: 标志，bool |
 | `aw space inspect` | 能力声明直出（契约 Adapter §1：接口存在 ≠ 当前可用；space_id 非法即不可用）。 | `directory`: 必需，str |
-| `aw verify` | 全树合法性：结构 + 清单哈希（load 已校验）+ 面包屑/占位单列报告。 | `directory`: 必需，str |
+| `aw verify` | 全树合法性：结构 + 清单哈希（load 已校验）+ 面包屑/占位/完整性单列报告。 | `directory`: 必需，str |
 | `aw version` | 工具版本信息。 | — |
 
 ## 4. 回执解读
