@@ -157,7 +157,7 @@ def test_t4_arrays_keep_semantic_order():
 
 
 def test_t5_boolean_and_none_are_not_numbers():
-    """`True` 不得被当成整数 1（P1.2 的 `bool` 陷阱在哈希层同样致命）。"""
+    """`True` 不得被当成整数 1。"""
 
     assert canonical_json([True, 1, False, 0]) == b"[true,1,false,0]"
 
@@ -367,11 +367,11 @@ def test_x4_idempotent_roundtrip():
 
 
 def test_x5_oracle_agreement_on_400k_floats():
-    """40 万浮点双实现互验（返修轮从 1 万扩到 40 万，P1-1）。
+    """40 万浮点双实现互验。
 
-    30 万个随机 64 位位型（剔除 NaN/Inf）+ 10 万个十进制风格值（1–17 位有效数字，
-    10^-40…10^40），每个值都必须让 `rfc8785` 与手写预言机逐字节一致。
-    """
+  30 万个随机 64 位位型（剔除 NaN/Inf）+ 10 万个十进制风格值（1–17 位有效数字，
+  10^-40…10^40），每个值都必须让 `rfc8785` 与手写预言机逐字节一致。
+  """
 
     rng = random.Random(20261129)
     checked = 0
@@ -411,11 +411,11 @@ def test_x5_oracle_agreement_on_400k_floats():
 
 
 def test_x5b_oracle_agreement_on_random_structures_with_pua_keys():
-    """1 万随机结构（嵌套 dict/list/整数/浮点边界/字符串）+ **PUA 键**（P1-1）。
+    """1 万随机结构（嵌套 dict/list/整数/浮点边界/字符串）+ **PUA 键**。
 
-    初审指出 UTF-16 键序覆盖缺口：`U+E000–U+F8FF`（PUA）与 `U+F900–U+FFFF` 都排在
-    非 BMP 字符的**前导代理之后**，正是码点序与 UTF-16 序分歧最大的一段。
-    """
+  UTF-16 键序覆盖缺口：`U+E000–U+F8FF`（PUA）与 `U+F900–U+FFFF` 都排在
+  非 BMP 字符的**前导代理之后**，正是码点序与 UTF-16 序分歧最大的一段。
+  """
 
     rng = random.Random(20261130)
     boundary_floats = [
@@ -520,7 +520,7 @@ def test_tree_hash_requires_exact_contract_keys():
 
 
 def test_gc_plan_canonical_agrees_with_jcs_for_plan_shape():
-    """P14-9 的承诺复核：GC 计划的最小规范化与 JCS 在计划形状上逐字节一致。"""
+    """GC 计划的最小规范化与 JCS 在计划形状上逐字节一致。"""
 
     from arca_wiki.store.gc import canonical_json as gc_canonical
 

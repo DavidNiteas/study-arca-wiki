@@ -1,48 +1,48 @@
-"""P1.7 · P 轨验收（同一 Wiki 的物理实现往返验证）。
+""" · P 轨验收（同一 Wiki 的物理实现往返验证）。
 
 权威规程：`_dev/archive/wiki-foundation/source/_dev/wiki-foundation/验收规程-物理实现与框架互译.md`
 
 * §1 独立判据：先冻结事实（Space S），再跑转换。预期事实由本脚本**硬编码**，
-  不从被测导出器推导；计数只用于发现遗漏，逐项匹配才算数。
-* §2 P 轨：P1 三站往返 / P2 反例 / P3 能力与故障。
+ 不从被测导出器推导；计数只用于发现遗漏，逐项匹配才算数。
+* §2 P 轨： 三站往返 /  反例 /  能力与故障。
 
 执行边界（本批）：
 
-* P1 站：**目录站 + SQLite 站**（`adapters/filesystem`、`adapters/sqlite` + `store`）；
-  P2/P3 反例与故障注入仍只跑目录站；MongoDB 站未排期——报告中显式登记为 `not_covered`。
+*  站：**目录站 + SQLite 站**（`adapters/filesystem`、`adapters/sqlite` + `store`）；
+  / 反例与故障注入仍只跑目录站；MongoDB 站未排期——报告中显式登记为 `not_covered`。
 * T 轨（飞书互操作）不在本批。
 * 站点等价只在 **observed**（声明独占读窗口 + 指纹未变 + 无受管写入）或 `atomic`
-  上报告；`mixed` 一律只作诊断。SQLite 站同理：声明无外部写者 + 事务内
-  `PRAGMA data_version` 未变才是 observed。
-* 库当前**没有** `import_snapshot` 入口（契约 Adapter §3 的接口，P1.3/P1.4 未落地）。
-  因此导入用「公开 API 组合」实现，并在报告中把该缺口显式登记：
-  1. 语义包路径（标准证明路径的近似）：`snapshot semantics` + CAS 字节 →
-     `model_from_semantics` → `save_space`。plain 页会升级为 rich（预期能力升级，
-     由 diff 的 `expected_degradations` 逐项声明）。
-  2. 权威载荷包路径（契约 §1「完整可恢复导入包」）：再加 Page 正文权威字节
-     （index.md / content.json）与 profile → 重建模型 → `save_space`；此路径无降级。
-  两条路径都跑，结论分开登记，不互相抵销。
+ 上报告；`mixed` 一律只作诊断。SQLite 站同理：声明无外部写者 + 事务内
+ `PRAGMA data_version` 未变才是 observed。
+* 库当前**没有** `import_snapshot` 入口。
+ 因此导入用「公开 API 组合」实现，并在报告中把该缺口显式登记：
+ 1. 语义包路径（标准证明路径的近似）：`snapshot semantics` + CAS 字节 →
+   `model_from_semantics` → `save_space`。plain 页会升级为 rich（预期能力升级，
+   由 diff 的 `expected_degradations` 逐项声明）。
+ 2. 权威载荷包路径（契约 §1「完整可恢复导入包」）：再加 Page 正文权威字节
+   （index.md / content.json）与 profile → 重建模型 → `save_space`；此路径无降级。
+ 两条路径都跑，结论分开登记，不互相抵销。
 
-产物（默认 `%TEMP%\\p17-acceptance\\`，重跑前清空）：
+产物（默认 `%TEMP%\p17-acceptance\`，重跑前清空）：
 
 ```text
-source/S/…                 判据 Space S 的物理树
-station/target/…           S → T 导入目标
-station/restore/…          T → R 还原（隔离的空源端副本）
-station/package-*/…        导入包（semantics + 权威字节 + 字节对象）
-station/snapshots/*.json   三站快照文档
-station/diffs/*.json       三维差异报告
-p2/<case>/…                反例变体树 + 差异
-p3/<case>/…                故障注入现场、面包屑、恢复后树
-logs/cli-*.json            CLI 回执原文
-report.json / report.md    本次报告（JSON 另抄一份到仓库 docs/）
+source/S/…         判据 Space S 的物理树
+station/target/…      S → T 导入目标
+station/restore/…     T → R 还原（隔离的空源端副本）
+station/package-*/…    导入包（semantics + 权威字节 + 字节对象）
+station/snapshots/*.json  三站快照文档
+station/diffs/*.json    三维差异报告
+p2/<case>/…        反例变体树 + 差异
+p3/<case>/…        故障注入现场、面包屑、恢复后树
+logs/cli-*.json      CLI 回执原文
+report.json / report.md  本次报告（JSON 另抄一份到仓库 docs/）
 ```
 
 用法：
 
 ```powershell
-.venv\\Scripts\\python.exe scripts\\acceptance_p.py
-.venv\\Scripts\\python.exe scripts\\acceptance_p.py --workdir D:\\tmp\\p17 --no-clean
+.venv\Scripts\python.exe scripts\acceptance_p.py
+.venv\Scripts\python.exe scripts\acceptance_p.py --workdir D:\tmp\p17 --no-clean
 ```
 """
 
@@ -189,7 +189,7 @@ class Audit:
         )
 
     def aux(self, cid: str, title: str, ok: bool, expected: Any, actual: Any) -> None:
-        """辅助证据：记录但不计入 pass（初审建议：P1-08 产物存在性不构成验收判据）。"""
+        """辅助证据：记录但不计入 pass。"""
 
         self.items.append(
             {
@@ -857,7 +857,7 @@ def aw(*args: str, timeout: int = 120) -> tuple[int, dict[str, Any], str]:
 
 
 # ---------------------------------------------------------------------------
-# P1：三站往返（目录站）
+#：三站往返（目录站）
 # ---------------------------------------------------------------------------
 
 
@@ -871,7 +871,7 @@ def run_p1(work: Path, audit: Audit, artifacts: dict[str, Any]) -> dict[str, Any
     model = criteria_model()
     write_space(model, source_root, {F_ID: F_BYTES, G_ID: F_BYTES})
 
-    # --- P1-01 源站：直接检查物理存储与基线相符 -------------------------------
+    # ----01 源站：直接检查物理存储与基线相符 -------------------------------
     facts = raw_facts(source_root)
     comparison = compare_facts(facts)
     audit.check(
@@ -911,7 +911,7 @@ def run_p1(work: Path, audit: Audit, artifacts: dict[str, Any]) -> dict[str, Any
         },
     }
 
-    # --- P1-02 CLI 公开面可用性 ------------------------------------------------
+    # ----02 CLI 公开面可用性 ------------------------------------------------
     cli_evidence: dict[str, Any] = {}
     code, receipt, stderr = aw("space", "inspect", str(source_root))
     cli_evidence["space inspect"] = {"code": code, "status": receipt.get("status"), "usable": receipt.get("result", {}).get("usable")}
@@ -943,7 +943,7 @@ def run_p1(work: Path, audit: Audit, artifacts: dict[str, Any]) -> dict[str, Any
     )
     section["cli"] = cli_evidence
 
-    # --- P1-03 源站导出（observed） ------------------------------------------
+    # ----03 源站导出（observed） ------------------------------------------
     source_store_dir = source_root
     doc_s, record_s, result_s, ev_s = export_observed(source_root, source_store_dir, "p1-source")
     write_json(station / "snapshots" / "source.json", doc_s.to_dict())
@@ -964,7 +964,7 @@ def run_p1(work: Path, audit: Audit, artifacts: dict[str, Any]) -> dict[str, Any
         "consistency_reason": ev_s["reason"],
     }
 
-    # --- P1-04 语义包路径：S → T（semantics + CAS 字节 + save_space） ----------
+    # ----04 语义包路径：S → T（semantics + CAS 字节 + save_space） ----------
     semantic_target = station / "target-semantic"
     semantic_target.mkdir(parents=True, exist_ok=True)
     store_s = S.FilesystemStore.open(str(source_store_dir))
@@ -1006,7 +1006,7 @@ def run_p1(work: Path, audit: Audit, artifacts: dict[str, Any]) -> dict[str, Any
     }
     section["diff_samples"]["source-target-semantic"] = diff_ts.to_dict()
 
-    # --- P1-05 权威载荷包路径：S → T2（profile + 正文权威 + 字节） ------------
+    # ----05 权威载荷包路径：S → T2（profile + 正文权威 + 字节） ------------
     package_s = station / "package-s-to-t"
     manifest_s = build_package(doc_s, source_root, store_s, package_s)
     imported_model, import_evidence = import_package(package_s, target_root)
@@ -1045,7 +1045,7 @@ def run_p1(work: Path, audit: Audit, artifacts: dict[str, Any]) -> dict[str, Any
     }
     section["diff_samples"]["source-target"] = diff_st.to_dict()
 
-    # --- P1-06 反向：T → R（还原到隔离的空源端副本） --------------------------
+    # ----06 反向：T → R（还原到隔离的空源端副本） --------------------------
     store_t = S.FilesystemStore.open(str(target_root))
     package_t = station / "package-t-to-r"
     build_package(doc_t, target_root, store_t, package_t)
@@ -1079,7 +1079,7 @@ def run_p1(work: Path, audit: Audit, artifacts: dict[str, Any]) -> dict[str, Any
     section["diff_samples"]["target-restore"] = diff_tr.to_dict()
     section["diff_samples"]["source-restore"] = diff_sr.to_dict()
 
-    # --- P1-07 独立抽取（目标与还原站） ---------------------------------------
+    # ----07 独立抽取（目标与还原站） ---------------------------------------
     facts_t = raw_facts(target_root)
     facts_r = raw_facts(restore_root)
     cmp_t = compare_facts(facts_t)
@@ -1102,7 +1102,7 @@ def run_p1(work: Path, audit: Audit, artifacts: dict[str, Any]) -> dict[str, Any
         },
     }
 
-    # --- P1-08 产物落盘 --------------------------------------------------------
+    # ----08 产物落盘 --------------------------------------------------------
     expected_artifacts = [
         station / "snapshots" / "source.json",
         station / "snapshots" / "target.json",
@@ -1120,7 +1120,7 @@ def run_p1(work: Path, audit: Audit, artifacts: dict[str, Any]) -> dict[str, Any
         [str(path.relative_to(work)) for path in expected_artifacts if path.exists()],
     )
 
-    # --- P1-11 三站语义哈希显式相等（不只靠 diff 字段间接保证） ----------------
+    # ----11 三站语义哈希显式相等（不只靠 diff 字段间接保证） ----------------
     hashes = {
         "source": record_s.semantic_hash,
         "target": record_t.semantic_hash,
@@ -1137,7 +1137,7 @@ def run_p1(work: Path, audit: Audit, artifacts: dict[str, Any]) -> dict[str, Any
     )
     section["hash_chain"] = {"equal": hash_ok, **hashes}
 
-    # --- P1-09 SQLite 站往返（P1.9 补测：目录 → SQLite → 目录） ----------------
+    # ----09 SQLite 站往返（ 补测：目录 → SQLite → 目录） ----------------
     sqlite_dir = station / "sqlite"
     sqlite_db = sqlite_dir / "space.db"
     sqlite_blobs = {F_ID: F_BYTES, G_ID: F_BYTES}
@@ -1230,7 +1230,7 @@ def run_p1(work: Path, audit: Audit, artifacts: dict[str, Any]) -> dict[str, Any
     section["diff_samples"]["source-sqlite"] = diff_s_db.to_dict()
     section["diff_samples"]["sqlite-restore"] = diff_db_r.to_dict()
 
-    # --- P1-10 未覆盖站 --------------------------------------------------------
+    # ----10 未覆盖站 --------------------------------------------------------
     audit.not_covered(
         "P1-10",
         "MongoDB 站往返",
@@ -1260,7 +1260,7 @@ def run_p1(work: Path, audit: Audit, artifacts: dict[str, Any]) -> dict[str, Any
 
 
 # ---------------------------------------------------------------------------
-# P2：反例五项（+ 规程 §2 的「删 F 第一次展示」）
+#：反例五项（+ 规程 §2 的「删 F 第一次展示」）
 # ---------------------------------------------------------------------------
 
 
@@ -1320,7 +1320,7 @@ def run_p2(work: Path, audit: Audit, baseline_doc: Any, blobs: Mapping[str, byte
             audit.failed(case_id, title, error)
             section["cases"][case_id] = {"title": title, "status": "fail", "error": f"{type(error).__name__}: {error}"}
 
-    # --- P2-01 移 B 到 C（C 同时包含与引用 B） --------------------------------
+    # ----01 移 B 到 C（C 同时包含与引用 B） --------------------------------
     def assert_move(result: Any, directory: Path) -> tuple[bool, dict[str, Any], dict[str, Any]]:
         structure = [dict(item) for item in result.structure_diff]
         parent = [item for item in structure if item["kind"] == "parent_changed"]
@@ -1361,7 +1361,7 @@ def run_p2(work: Path, audit: Audit, baseline_doc: Any, blobs: Mapping[str, byte
         assert_move,
     )
 
-    # --- P2-02 删 A 的入口后 B 仍在 ------------------------------------------
+    # ----02 删 A 的入口后 B 仍在 ------------------------------------------
     def assert_remove_entry(result: Any, directory: Path) -> tuple[bool, dict[str, Any], dict[str, Any]]:
         reloaded = B.load_space(str(directory), trusted_window=True).model
         kinds = [item["kind"] for item in result.relation_diff]
@@ -1392,7 +1392,7 @@ def run_p2(work: Path, audit: Audit, baseline_doc: Any, blobs: Mapping[str, byte
         assert_remove_entry,
     )
 
-    # --- P2-03 只改结论 ------------------------------------------------------
+    # ----03 只改结论 ------------------------------------------------------
     def change_conclusion(model: Any) -> Any:
         document = _new_b_document(
             conclusion="结论：不支持",
@@ -1463,7 +1463,7 @@ def run_p2(work: Path, audit: Audit, baseline_doc: Any, blobs: Mapping[str, byte
         assert_content_only("结论：不支持", CONCLUSION),
     )
 
-    # --- P2-04 只改字面文本 --------------------------------------------------
+    # ----04 只改字面文本 --------------------------------------------------
     def change_literal(model: Any) -> Any:
         document = _new_b_document(
             conclusion=CONCLUSION,
@@ -1483,7 +1483,7 @@ def run_p2(work: Path, audit: Audit, baseline_doc: Any, blobs: Mapping[str, byte
         assert_content_only("<model>.tsv.bak", LITERAL),
     )
 
-    # --- P2-05 先后不变的 order 重编号等价 ------------------------------------
+    # ----05 先后不变的 order 重编号等价 ------------------------------------
     def renumber(model: Any) -> Any:
         return _replace_page(
             _replace_page(
@@ -1523,7 +1523,7 @@ def run_p2(work: Path, audit: Audit, baseline_doc: Any, blobs: Mapping[str, byte
         assert_renumber,
     )
 
-    # --- P2-06 颠倒 A、C 次序不等价 ------------------------------------------
+    # ----06 颠倒 A、C 次序不等价 ------------------------------------------
     def swap(model: Any) -> Any:
         return _replace_page(
             _replace_page(model, A_ID, order="000010"),
@@ -1557,7 +1557,7 @@ def run_p2(work: Path, audit: Audit, baseline_doc: Any, blobs: Mapping[str, byte
         assert_swap,
     )
 
-    # --- P2-07 删 old-b：元信息不同 ------------------------------------------
+    # ----07 删 old-b：元信息不同 ------------------------------------------
     def drop_alias(model: Any) -> Any:
         return _replace_page(model, B_ID, aliases=())
 
@@ -1587,7 +1587,7 @@ def run_p2(work: Path, audit: Audit, baseline_doc: Any, blobs: Mapping[str, byte
         assert_alias_drop,
     )
 
-    # --- P2-08 删 F 的第一次展示：不删 F，也不删第二处展示 --------------------
+    # ----08 删 F 的第一次展示：不删 F，也不删第二处展示 --------------------
     def drop_first_display(model: Any) -> Any:
         document = _new_b_document(
             conclusion=CONCLUSION,
@@ -1646,7 +1646,7 @@ def run_p2(work: Path, audit: Audit, baseline_doc: Any, blobs: Mapping[str, byte
 
 
 # ---------------------------------------------------------------------------
-# P3：能力与故障
+#：能力与故障
 # ---------------------------------------------------------------------------
 
 
@@ -1660,7 +1660,7 @@ def run_p3(work: Path, audit: Audit, blobs: Mapping[str, bytes]) -> dict[str, An
     base_model = B.load_space(str(work / "source" / "S"), trusted_window=True).model
     assert base_model is not None
 
-    # --- P3-01 中断：准备后/部分发布后中断 → indeterminate + 面包屑 + 恢复 ----
+    # ----01 中断：准备后/部分发布后中断 → indeterminate + 面包屑 + 恢复 ----
     interruption_dir = root / "interrupt"
     write_space(base_model, interruption_dir, blobs)
     moved_model = _apply(base_model, cmds.MovePage(page_id=B_ID, new_parent_id=C_ID))
@@ -1778,7 +1778,7 @@ def run_p3(work: Path, audit: Audit, blobs: Mapping[str, bytes]) -> dict[str, An
         {
             "case": "P3-01",
             "operation_id": None,
-            "operation_id_note": "目录后端未实现 operation_id / 恢复日志（契约 Adapter §2；P1.3/P1.4 仅面包屑）",
+            "operation_id_note": "目录后端未实现 operation_id / 恢复日志（契约 Adapter §2；仅面包屑）",
             "commit_evidence": {
                 "interrupted_status": None if injected_error is None else injected_error.status,
                 "published_prefix": None if injected_error is None else list(injected_error.published),
@@ -1788,7 +1788,7 @@ def run_p3(work: Path, audit: Audit, blobs: Mapping[str, bytes]) -> dict[str, An
         }
     )
 
-    # --- P3-02 重复操作：同一次写入执行两次 → 幂等（无重复对象/无新页） --------
+    # ----02 重复操作：同一次写入执行两次 → 幂等（无重复对象/无新页） --------
     repeat_dir = root / "repeat"
     write_space(base_model, repeat_dir, blobs)
     doc_first, record_first, _r1, _e1 = export_observed(repeat_dir, repeat_dir, "p3-repeat-first")
@@ -1833,7 +1833,7 @@ def run_p3(work: Path, audit: Audit, blobs: Mapping[str, bytes]) -> dict[str, An
         }
     )
 
-    # --- P3-03 并发写：同一 Space 已有受管写入在途 → 拒绝，现场不变 -----------
+    # ----03 并发写：同一 Space 已有受管写入在途 → 拒绝，现场不变 -----------
     concurrent_dir = root / "concurrent"
     write_space(base_model, concurrent_dir, blobs)
     before_stamp = _stamp(concurrent_dir)
@@ -1884,7 +1884,7 @@ def run_p3(work: Path, audit: Audit, blobs: Mapping[str, bytes]) -> dict[str, An
         }
     )
 
-    # --- P3-04 成环（重解析点回路）：扫描不展开、不递归、仍可用 ----------------
+    # ----04 成环（重解析点回路）：扫描不展开、不递归、仍可用 ----------------
     cycle_dir = root / "cycle"
     write_space(base_model, cycle_dir, blobs)
     link = cycle_dir / "loop"
@@ -1937,7 +1937,7 @@ def run_p3(work: Path, audit: Audit, blobs: Mapping[str, bytes]) -> dict[str, An
             }
         )
 
-    # --- P3-05 不可读文件：占位族码单列；严格写拒绝，不写半套 ------------------
+    # ----05 不可读文件：占位族码单列；严格写拒绝，不写半套 ------------------
     unreadable_dir = root / "unreadable"
     write_space(base_model, unreadable_dir, blobs)
     before_unreadable = _stamp(unreadable_dir)
@@ -2002,7 +2002,7 @@ def run_p3(work: Path, audit: Audit, blobs: Mapping[str, bytes]) -> dict[str, An
         }
     )
 
-    # --- P3-06 修订冲突（条件写）：弱保证后端必须拒绝 --------------------------
+    # ----06 修订冲突（条件写）：弱保证后端必须拒绝 --------------------------
     revision_dir = root / "revision-conflict"
     write_space(base_model, revision_dir, blobs)
     before_revision = _stamp(revision_dir)
@@ -2052,7 +2052,7 @@ def run_p3(work: Path, audit: Audit, blobs: Mapping[str, bytes]) -> dict[str, An
         }
     )
 
-    # --- P3-07 重复身份（手工复制同 ID）：拒绝形成有效快照，不重复创建 ---------
+    # ----07 重复身份（手工复制同 ID）：拒绝形成有效快照，不重复创建 ---------
     duplicate_dir = root / "duplicate-id"
     write_space(base_model, duplicate_dir, blobs)
     page_b_dir = duplicate_dir / _page_meta_dirs(duplicate_dir)[B_ID]["relative"]
@@ -2100,7 +2100,7 @@ def run_p3(work: Path, audit: Audit, blobs: Mapping[str, bytes]) -> dict[str, An
         }
     )
 
-    # --- P3-08 不覆盖第三方现场内容：未登记用户文件 + 人工投影稿 ---------------
+    # ----08 不覆盖第三方现场内容：未登记用户文件 + 人工投影稿 ---------------
     thirdparty_dir = root / "third-party"
     write_space(base_model, thirdparty_dir, blobs)
     extra = thirdparty_dir / _page_meta_dirs(thirdparty_dir)[A_ID]["relative"] / "notes.txt"
@@ -2194,7 +2194,7 @@ def summarize(p1: dict[str, Any], p2: dict[str, Any], p3: dict[str, Any], audit:
 def render_markdown(report: Mapping[str, Any]) -> str:
     summary = report["summary"]
     lines = [
-        "# P1.7 · P 轨验收报告（目录站 + SQLite 站）",
+        "# P 轨验收报告（目录站 + SQLite 站）",
         "",
         f"- 生成时间：{report['generated_at']}",
         f"- 运行目录：`{report['environment']['workdir']}`",
@@ -2271,7 +2271,7 @@ def render_markdown(report: Mapping[str, Any]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="P1.7 P 轨验收（目录站 + SQLite 站）")
+    parser = argparse.ArgumentParser(description="P 轨验收（目录站 + SQLite 站）")
     parser.add_argument(
         "--workdir",
         default=str(Path(os.environ.get("TEMP", ".")) / "p17-acceptance"),
@@ -2311,7 +2311,7 @@ def main(argv: list[str] | None = None) -> int:
 
     report = {
         "schema": "arca-wiki/acceptance-p-track/1",
-        "batch": "P1.7",
+        "batch": "p-acceptance",
         "track": "P",
         "station_scope": ["local-directory", "sqlite"],
         "generated_at": _utc_now(),
@@ -2348,23 +2348,23 @@ def main(argv: list[str] | None = None) -> int:
         "checks": audit.items,
         "summary": {},
         "deviations": [
-            "SQLite 站已补（P1-09）：adapters/sqlite 最小读写 + 目录→SQLite→目录往返；P3 故障注入仍只跑目录站（SQLite 事务边界由 P1.9 单测覆盖）。",
+            "SQLite 站已补：adapters/sqlite 最小读写 + 目录→SQLite→目录往返；P3 故障注入仍只跑目录站（SQLite 事务边界由单测覆盖）。",
             "SQLite 一致性诚实声明：单库事务 = 结构写原子（transaction-atomic）；读取等级 atomic 恒 False，observed 需调用方声明无外部写者（验收用 trusted_window=True），默认 mixed。",
             "SQLite 别名物理住址归一：页别名落 aliases 表，读回统一为 AliasRecord（语义合表相等；与目录站「.wiki/aliases.json vs page.json」的同款归一）。",
-            "SQLite 不落派生索引（P14-14）；CAS/账本/pins 的库内实现在 store/sqlite_impl.py（adapters 与 store 互不 import；共享 DDL 在 arca_wiki/sqlite_schema.py）。",
+            "SQLite 不落派生索引；CAS/账本/pins 的库内实现在 store/sqlite_impl.py（adapters 与 store 互不 import；共享 DDL 在 arca_wiki/sqlite_schema.py）。",
             "SQLite BLOB 上限 100 MiB：超限输入拒绝（object_write_failed），不截断、不写半份；journal_mode=DELETE 保单文件可移植。",
-            "MongoDB 站未覆盖：无声明支持的部署与预算，未排期。P1-10 是 MongoDB not_covered 编号；SQLite 子树快照为 pytest 验收级用例（tests/test_sqlite_subtree.py / test_sqlite_acceptance.py）。",
+            "MongoDB 站未覆盖：无声明支持的部署与预算，未排期。MongoDB 为 not_covered 编号；SQLite 子树快照为 pytest 验收级用例（tests/test_sqlite_subtree.py / test_sqlite_acceptance.py）。",
             "库未实现 import_snapshot（契约 Adapter §3）：导入用公开 API 组合（语义包 / 权威载荷包），验收侧组装包；两条路径分开登记，语义包路径含 plain→rich 预期升级。",
             "目录后端未实现 operation_id / 恢复日志（契约 Adapter §2）：P3 的「操作号/同号异请求/同号续作」判例无法执行，只能以面包屑 + 状态判定作为弱证据。",
             "CLI / actions 层无「声明独占读窗口」入口：aw snapshot create 在开放目录恒为 mixed，不能用于无损证明；本验收用 backend.load_space(trusted_window=True) 声明隔离读窗口。",
             "条件写（expected_revision）不支持：P3 只取得「拒绝判例通过」，不取得强写能力认证（规程 §4）。",
             "别名物理住址归一：导入包把 page.json 的 aliases 优先恢复到 page.json；语义包路径则落在 .wiki/aliases.json（语义层合表，diff 判等）。",
             "注入层级（透明性登记）：P3-01 中断与 P3-05 不可读为**进程内函数级注入**（替换 fsops.publish_staged / fsops.read_guarded），非 OS 级故障；P3-04 成环为 OS 级（mklink /J）。OS 级中断未覆盖；OS 级不可读已由初审 attrib +O 探针证明可行，登记为后续强化项。",
-            "aw snapshot create 的帮助文案与 mixed 行为不一致：登记库侧 backlog（P1.8 前修），本批不改码。",
+            "aw snapshot create 的帮助文案与 mixed 行为不一致：登记库侧 backlog。",
         ],
         "uncovered_p3_judgments": [
             "operation_id 同号同请求返回原回执 / 同号异请求拒绝 / 同号续作（后端无该接口）",
-            "SQLite 站事务边界故障注入（P1.9 单测已覆盖回滚/条件写/外键；P 轨 P3 仍只覆盖目录站）",
+            "SQLite 站事务边界故障注入（单测已覆盖回滚/条件写/外键；P 轨 P3 仍只覆盖目录站）",
             "并发外部写者在读窗口内改动 → mixed（本批目录隔离，未构造外部写者）",
             "OS 级中断注入（本批中断为进程内函数级注入；OS 级故障注入登记为后续强化项）",
         ],

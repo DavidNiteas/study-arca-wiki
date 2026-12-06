@@ -201,7 +201,7 @@ def test_write_window_rejects_foreign_window(tmp_path):
 def test_operation_id_is_reserved_for_p14(tmp_path):
     tracker = _tracker(_space(tmp_path))
     window = tracker.begin_write(operation_id="op-1")
-    assert window.operation_id == "op-1"  # 骨架只透传，恢复日志留 P1.4
+    assert window.operation_id == "op-1"  # 骨架只透传，恢复日志留.4
     tracker.end_write(window, committed=True)
 
 

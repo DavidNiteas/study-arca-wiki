@@ -211,7 +211,7 @@ def test_plain_declared_out_of_subset_syntax_is_reported(tmp_path):
 
 
 def test_legacy_marker_comment_is_exempt_but_other_html_is_not(tmp_path):
-    """P4.5 D（W18）：迁移器 legacy 标记精确豁免，普通 HTML 注释仍报告。"""
+    """ D（W18）：迁移器 legacy 标记精确豁免，普通 HTML 注释仍报告。"""
 
     root = _space(tmp_path)
     fsfix.write_text(

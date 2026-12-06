@@ -1,4 +1,4 @@
-"""P1.10 R3 · Page 级 `generated` 标记（物理 page.json / PageRecord / 快照口径）。"""
+"""Page 级 `generated` 标记（物理 page.json / PageRecord / 快照口径）。"""
 
 from __future__ import annotations
 

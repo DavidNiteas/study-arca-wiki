@@ -342,7 +342,7 @@ def test_title_change_is_metadata_difference_only():
 
 
 def test_content_profile_change_plain_to_rich_is_expected_upgrade():
-    """P2-4：plain→rich 是快照还原的**预期能力升级**，不算元信息差异、不阻断等价。"""
+    """ -4：plain→rich 是快照还原的**预期能力升级**，不算元信息差异、不阻断等价。"""
 
     plain = snapfix.snap(fx.space([fx.page("page_root"), fx.page("page_a", "page_root", content="同一段正文")]))
     rich = snapfix.snap(
@@ -528,7 +528,7 @@ def test_undeclared_native_extension_difference_is_unexpected():
 
 
 def test_declared_extension_change_keeps_diff_equal_and_semantic_hash_identical():
-    """P2-1 的核心：扩展单列后，**已声明**的扩展差异既不改语义哈希、也不阻断等价。"""
+    """扩展单列后，**已声明**的扩展差异既不改语义哈希、也不阻断等价。"""
 
     declaration = (
         {"kind": "native_extension", "detail": "page_a 的飞书扩展在本宿主不可表达", "object_id": "page_a"},
@@ -592,12 +592,12 @@ def test_native_extension_does_not_leak_into_portable_core_digest():
 
 
 # ---------------------------------------------------------------------------
-# P2-2 · 声明判定：精确 object_id / 结构化 pages，不做 detail 子串
+#-2 · 声明判定：精确 object_id / 结构化 pages，不做 detail 子串
 # ---------------------------------------------------------------------------
 
 
 def test_page_a1_declaration_does_not_cover_page_a():
-    """初审场景：`object_id="page_a1"` + detail 含 `page_a1` 不得把 `page_a` 洗成已声明。"""
+    """`object_id="page_a1"` + detail 含 `page_a1` 不得把 `page_a` 洗成已声明。"""
 
     declaration = ({"kind": "native_extension", "detail": "page_a1 的扩展不可表达", "object_id": "page_a1"},)
     a = snapfix.snap(fx.space([fx.page("page_root"), _extension_page("feishu:block-a")]), degradations=declaration)
@@ -618,7 +618,7 @@ def test_structured_pages_declaration_covers_the_listed_pages():
 
 
 # ---------------------------------------------------------------------------
-# P3-2 · spec_version 不一致 → 未证明
+#-2 · spec_version 不一致 → 未证明
 # ---------------------------------------------------------------------------
 
 
@@ -633,12 +633,12 @@ def test_spec_version_mismatch_is_unproven():
 
 
 # ---------------------------------------------------------------------------
-# P2-5 · 报告字段集 == 修订后契约 §4（精确断言）
+#-5 · 报告字段集 == 修订后契约 §4（精确断言）
 # ---------------------------------------------------------------------------
 
 
 def test_report_field_set_matches_revised_contract_section_4():
-    """`wiki-diff/v1` 的字段集必须逐字等于契约 §4 修订后的 JSON 结构（P15-13 / P15-19b）。"""
+    """`wiki-diff/v1` 的字段集必须逐字等于契约 §4 修订后的 JSON 结构。"""
 
     declared = _contract_json_block("## 4. 对账结果")
 
@@ -648,7 +648,7 @@ def test_report_field_set_matches_revised_contract_section_4():
 
 
 def test_snapshot_structure_matches_revised_contract_section_1():
-    """`wiki-snapshot/v2` 的字段集必须逐字等于契约 §1 修订后的 JSON 结构（P15-19）。"""
+    """`wiki-snapshot/v2` 的字段集必须逐字等于契约 §1 修订后的 JSON 结构。"""
 
     declared = _contract_json_block("## 1. Snapshot 结构")
 
@@ -657,7 +657,7 @@ def test_snapshot_structure_matches_revised_contract_section_1():
 
 
 def test_expected_degradations_is_serialized_and_explains_upgrade():
-    """P3-c：plain→rich 往返 `equivalent=true` 但哈希不同时，报告必须给出解释载体。"""
+    """ -c：plain→rich 往返 `equivalent=true` 但哈希不同时，报告必须给出解释载体。"""
 
     from arca_wiki.snapshot import model_from_semantics
 

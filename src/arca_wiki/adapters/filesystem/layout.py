@@ -7,8 +7,8 @@
 ├── .wiki/
 │   ├── space.json          # wiki-space/v2
 │   ├── relations.json      # 独立 Relation 才登记（可省略）
-│   ├── aliases.json        # 独立 AliasRecord（可省略；见偏离 P13-2）
-│   └── catalog.json        # 派生校验缓存（P7.2；可删，全量校验自动重建）
+│   ├── aliases.json        # 独立 AliasRecord
+│   └── catalog.json        # 派生校验缓存
 ├── page.json               # 根 Page 元信息（根目录既是挂载点也是根 Page）
 ├── index.md                # Plain 权威 / Rich 可读投影
 ├── content.json            # Rich 权威（可选）
@@ -30,6 +30,7 @@
 
 写路径不在这里落地（那是 `backend.save_space` 的事），本模块只把模型渲染成
 「逻辑相对路径 → 字节」的字典，方便先暂存后发布（§12.2）。
+
 """
 
 from __future__ import annotations
@@ -65,13 +66,13 @@ FILES_DIR = "files"
 FILES_MANIFEST_NAME = "manifest.json"
 
 #: Rich 页人工稿的归档名：`save_space` 检测到投影漂移时把旧稿原字节挪到这里。
-#: **纯人工存档**：不参与任何校验、不被读回、不被 prune（见偏离 P13-13）。
+#: **纯人工存档**：不参与任何校验、不被读回、不被 prune。
 MANUAL_ARCHIVE_NAME = "index.manual.md"
 
 SPACE_SCHEMA = "wiki-space/v2"
 PAGE_SCHEMA = "wiki-page/v1"
 FILES_SCHEMA = "wiki-files/v1"
-#: `relations.json` / `aliases.json` 的 schema 契约未命名，本实现自定（偏离 P13-3）
+#: `relations.json` / `aliases.json` 的 schema 契约未命名，本实现自定
 RELATIONS_SCHEMA = "wiki-relations/v1"
 ALIASES_SCHEMA = "wiki-aliases/v1"
 
@@ -95,10 +96,11 @@ CANONICAL_SCHEME = "wiki://"
 
 
 def dump_json(data: Any) -> bytes:
-    """规范 JSON 字节：`ensure_ascii=False`、缩进 2、**结尾一个 `\\n`**、绝无 `\\r`。
+    """规范 JSON 字节：`ensure_ascii=False`、缩进 2、**结尾一个 `\n`**、绝无 `\r`。
 
-    必须走字节而不是 `open(..., "w")`：文本模式在 Windows 上会把 `\\n` 翻成 `\\r\\n`，
-    破坏跨平台字节稳定（`tech-deep-dive` 的 P9：产物里 `\\r` 计数必须为 0）。
+        必须走字节而不是 `open(..., "w")`：文本模式在 Windows 上会把 `\n` 翻成 `\r\n`，
+        破坏跨平台字节稳定。
+        
     """
 
     return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
@@ -164,7 +166,7 @@ class PageMeta:
     content_profile: str = DEFAULT_PROFILE
     aliases: tuple[str, ...] = ()
     extras: tuple[str, ...] = ()
-    #: 生成视图标记（P1.10 R3；只在 True 时落盘，保持既有 page.json 字节不变）
+    #: 生成视图标记
     generated: bool = False
 
     def to_dict(self) -> dict[str, Any]:
@@ -246,7 +248,7 @@ class ScanResult:
 
 
 # ---------------------------------------------------------------------------
-# Space 级 .gitignore（P1.4-D-10：文本域进 git、字节域不进）
+# Space 级 .gitignore
 # ---------------------------------------------------------------------------
 
 #: Space 根 `.gitignore` 文件名
@@ -260,15 +262,16 @@ SPACE_GITIGNORE_BYTES = (
     ".wiki/trash/\n"
     "# 受管写入的暂存文件（同卷 os.replace 发布；崩溃后可能残留）\n"
     ".wiki/.stage-*\n"
-    "# 派生校验缓存（P7.2）：含本机 mtime_ns，跨机器无意义；可删，全量校验自动重建\n"
+    "# 派生校验缓存：含本机 mtime_ns，跨机器无意义；可删，全量校验自动重建\n"
     ".wiki/catalog.json\n"
 ).encode("utf-8")
 
 
 def ensure_space_gitignore(root: str) -> str:
-    """Space 建立时落盘 `.gitignore`；**已有文件原样保留，绝不覆盖**（P1.4-D-10）。
+    """Space 建立时落盘 `.gitignore`；**已有文件原样保留，绝不覆盖**。
 
-    返回 `"written"`（新建）或 `"kept"`（既有文件优先于库的默认规则）。
+        返回 `"written"`（新建）或 `"kept"`（既有文件优先于库的默认规则）。
+        
     """
 
     relative = SPACE_GITIGNORE_NAME
@@ -316,10 +319,11 @@ def manual_archive_rel(page_rel: str) -> str:
 def read_bytes_required(root: str, relative: str, *, subject: str = "") -> bytes:
     """读一段**必须可读**的受管字节；不可读 ≠ 不存在，所以单列错误码。
 
-    D7（初审打回）：云占位（`E_OFFLINE_PLACEHOLDER`）、悬空链接、权限不足等
-    `PathGuardError` 必须在**这一层**转成 `StructureError(bytes_unavailable)`，
-    否则一次 OneDrive 占位就让整棵树的 load 崩掉——而契约 §12.3 要求
-    「结构错误或必要字节不可读须单列错误，不能靠一致性等级洗掉」。
+        D7：云占位（`E_OFFLINE_PLACEHOLDER`）、悬空链接、权限不足等
+        `PathGuardError` 必须在**这一层**转成 `StructureError(bytes_unavailable)`，
+        否则一次 OneDrive 占位就让整棵树的 load 崩掉——而契约 §12.3 要求
+        「结构错误或必要字节不可读须单列错误，不能靠一致性等级洗掉」。
+        
     """
 
     try:
@@ -591,7 +595,7 @@ _LEGACY_MARKER_RE = re.compile(r"<!-- legacy:[a-z][a-z0-9_-]*:[A-Za-z0-9._-]+ --
 
 
 def _is_legacy_marker_only(item: Any) -> bool:
-    """P4.5 D（W18）：迁移器写入的 ``<!-- legacy:domain:id -->`` 标记不算声明外语法。
+    """迁移器写入的 ``<!-- legacy:domain:id -->`` 标记不算声明外语法。
 
     精确豁免：只认「整段就是该注释」的 raw HTML（行首整行或行内整段 HTML）；
     其他 HTML 注释/标签仍按 ``degraded_syntax`` 报告。
@@ -1160,12 +1164,13 @@ def render_space(
 ) -> tuple[dict[str, bytes], tuple[Notice, ...]]:
     """模型 → 「逻辑相对路径 → 字节」。不落地（落地是 backend 的暂存/发布）。
 
-    `file_bytes` 为 FileId → 原始字节；缺失的 File 会渲染 manifest 条目但**不写字节**
-    （调用方须先补齐，或由 backend 从既有物理位置回读）。
+        `file_bytes` 为 FileId → 原始字节；缺失的 File 会渲染 manifest 条目但**不写字节**
+        （调用方须先补齐，或由 backend 从既有物理位置回读）。
 
-    `payload_filter(file_id, relative)`（P7.3）：返回 `False` 即「这批字节不嵌进 outputs」。
-    backend 用它做增量写的第一遍——先只渲染文本/清单产物并**问出每个 File 的目标落点**，
-    再只给「需要重写」的 File 补字节。默认 `None` = 全量嵌入（既有行为）。
+        `payload_filter(file_id, relative)`：返回 `False` 即「这批字节不嵌进 outputs」。
+        backend 用它做增量写的第一遍——先只渲染文本/清单产物并**问出每个 File 的目标落点**，
+        再只给「需要重写」的 File 补字节。默认 `None` = 全量嵌入（既有行为）。
+        
     """
 
     paths_map = assign_page_paths(model, page_paths)

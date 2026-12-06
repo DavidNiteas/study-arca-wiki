@@ -1,10 +1,10 @@
-"""架构闸门（P1.2）：core 零 I/O、零物理知识、零上游依赖。
+"""架构闸门：core 零 I/O、零物理知识、零上游依赖。
 
 两条铁律：
 
 1. **依赖方向**：core ← 一切。core 不得 import forge / adapters / store / interop / cli。
 2. **零 I/O**：core 不得 open()、不得 import subprocess/socket/os/io/pathlib 等触碰宿主的模块。
-   `import pathlib` 仅允许出现在 `if TYPE_CHECKING:` 块内（类型注解用）。
+  `import pathlib` 仅允许出现在 `if TYPE_CHECKING:` 块内（类型注解用）。
 
 扫描分五条规则（每条都能单独喂合成源码做反转注入）：
 
@@ -16,7 +16,7 @@
 | 文本黑名单 | `text_offenders` | `open(`、`eval(`、`exec(`、`compile(`、`__import__`、`importlib` |
 | pathlib 守卫 | `pathlib_offenders` | 未被**紧邻** `if TYPE_CHECKING:` 包裹的 pathlib 导入 |
 
-终修轮 C6 修了两处漏网：相对导入（`from ..store import x`）此前被 `node.level == 0` 过滤
+修了两处漏网：相对导入（`from ..store import x`）此前被 `node.level == 0` 过滤
 直接丢弃；`if not TYPE_CHECKING:` 此前被当成守卫放行。
 """
 
@@ -117,7 +117,7 @@ def package_of(filename: str) -> str:
 
 
 def absolute_modules(tree: pyast.Module, filename: str) -> list[str]:
-    """导入语句 → 绝对模块名（相对导入按文件所在包解析，终修轮 C6）。"""
+    """导入语句 → 绝对模块名。"""
 
     package = package_of(filename)
     result: list[str] = []
@@ -191,7 +191,7 @@ def text_offenders(filename: str, source: str) -> list[str]:
 
 
 def is_type_checking_guard(test: pyast.expr) -> bool:
-    """只认紧邻的 `if TYPE_CHECKING:`——`if not TYPE_CHECKING:` 不算守卫（终修轮 C6）。"""
+    """只认紧邻的 `if TYPE_CHECKING:`——`if not TYPE_CHECKING:` 不算守卫。"""
 
     return isinstance(test, pyast.Name) and test.id == "TYPE_CHECKING"
 
@@ -262,7 +262,7 @@ def test_pathlib_only_under_type_checking():
 
 
 # ---------------------------------------------------------------------------
-# 反转注入（终修轮 C6）：合成源码必须被判红
+# 反转注入：合成源码必须被判红
 # ---------------------------------------------------------------------------
 
 IDENTITY_FILE = "src/arca_wiki/core/identity/ids.py"

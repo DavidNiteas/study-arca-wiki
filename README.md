@@ -5,7 +5,7 @@ Study Arca 承载层：Wiki 业务框架语义 + 物理后端 + 内容版本链�
 ```text
 fsops.py   共享内核：四段式路径防护 + 受管写原语（adapters 与 store 共用）
 core/      Space / Page / File / Relation / AST / Snapshot 语义与不变量（零 I/O）
-adapters/  本地目录（默认）· SQLite（P1.9）—— 依赖 core + fsops + sqlite_schema
+adapters/  本地目录（默认）· SQLite —— 依赖 core + fsops + sqlite_schema
 store/     CAS 内容池 + 追加式快照账本 + pins + GC（链基座，后端无关接口）
 snapshot/  规范化语义投影（RFC 8785 JCS）+ 三维对账 diff
 skillpack.py skill 同源：模板渲染 + 命令面摘要 + 注入 / 校验（三道防漂移）

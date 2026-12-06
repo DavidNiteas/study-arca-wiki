@@ -320,7 +320,7 @@ def test_promote_file_cannot_drop_referenced_file():
             model,
             cmds.PromoteFile(file_id=file_id, title="报告", parent_id="page_root", keep_file=False),
         )
-    # 与 RemoveFileFromPage/RemovePage 的引用保护共用同一码（终修轮 C3 统一口径）
+    # 与 RemoveFileFromPage/RemovePage 的引用保护共用同一码
     assert excinfo.value.code == "invalid_tree"
     assert file_id in model.files
 
@@ -517,7 +517,7 @@ def test_commands_keep_space_valid_after_sequence():
 
 
 # ---------------------------------------------------------------------------
-# 终修轮 C1：RemovePage 入边判定（精确解析，不用前缀匹配）
+# RemovePage 入边判定（精确解析，不用前缀匹配）
 # ---------------------------------------------------------------------------
 
 
@@ -557,7 +557,7 @@ def test_remove_page_rejects_self_reference():
 
 
 # ---------------------------------------------------------------------------
-# 终修轮 C2：alias 冲突写入面与 invariants 同口径（Page.aliases 也占名）
+# alias 冲突写入面与 invariants 同口径（Page.aliases 也占名）
 # ---------------------------------------------------------------------------
 
 
@@ -602,7 +602,7 @@ def test_create_page_with_free_alias_is_accepted():
 
 
 # ---------------------------------------------------------------------------
-# 终修轮 C3-P2-3：RemoveFileFromPage + PromoteFile(keep_file=False) 走通
+# RemoveFileFromPage + PromoteFile(keep_file=False) 走通
 # ---------------------------------------------------------------------------
 
 
@@ -651,7 +651,7 @@ def test_promote_file_keep_file_false_removes_file_without_prestep():
 
 
 # ---------------------------------------------------------------------------
-# 终修轮 C3-P2-4：ReorderPages 真正重编号（order 逃生口）
+# ReorderPages 真正重编号（order 逃生口）
 # ---------------------------------------------------------------------------
 
 
@@ -714,7 +714,7 @@ def test_reorder_renumber_keeps_identity_content_and_references():
 
 
 # ---------------------------------------------------------------------------
-# 终修轮 C4：投影产物与用户附件可区分
+# 投影产物与用户附件可区分
 # ---------------------------------------------------------------------------
 
 

@@ -1,11 +1,12 @@
-"""命令动作组合层（P1.6）：把「快照投影」与「链基座」组合成一次快照动作。
+"""命令动作组合层：把「快照投影」与「链基座」组合成一次快照动作。
 
 为什么单列一层，而不是放进 `snapshot/` 包：`snapshot` 只准依赖 `core`（分层铁律，
 见 `tests/test_snapshot_architecture.py`），而快照**动作**必须同时触达
 `adapters`（从工作树读附件字节）与 `store`（CAS + 账本）。CLI 与将来的 MCP 桥 /
-arca 业务层都复用这一份组合，避免命令层各写一遍（P1.6 返修 P3-6）。
+arca 业务层都复用这一份组合，避免命令层各写一遍。
 
 本模块是**动作**层，不含协议（回执/错误码归 cli.py），也不做决策（触发由调用方给）。
+
 """
 
 from __future__ import annotations
@@ -23,11 +24,12 @@ from .store import RecoveryPayload
 def materialize_blobs(store: Any, result: Any, *, file_ids: Any = None) -> dict[str, str]:
     """把工作树里声明的附件字节写入 CAS（幂等），返回 `file_id → 摘要`。
 
-    按清单**声明**校验 sha256：写进去的字节必须与 `FileRecord.sha256` 一致，
-    否则下一次 load 立刻 `file_hash_mismatch`——等于受管写入自己制造损坏。
-    `layout.read_bytes_required` 负责把「不可读」与「不存在」分开报。
+        按清单**声明**校验 sha256：写进去的字节必须与 `FileRecord.sha256` 一致，
+        否则下一次 load 立刻 `file_hash_mismatch`——等于受管写入自己制造损坏。
+        `layout.read_bytes_required` 负责把「不可读」与「不存在」分开报。
 
-    `file_ids` 非空时只写这些文件（子树快照只物化子树内附件；P1.10 R1）。
+        `file_ids` 非空时只写这些文件。
+        
     """
 
     wanted = None if file_ids is None else set(file_ids)

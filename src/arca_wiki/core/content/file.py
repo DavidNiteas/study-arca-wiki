@@ -3,7 +3,7 @@
 校验口径（契约字段表 + 不变量）：
 
 - `file_id` / 必填、命名空间 `file_`；`owner_page_id` 必须指向 Page 命名空间。
-- `sha256`：原始字节 SHA-256，**裸 64 位小写十六进制**（P1.1 裁决：不加 `sha256:` 前缀）。
+- `sha256`：原始字节 SHA-256，**裸 64 位小写十六进制**。
 - `size`：非负整数（bool 不算）。
 - `filename`：显示文件名（非 ID），非空、不含路径分隔符。
 - `media_type`：标准 MIME；未知一律 `application/octet-stream`（不猜）。
@@ -13,6 +13,7 @@
 
 `source_page_id`/`source_revision` 是 `project_page`（契约 §6）要求的生成元数据，
 FileRecord 原字段表未列，作为辅助字段登记（偏离记录 D5）。
+
 """
 
 from __future__ import annotations

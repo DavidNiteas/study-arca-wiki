@@ -1,6 +1,6 @@
 """追加式快照账本（链基座三件套的第一件）—— 语义层，后端无关。
 
-**scope（P1.10 新增）**：一条快照行可带 `scope` 字段，取值 `full`（缺省 = 全 Space）
+**scope**：一条快照行可带 `scope` 字段，取值 `full`（缺省 = 全 Space）
 或 `subtree:<page_id>`（只冻结某 Page 子树）。scope 不参与语义哈希，它是「这份快照
 覆盖了哪棵子树」的登记；链的父指针按 **scope 各自成链**判定（全 Space 链与每个子树
 链互不干扰），`head` 仍指全 Space 链的末条活跃快照（scope=full），子树链用
@@ -17,8 +17,9 @@
    半行/未提交换行由读侧判定并报告（`ledger_half_line` / `ledger_uncommitted_line`），
    写侧在下次追加前**只截掉从未生效的残字节**（完整 JSON 缺换行要人确认，拒绝追加）。
    崩溃语义见 `docs/store-crash-semantics.md`。
-3. **JSONL 文本**：每行一个 JSON 对象，`keys` 排序 + 紧凑分隔 + UTF-8 + `\n`
-   （P13 系列教训：`newline="\n"`，绝不落 CRLF）。行字节本身是审计对象——
+3. **JSONL 文本**：每行一个 JSON 对象，`keys` 排序 + 紧凑分隔 + UTF-8 + `
+`
+   。行字节本身是审计对象——
    `compress.audit_hashes` 存的就是被折叠各行的 sha256。
 
 三种 kind：
@@ -34,8 +35,9 @@ pin       {seq, kind, action:"add"|"remove", target:{kind, id}, reason}
 由 pins 写入面按需调用（可选，见 `store/fs_impl.py`）。
 
 `recovery_payload` 的**形状由 store 钉死**（`snapshot_document` 摘要 + 对象摘要清单）：
-快照文档的语义投影归 P1.5（`snapshot` 模块），store 只存不解释——但它必须知道
+快照文档的语义投影归（`snapshot` 模块），store 只存不解释——但它必须知道
 「这一行引用了池子里的哪些对象」，否则 GC 无从算根。
+
 """
 
 from __future__ import annotations
@@ -94,7 +96,7 @@ _ERROR_ISSUES = frozenset(
 )
 
 #: 可容忍现象（warning）：局部跳过或需人工确认，但不等于链条损坏。
-#: `E_ACTIVE_ORDER_ANOMALY` 自 P1.6 起归 warning（经理裁定：非对齐压缩是**合法历史形态**，
+#: `E_ACTIVE_ORDER_ANOMALY` 自 起归 warning（经理裁定：非对齐压缩是**合法历史形态**，
 #: 顺序异常只是「活跃序列需要按 seq 重排」的诊断描述，不是链条损坏）。
 _WARNING_ISSUES = frozenset(
     {
@@ -117,12 +119,12 @@ E_UNKNOWN_SNAPSHOT = "ledger_unknown_snapshot"
 #: 条件写失败（R2）：调用方给的 `if_match_sha256` 与当前账本字节不符
 E_REVISION_CONFLICT = "revision_conflict"
 
-#: 快照 scope 取值（P1.10 R1）：`full` 或 `subtree:<page_id>`
+#: 快照 scope 取值：`full` 或 `subtree:<page_id>`
 SCOPE_FULL = "full"
 SCOPE_SUBTREE_PREFIX = "subtree:"
 SCOPE_RE = re.compile(r"^(?:full|subtree:[A-Za-z0-9][A-Za-z0-9_.:-]{0,63})$")
 
-#: 快照 ID 形态（账本写侧校验；pins 的 snapshot 目标同款复用，P1.4-D-8）
+#: 快照 ID 形态
 SNAP_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 
 #: 兼容旧私有名（内部使用，对外请用 `SNAP_ID_RE`）
@@ -162,14 +164,15 @@ class LedgerCorrupt(LedgerError):
 class LedgerIssue:
     """一条账本诊断。`line_number` 是 1 基行号（半行取「将是第几行」）。
 
-    `to_violation()` 的 severity 分两档（D-11，P1.6 退出码映射的前置）：
+        `to_violation()` 的 severity 分两档：
 
-    - **warning**：局部可跳过/可容忍的现象——半行、空行、编码错、坏 JSON、坏记录、
-      seq 重复/跳号、压缩无效果、**未提交换行的完整行**（需要人工确认，但不等于损坏）、
-      **活跃序列顺序异常**（非对齐压缩是合法历史形态，P1.6 裁定降 warning）；
-    - **error**：链条完整性被破坏——`chain_broken`、重复快照、压缩区间非法、审计哈希不符。
+        - **warning**：局部可跳过/可容忍的现象——半行、空行、编码错、坏 JSON、坏记录、
+          seq 重复/跳号、压缩无效果、**未提交换行的完整行**（需要人工确认，但不等于损坏）、
+          **活跃序列顺序异常**；
+        - **error**：链条完整性被破坏——`chain_broken`、重复快照、压缩区间非法、审计哈希不符。
 
-    未登记的 code 一律按 error（fail-closed：新诊断在细分前先当阻断）。
+        未登记的 code 一律按 error（fail-closed：新诊断在细分前先当阻断）。
+        
     """
 
     code: str
@@ -407,7 +410,7 @@ def parse_record(payload: Mapping[str, Any]) -> Record:
         allowed = {"seq", "kind", "folds", "folded_into", "audit_hashes"}
     else:
         allowed = {"seq", "kind", "action", "target", "reason"}
-    # `scope` 是 P1.10 的可选增补：老账本缺它 = full（不是坏记录）
+    # `scope` 是可选增补：老账本缺它 = full（不是坏记录）
     required = allowed - {"scope"} if kind == KIND_SNAPSHOT else allowed
     unexpected = set(payload) - allowed
     missing = required - set(payload)
@@ -651,11 +654,11 @@ class ChainView:
     def head(self) -> SnapshotRecord | None:
         """head = **全 Space 链（scope=full）的末条活跃快照**（按 seq；偏离 D-15）。
 
-        非对齐压缩下，账本字面末行可能是 compress 记录、或已被折叠的快照行；
-        只有「活跃链上 seq 最大的全 Space 快照」才是「当前状态」的正确锚点。
-        P1.10 起账本可同时承载子树快照（scope=subtree:<page_id>），它们**不参与**
-        全 Space head 的判定——子树链各自用 `head_of(scope)`。
-        """
+    非对齐压缩下，账本字面末行可能是 compress 记录、或已被折叠的快照行；
+    只有「活跃链上 seq 最大的全 Space 快照」才是「当前状态」的正确锚点。
+     .10 起账本可同时承载子树快照（scope=subtree:<page_id>），它们**不参与**
+    全 Space head 的判定——子树链各自用 `head_of(scope)`。
+    """
 
         return self.head_of(SCOPE_FULL)
 
@@ -689,10 +692,10 @@ class ChainView:
     def walk(self) -> tuple[SnapshotRecord, ...]:
         """活跃链（全部 scope 的活跃快照，按 seq 升序）。
 
-        P1.10 起同一账本可含子树快照，因此 `walk()` 不再等于「全 Space 链」；
-        全 Space 链用 `walk_of(SCOPE_FULL)`。既有调用方（GC/索引）把活跃集合当
-        「账本根」使用，多 scope 一视同仁地保护，语义不变。
-        """
+     .10 起同一账本可含子树快照，因此 `walk()` 不再等于「全 Space 链」；
+    全 Space 链用 `walk_of(SCOPE_FULL)`。既有调用方（GC/索引）把活跃集合当
+    「账本根」使用，多 scope 一视同仁地保护，语义不变。
+    """
 
         return tuple(self.snapshots[snap_id] for snap_id in self.active)
 
@@ -771,7 +774,7 @@ def chain_view(read: LedgerRead) -> ChainView:
                     )
                 )
                 continue
-            # 父指针按 scope 各自成链：全 Space 链与每个子树链互不干扰（P1.10 R1）
+            # 父指针按 scope 各自成链：全 Space 链与每个子树链互不干扰
             previous = previous_by_scope.get(record.scope)
             expected_parent = previous.snap_id if previous else None
             if record.parent != expected_parent:
@@ -967,9 +970,9 @@ def build_snapshot_record(
 ) -> SnapshotRecord:
     """写侧「造一条快照行」的唯一实现（D-7：两个后端共用，杜绝口径漂移）。
 
-    校验顺序即契约：字段形态 → snap_id 未占用 → parent 必须是**同 scope 链**的当前 head
-    （或省略）。P1.10 起 scope 各自成链：全 Space 链的 head 与子树链的 head 互不干扰。
-    """
+  校验顺序即契约：字段形态 → snap_id 未占用 → parent 必须是**同 scope 链**的当前 head
+  （或省略）。 .10 起 scope 各自成链：全 Space 链的 head 与子树链的 head 互不干扰。
+  """
 
     validate_snapshot_write(
         snap_id=snap_id,

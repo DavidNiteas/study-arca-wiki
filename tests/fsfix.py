@@ -1,4 +1,4 @@
-"""P1.3 物理层测试夹具：**直接手写磁盘**，不经过 adapter 的写入面。
+""" 物理层测试夹具：**直接手写磁盘**，不经过 adapter 的写入面。
 
 为什么不用 `save_space` 造夹具：手工编辑类的用例（`test_hand_edits.py`）要证明的正是
 「磁盘上被改成什么样，扫描能否如实报告」。如果夹具本身依赖被测的写入面，一个写入 bug
@@ -7,16 +7,16 @@
 标准树（`make_space`）：
 
 ```text
-<root>/                       page_root   "根"      plain   "根页正文"
+<root>/            page_root  "根"   plain  "根页正文"
 ├── .wiki/space.json / relations.json
 ├── page.json, index.md
-├── alpha/                    page_a      "Alpha"   plain   "A 的正文"
-│   ├── page.json, index.md
-│   ├── files/{manifest.json, report.md}
-│   └── beta/                 page_b      "Beta"    plain   "B 的结论：支持"
-│       └── page.json, index.md
-└── gamma/                    page_c      "Gamma"   rich    引用 page:page_b
-    ├── page.json, index.md, content.json
+├── alpha/          page_a   "Alpha"  plain  "A 的正文"
+│  ├── page.json, index.md
+│  ├── files/{manifest.json, report.md}
+│  └── beta/         page_b   "Beta"  plain  "B 的结论：支持"
+│    └── page.json, index.md
+└── gamma/          page_c   "Gamma"  rich  引用 page:page_b
+  ├── page.json, index.md, content.json
 ```
 
 关系：`rel_nav`（page:page_root → page:page_a，navigation_entry）

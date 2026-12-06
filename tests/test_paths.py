@@ -1,4 +1,4 @@
-"""`arca_wiki/fsops.py`（P1.4 前为 `adapters/filesystem/paths.py`）：四段式路径防护。
+"""`arca_wiki/fsops.py`：四段式路径防护。
 
 用例编号与 `_dev/ark-refoundation/research/tech-deep-dive.md` §3.4 的 F1–F18 **一一对应**
 （F1–F18 = 17 条实测用例 + F18 的「不抄 POSIX」约束），另加 slug 规则与辅助原语。
@@ -497,7 +497,7 @@ def test_f18_no_directory_fsync_in_implementation():
     assert "O_DIRECTORY" not in source
     assert "fsync(" in source  # 只 fsync 文件句柄
     fsync_lines = [line for line in source.splitlines() if "fsync(" in line and not line.strip().startswith("#")]
-    # P1.4 追加了 `append_bytes`：它 fsync 的是**已打开的文件 fd**（`os.fsync(fd)`），
+    # 追加了 `append_bytes`：它 fsync 的是**已打开的文件 fd**（`os.fsync(fd)`），
     # 与 `handle.fileno()` 同类；被禁的是「对目录 fsync」，这条断言继续守住它。
     assert all(
         ("handle.fileno()" in line) or ("os.fsync(fd)" in line)

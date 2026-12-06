@@ -1,4 +1,4 @@
-"""账本语义（P1.4）：追加 / 读取区间 / head / 半行容错 / compress 的 walk 解释。
+"""账本语义：追加 / 读取区间 / head / 半行容错 / compress 的 walk 解释。
 
 语义用例跑 `MemoryLedger`（纯字节，不触目录）；物理落盘（`.wiki/ledger.jsonl`、
 半行修复、CRLF 检查）在 `test_store_fs.py` / `test_store_crash.py`。
@@ -303,7 +303,7 @@ def test_issue_to_violation_carries_line_number(ledger):
 
 
 def test_issue_severity_mapping_splits_tolerable_from_breaking():
-    """D-11 + P1.6：坏行/跳号/顺序异常 = warning；链条断裂/审计不符 = error；未登记 = error。"""
+    """坏行/跳号/顺序异常 = warning；链条断裂/审计不符 = error；未登记 = error。"""
 
     warning_codes = (
         S.E_HALF_LINE,
@@ -313,7 +313,7 @@ def test_issue_severity_mapping_splits_tolerable_from_breaking():
         S.E_SEQ_GAP,
         S.E_SEQ_DUPLICATE,
         S.E_COMPRESS_NO_EFFECT,
-        # P1.6 裁定：非对齐压缩是合法历史形态，顺序异常只是「按 seq 重排」的诊断
+        # 裁定：非对齐压缩是合法历史形态，顺序异常只是「按 seq 重排」的诊断
         S.E_ACTIVE_ORDER_ANOMALY,
     )
     for code in warning_codes:
@@ -472,7 +472,7 @@ def test_compress_non_aligned_range_keeps_active_sorted_and_head_last(ledger):
     assert [record.seq for record in view.walk()] == sorted(record.seq for record in view.walk())
     assert view.head.snap_id == "s6"
     assert [issue.code for issue in view.issues] == ["ledger_active_order_anomaly"]
-    # P1.6：非对齐压缩是合法历史形态 → 顺序异常只报 warning（不阻断、不改退出码）
+    #：非对齐压缩是合法历史形态 → 顺序异常只报 warning（不阻断、不改退出码）
     assert [issue.severity for issue in view.issues] == ["warning"]
 
 

@@ -238,9 +238,9 @@ def _canonical_check(value: Any, path: str) -> None:
 def canonical_json(value: Any) -> str:
     """最小规范化 JSON（键排序 + 紧凑分隔 + UTF-8 字符不转义 + 禁浮点）。
 
-    与 P1.5 的 rfc8785（JCS）对「字符串/整数/布尔/null/数组/对象」输出一致；
-    计划里刻意不出现浮点（`_canonical_check` 硬拒），因此两套规范化的哈希相同——
-    P1.5 落地后可直接换用它而不破已发出的 plan-hash。
+        与 的 rfc8785（JCS）对「字符串/整数/布尔/null/数组/对象」输出一致；
+        计划里刻意不出现浮点（`_canonical_check` 硬拒），因此两套规范化的哈希相同—— 落地后可直接换用它而不破已发出的 plan-hash。
+        
     """
 
     _canonical_check(value, "$")

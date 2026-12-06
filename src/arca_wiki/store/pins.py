@@ -88,7 +88,7 @@ class PinTarget:
                 f"object pin 的 id 必须是 {DIGEST_HEX_LENGTH} 位小写 hex：{self.id!r}"
             )
         if self.kind == TARGET_SNAPSHOT and not is_snap_id(self.id):
-            # P1.4-D-8：快照目标与账本写侧同款形态（`SNAP_ID_RE`），不放过账本永远认不出的 id
+            # 快照目标与账本写侧同款形态（`SNAP_ID_RE`），不放过账本永远认不出的 id
             raise PinsInvalid(
                 f"snapshot pin 的 id 必须是 ≤64 字符、字母数字起头（账本 snap_id 同款）：{self.id!r}"
             )
@@ -227,7 +227,7 @@ class Pins:
 
 
 class PinStore(abc.ABC):
-    """pin 表存储接口（FS = `.wiki/pins.json`；SQLite = 表，P1.9）。"""
+    """pin 表存储接口。"""
 
     schema = PINS_SCHEMA
 

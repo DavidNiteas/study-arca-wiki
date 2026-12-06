@@ -4,19 +4,19 @@
 
 ```text
 SpaceModel ──语义投影──▶ wiki-snapshot/v2（semantics）
-                          │  ├─ pages/files/relations/aliases   ← 参与语义哈希
-                          │  ├─ consistency                    ← 不参与（跨宿主分别报告）
-                          │  └─ coverage / degradations / unresolved ← 不参与（观测证据与诊断）
-                          ▼
-                       tree_hash = SHA256(JCS({space_id,root_page_id,pages,files,relations,aliases}))
-                          ▼
-               arca-wiki/snapshot/v1 信封 {schema, space_id, created_at, parent, trigger,
-                                            semantics, semantic_hash}
-                          ▼  （CAS.put(semantic_bytes(信封))）
-               recovery_payload = {snapshot_document: <信封摘要>, objects: [<blob 摘要>…]}
+             │ ├─ pages/files/relations/aliases  ← 参与语义哈希
+             │ ├─ consistency          ← 不参与（跨宿主分别报告）
+             │ └─ coverage / degradations / unresolved ← 不参与（观测证据与诊断）
+             ▼
+            tree_hash = SHA256(JCS({space_id,root_page_id,pages,files,relations,aliases}))
+             ▼
+        arca-wiki/snapshot/v1 信封 {schema, space_id, created_at, parent, trigger,
+                      semantics, semantic_hash}
+             ▼ （CAS.put(semantic_bytes(信封))）
+        recovery_payload = {snapshot_document: <信封摘要>, objects: [<blob 摘要>…]}
 ```
 
-**信封里没有 `recovery_payload` 字段**（P15-1，经理裁 A）：P14-3 的 `snapshot_document`
+**信封里没有 `recovery_payload` 字段**：快照载荷 `snapshot_document`
 = 「信封在 CAS 里的摘要」，把该摘要写回信封内部就是自指（先算摘要才能写字段，写字段又改变
 摘要）。所以：落盘字节 = 纯信封；`RecoveryPayload` 形状由 `SnapshotDocument.payload` 给出，
 摘要恒等于**读到字节**的哈希，可复核。`SnapshotDocument.as_view()` 给带便利字段的视图。
@@ -32,10 +32,11 @@ Parsed 的临时块号（`b1..bn`）**剔除**（契约 §1「临时块号不入
 承诺语义，保留。
 
 **不参与语义哈希的东西**（契约 §3 明文清单 + 本实现的口径）：
-物理 token / 路径 / mtime / `revision`（P13-4 的 `rev-<hex>` 是派生修订）/ `locations` /
+物理 token / 路径 / mtime / `revision`/ `locations` /
 `locations_note` / `source_page_id` / `source_revision` / `projected` / `created_at` /
 `parent` / `trigger` / `consistency` / `coverage` / `degradations` / `unresolved`。
 字段清单见 `docs/snapshot-semantics.md`。
+
 """
 
 from __future__ import annotations
@@ -79,7 +80,7 @@ SEMANTICS_SCHEMA = "wiki-snapshot/v2"
 #: 契约 §1 的 spec_version 字面值
 SPEC_VERSION = "1"
 
-#: 快照 scope（P1.10 R1）：`full` = 全 Space；`subtree:<page_id>` = 只冻结该 Page 子树
+#: 快照 scope：`full` = 全 Space；`subtree:<page_id>` = 只冻结该 Page 子树
 SCOPE_FULL = "full"
 SCOPE_SUBTREE_PREFIX = "subtree:"
 SCOPE_RE = re.compile(r"^(?:full|subtree:[A-Za-z0-9][A-Za-z0-9_.:-]{0,63})$")
@@ -122,7 +123,7 @@ CONSISTENCY_KINDS: tuple[str, ...] = (CONSISTENCY_ATOMIC, CONSISTENCY_OBSERVED, 
 #: 业务默认触发词（01 §2.4 显式版本法：触发归上游业务，库只记词）
 DEFAULT_TRIGGER = "manual"
 
-#: `semantics.unresolved` 的两种形状（P15-20）：统一用 `kind` 区分，消费方不必猜字段名
+#: `semantics.unresolved` 的两种形状：统一用 `kind` 区分，消费方不必猜字段名
 #:
 #: - `derived_reference`：Plain 派生解析时未解析的逻辑引用
 #:   `{kind, page_id, reference}`（BlockAST §7 的 `unresolved_references`）；
@@ -172,7 +173,7 @@ PAGE_ENTRY_KEYS: tuple[str, ...] = (
     "file_ids",
 )
 
-#: Native Extension 条目字段集（P15-15：**不**进 `tree_hash`，单列 extension_hash）
+#: Native Extension 条目字段集
 #:
 #: - `path`：块在页 AST 里的 JSON-pointer 路径（`/blocks/0/children/1`），保留块序位置；
 #: - `block_id`：Rich 块的稳定锚点 id（Plain 解析所得是临时编号，恒为 `null`）——契约 §3
@@ -382,7 +383,7 @@ def _reference_resolver(model: SpaceModel) -> Any:
             page = model.pages.get(parsed.page_id or "")
             if page is None:
                 return False
-            # P1.6 批首修：rich 页按**权威内容**判锚点（与 validate_space 同口径）。
+            # 批首修：rich 页按**权威内容**判锚点（与 validate_space 同口径）。
             # 旧实现走 content_projection，而 Native Extension 块被剥进 `extensions`，
             # 于是「Plain 正文链接到 rich 扩展块锚点」被误报 unresolved。
             if page.content_profile == PROFILE_RICH and isinstance(page.content, ast.Document):
@@ -418,8 +419,9 @@ def _iter_block_dicts(content: Mapping[str, Any]) -> Any:
 def content_projection(record: PageRecord, model: SpaceModel | None = None) -> ContentProjection:
     """Page → `wiki-content/v1` 规范化 AST（Plain 走派生解析、Rich 直接取权威 AST）。
 
-    Native Extension 块从 Portable Core 中剥出、单列进 `extensions`（P2-1 / P15-15）。
-    `model` 只用于给 Plain 派生解析提供绑定判定（核心引用是否可解析，P15-20）。
+        Native Extension 块从 Portable Core 中剥出、单列进 `extensions`。
+        `model` 只用于给 Plain 派生解析提供绑定判定。
+        
     """
 
     if record.content_profile == PROFILE_RICH:
@@ -496,9 +498,10 @@ def relation_entry(record: RelationRecord) -> dict[str, Any]:
 def alias_entries(model: SpaceModel) -> list[dict[str, Any]]:
     """别名表：独立 `AliasRecord` + Page 自带 `aliases`（按 Space scope 计，D6）合表。
 
-    契约 §1「aliases 按 (scope,alias) 排列，保留类型化目标」——两种物理来源
-    （`.wiki/aliases.json` 与 `page.json.aliases`，P13-2）在语义层合成**一张表**，
-    否则同一「旧名解析」事实会因物理住址不同而被算成两种语义。
+        契约 §1「aliases 按 (scope,alias) 排列，保留类型化目标」——两种物理来源
+        在语义层合成**一张表**，
+        否则同一「旧名解析」事实会因物理住址不同而被算成两种语义。
+        
     """
 
     seen: dict[tuple[str, str, str], None] = {}
@@ -621,11 +624,12 @@ def _require_order(value: Any, page_id: str) -> str:
 def order_ranks(entries: Sequence[Mapping[str, Any]]) -> dict[str, int]:
     """同级组内排名：同一 parent 下按 `(order, page_id)` 升序的名次（契约 §7）。
 
-    **全仓唯一实现**（P3-6）：`document.snapshot_semantics`/`project_semantics` 与
-    `diff._ranks` 都走这里，避免两份排序口径漂移。
+        **全仓唯一实现**：`document.snapshot_semantics`/`project_semantics` 与
+        `diff._ranks` 都走这里，避免两份排序口径漂移。
 
-    `order` 形态非法（整数、None、非六位串）一律 `SnapshotError`（P3-1）：
-    「9」与「10」按字面比会把次序排反，而语义哈希必须反映**可观察先后**。
+        `order` 形态非法（整数、None、非六位串）一律 `SnapshotError`：
+        「9」与「10」按字面比会把次序排反，而语义哈希必须反映**可观察先后**。
+        
     """
 
     groups: dict[Any, list[Mapping[str, Any]]] = {}
@@ -649,9 +653,10 @@ def order_ranks(entries: Sequence[Mapping[str, Any]]) -> dict[str, int]:
 
 
 def _default_coverage() -> dict[str, Any]:
-    """本批的诚实声明：三个维度都请求观察，且没有证实不到的（P15-3）。
+    """本批的诚实声明：三个维度都请求观察，且没有证实不到的。
 
-    `unobserved` 机制（{对象或集合范围, 字段, 原因码}）在 P1.7 互操作才用；现在恒为空。
+        `unobserved` 机制（{对象或集合范围, 字段, 原因码}）在 互操作才用；现在恒为空。
+        
     """
 
     return {"requested": list(DIMENSIONS), "unobserved": []}
@@ -695,13 +700,14 @@ def _normalize_coverage(coverage: Mapping[str, Any] | None) -> dict[str, Any]:
 
 
 def validate_model_for_snapshot(model: SpaceModel) -> tuple[Violation, ...]:
-    """`SpaceModel` 的快照前置校验（P2-3）：结构错误即拒收，未解析引用照实登记。
+    """`SpaceModel` 的快照前置校验：结构错误即拒收，未解析引用照实登记。
 
-    - **error 级** Violation（单根/父悬空/环/不可达/同级 order 冲突/file_ids 悬空/
-      归属不一致/重复 relation_id/同 scope alias 冲突…）→ 抛 `SnapshotError`
-      （`invalid_tree` 语义：不能对一棵自相矛盾的树签发无损凭证）；
-    - **unresolved 级**（Relation 端点、alias 目标指向不存在对象）→ 收集返回，由调用方
-      写进快照 `unresolved`（契约 Adapter §2「不可读不等于不存在」；`diff` 侧一律 unproven）。
+        - **error 级** Violation（单根/父悬空/环/不可达/同级 order 冲突/file_ids 悬空/
+          归属不一致/重复 relation_id/同 scope alias 冲突…）→ 抛 `SnapshotError`
+          （`invalid_tree` 语义：不能对一棵自相矛盾的树签发无损凭证）；
+        - **unresolved 级**（Relation 端点、alias 目标指向不存在对象）→ 收集返回，由调用方
+          写进快照 `unresolved`（契约 Adapter §2「不可读不等于不存在」；`diff` 侧一律 unproven）。
+        
     """
 
     found = validate_space(model)
@@ -725,11 +731,12 @@ def snapshot_semantics(
 ) -> dict[str, Any]:
     """SpaceModel → `wiki-snapshot/v2`（契约 §1 全文字段 + 排序规则）。
 
-    排序：pages 按 page_id 字典序 / files 按 file_id / relations 按 relation_id /
-    aliases 按 (scope, alias, target)。数组顺序是**语义**（对象顺序），不是装饰。
+        排序：pages 按 page_id 字典序 / files 按 file_id / relations 按 relation_id /
+        aliases 按 (scope, alias, target)。数组顺序是**语义**（对象顺序），不是装饰。
 
-    前置：`validate_model_for_snapshot`（结构错误拒收；未解析引用并入 `unresolved`）。
-    扩展（Native Extension）单列进 `extensions`，**不参与** `tree_hash`（P15-15）。
+        前置：`validate_model_for_snapshot`（结构错误拒收；未解析引用并入 `unresolved`）。
+        扩展（Native Extension）单列进 `extensions`，**不参与** `tree_hash`。
+        
     """
 
     for item in validate_model_for_snapshot(model):
@@ -887,10 +894,11 @@ def semantic_hash_of(semantics: Mapping[str, Any]) -> str:
 
 
 def objects_of(semantics: Mapping[str, Any]) -> tuple[str, ...]:
-    """`recovery_payload.objects`：按文件顺序保序去重的字节摘要（P14-3）。
+    """`recovery_payload.objects`：按文件顺序保序去重的字节摘要。
 
-    File 的 `sha256` 就是它字节在 CAS 里的摘要（P13-4 派生修订同源），所以快照动作
-    「内容按 sha256 入池」= 把这些 blob put 进池；账本行只需登记它们让 GC 有根。
+        File 的 `sha256` 就是它字节在 CAS 里的摘要，所以快照动作
+        「内容按 sha256 入池」= 把这些 blob put 进池；账本行只需登记它们让 GC 有根。
+        
     """
 
     seen: dict[str, None] = {}
@@ -910,13 +918,13 @@ def objects_of(semantics: Mapping[str, Any]) -> tuple[str, ...]:
 class SnapshotDocument:
     """一次快照的产物（信封 + 摘要 + 可入账本的恢复载荷）。
 
-    - `document`：**落盘字节**的等价映射（`ENVELOPE_KEYS`，无 `recovery_payload`）；
-    - `document_bytes` / `document_digest`：`semantic_bytes(document)` 及其 SHA-256；
-    - `semantic_hash`：语义投影的 `tree_hash`（与文档自身摘要**分开**，01 §2.5）；
-    - `objects`：blob 摘要清单（保序去重）；
-    - `payload`：P14-3 的 `{snapshot_document, objects}`，可直接喂
-      `ledger.append_snapshot(..., recovery_payload=RecoveryPayload(**payload))`。
-    """
+  - `document`：**落盘字节**的等价映射（`ENVELOPE_KEYS`，无 `recovery_payload`）；
+  - `document_bytes` / `document_digest`：`semantic_bytes(document)` 及其 SHA-256；
+  - `semantic_hash`：语义投影的 `tree_hash`（与文档自身摘要**分开**，01 §2.5）；
+  - `objects`：blob 摘要清单（保序去重）；
+  - `payload`：快照载荷 `{snapshot_document, objects}`，可直接喂
+   `ledger.append_snapshot(..., recovery_payload=RecoveryPayload(**payload))`。
+  """
 
     document: Mapping[str, Any]
     semantic_hash: str
@@ -951,7 +959,7 @@ class SnapshotDocument:
 
     # -- 形状 --------------------------------------------------------------
     def payload(self) -> dict[str, Any]:
-        """P14-3 恢复载荷（键集**精确** `{snapshot_document, objects}`）。"""
+        """恢复载荷（键集**精确** `{snapshot_document, objects}`）。"""
 
         return {"snapshot_document": self.document_digest, "objects": list(self.objects)}
 
@@ -986,7 +994,7 @@ class SnapshotDocument:
             raise SnapshotError(
                 E_SNAPSHOT_SCHEMA, f"快照文档 schema 必须是 {SNAPSHOT_SCHEMA}，实际 {schema!r}"
             )
-        # `scope` 是 P1.10 的可选增补：缺它 = full（老快照照常读）
+        # `scope` 是 .10 的可选增补：缺它 = full（老快照照常读）
         allowed = set(ENVELOPE_KEYS) | {"scope"}
         actual = set(payload)
         if actual != allowed and actual != set(ENVELOPE_KEYS):
@@ -1043,14 +1051,15 @@ def snapshot_document(
 ) -> SnapshotDocument:
     """SpaceModel → 快照文档（契约 §1 + 01 §2.5 的信封）。
 
-    `parent` / `trigger` / `created_at` / `consistency` / `coverage` / 诊断**都不进**
-    `semantic_hash`：链上位置与观测证据不是语义内容（契约 §1 明文）。同一语义在不同时刻
-    打两次快照，`semantic_hash` 相同、`document_digest` 不同——这正是「语义哈希与快照
-    自身哈希分开」的可观察形态。
+        `parent` / `trigger` / `created_at` / `consistency` / `coverage` / 诊断**都不进**
+        `semantic_hash`：链上位置与观测证据不是语义内容（契约 §1 明文）。同一语义在不同时刻
+        打两次快照，`semantic_hash` 相同、`document_digest` 不同——这正是「语义哈希与快照
+        自身哈希分开」的可观察形态。
 
-    `scope`（P1.10 R1）：缺省 `full`（全 Space）。`subtree:<page_id>` 时先收窄为子树模型
-    （见 `subtree_model`），`semantic_hash` 按**子树**计算；信封增写 `scope` 字段
-    （full 省略，保持既有快照字节不变）。
+        `scope`：缺省 `full`（全 Space）。`subtree:<page_id>` 时先收窄为子树模型
+        （见 `subtree_model`），`semantic_hash` 按**子树**计算；信封增写 `scope` 字段
+        （full 省略，保持既有快照字节不变）。
+        
     """
 
     if not isinstance(model, SpaceModel):
@@ -1089,11 +1098,11 @@ def snapshot_document(
 
 
 # ---------------------------------------------------------------------------
-# 语义还原（本批只做「语义可重建」；restore 的 CLI 面归 P1.6）
+# 语义还原（本批只做「语义可重建」；restore 的 CLI 面归）
 # ---------------------------------------------------------------------------
 
 
-#: 还原产物的修订占位值。`revision` 不进语义投影（P13-4 派生修订），还原时给一个
+#: 还原产物的修订占位值。`revision` 不进语义投影，还原时给一个
 #: **非空哨兵**（记录层要求 revision 非空），它不会影响任何哈希或对账结论。
 RESTORED_REVISION = "rev-snapshot"
 
@@ -1173,16 +1182,17 @@ def _insert_extensions(content: Mapping[str, Any], records: Sequence[Mapping[str
 def model_from_semantics(semantics: Mapping[str, Any]) -> SpaceModel:
     """从语义投影重建 `SpaceModel`（**只重建语义**，不碰物理世界）。
 
-    口径（契约 BlockAST §5 + 本批边界）：
+        口径（契约 BlockAST §5 + 本批边界）：
 
-    - 每页正文还原为 `rich-block/v1` + 投影里的 AST；Native Extension 按 `path` 插回原位
-      （payload 从 JCS 文本读回；`fallback` 是展示替身，不重建）。
-    - Plain 页在快照里只有**派生 AST**（正文权威 markdown 不在语义投影内），因此还原后以
-      rich 承载同一 AST——这是**能力升级而非内容损失**，`diff` 按「plain→rich 预期升级」
-      处理（P2-4 / P15-16）：不算元信息差异，也不阻断等价。
-    - `revision` 不进语义投影（P13-4 派生修订），还原时置空串；`locations` 不可重建
-      （宿主物理事实），给 `locations_note` 说明字节须按 `sha256` 从 CAS 物化；
-      `projected` 同理不继承（始终 False，P15-14）。
+        - 每页正文还原为 `rich-block/v1` + 投影里的 AST；Native Extension 按 `path` 插回原位
+          （payload 从 JCS 文本读回；`fallback` 是展示替身，不重建）。
+        - Plain 页在快照里只有**派生 AST**（正文权威 markdown 不在语义投影内），因此还原后以
+          rich 承载同一 AST——这是**能力升级而非内容损失**，`diff` 按「plain→rich 预期升级」
+          处理：不算元信息差异，也不阻断等价。
+        - `revision` 不进语义投影，还原时置空串；`locations` 不可重建
+          （宿主物理事实），给 `locations_note` 说明字节须按 `sha256` 从 CAS 物化；
+          `projected` 同理不继承。
+        
     """
 
     schema = semantics.get("schema")

@@ -217,7 +217,7 @@ def test_save_produces_no_cr_or_stage_residue(tmp_path):
 def test_save_publishes_bytes_before_manifests_before_structure(tmp_path):
     root = _space(tmp_path)
     result = B.load_space(str(root))
-    # P7.3：标准夹具树已是规范字节 → 强制全量发布，才谈得上发布顺序
+    #：标准夹具树已是规范字节 → 强制全量发布，才谈得上发布顺序
     save = B.save_space(result.model, str(root), page_paths=result.page_paths, force=True)
     order = list(save.published)
     assert order.index("alpha/files/report.md") < order.index("alpha/files/manifest.json")
@@ -491,12 +491,12 @@ def test_space_meta_helper_round_trip(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# D1（初审 P1）：写路径防护 bypass —— 越界 locations 必须拒且不留残留
+# D1：写路径防护 bypass —— 越界 locations 必须拒且不留残留
 # ---------------------------------------------------------------------------
 
 
 def _model_with_escaping_location(space, escape_relative: str):
-    """构造一个 locations 指向 Space 之外的模型（初审同款攻击面）。"""
+    """构造一个 locations 指向 Space 之外的模型。"""
 
     result = B.load_space(str(space))
     files = dict(result.model.files)
@@ -581,7 +581,7 @@ def test_d1_failed_save_leaves_no_staging_residue(tmp_path, monkeypatch):
 
     monkeypatch.setattr(P, "publish_staged", exploding)
     with pytest.raises(AdapterRejected):
-        # P7.3：标准夹具树已是规范字节 → 增量写会全部跳过；失败注入要全量发布
+        #：标准夹具树已是规范字节 → 增量写会全部跳过；失败注入要全量发布
         B.save_space(result.model, str(root), page_paths=result.page_paths, force=True)
 
     leftovers = [path for path in tmp_path.rglob("*") if path.name.startswith(".stage-")]
@@ -601,7 +601,7 @@ def test_d1_stage_all_rejects_hostile_output_key(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# D2（初审 P2）：move + prune 必须产出可用树
+# D2：move + prune 必须产出可用树
 # ---------------------------------------------------------------------------
 
 
@@ -685,7 +685,7 @@ def test_d2_prune_never_deletes_directories_it_did_not_empty(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# D3（初审 P2）：blobs 必须按声明校验（sha256 / size）
+# D3：blobs 必须按声明校验（sha256 / size）
 # ---------------------------------------------------------------------------
 
 
@@ -790,7 +790,7 @@ def test_d3_blob_size_mismatch_rejected(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# D4（初审 P2）：Rich 投影漂移 → 人工稿另存，不静默覆盖
+# D4：Rich 投影漂移 → 人工稿另存，不静默覆盖
 # ---------------------------------------------------------------------------
 
 
@@ -859,7 +859,7 @@ def test_n1_real_content_difference_still_reports_drift_and_archives(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# D5（初审 P2）：部分发布失败 = indeterminate，附已发布前缀清单
+# D5：部分发布失败 = indeterminate，附已发布前缀清单
 # ---------------------------------------------------------------------------
 
 
@@ -917,7 +917,7 @@ def test_d5_reload_after_partial_publish_reports_mixed_state(tmp_path, monkeypat
 
 
 # ---------------------------------------------------------------------------
-# D6（初审 P2）：能力声明不得把「计划中」写成「已可用」
+# D6：能力声明不得把「计划中」写成「已可用」
 # ---------------------------------------------------------------------------
 
 def test_d6_readable_split_is_implemented_and_planned_and_disjoint():
@@ -930,7 +930,7 @@ def test_d6_readable_split_is_implemented_and_planned_and_disjoint():
     assert implemented.isdisjoint(planned), "已实现与计划必须互斥"
     assert planned <= declared
     assert declared <= implemented | planned, "契约 §1 的每个读取接口都必须有归属"
-    # P1.6：按 ID 读取族随 CLI 命令面落地 → 如实升级为 implemented
+    #：按 ID 读取族随 CLI 命令面落地 → 如实升级为 implemented
     for name in ("export_snapshot", "get_page", "get_file", "read_content", "list_files"):
         assert name in implemented, name
     # 别名解析仍无入口（解析只走 ID）
@@ -951,7 +951,7 @@ def test_d6_capability_dict_exposes_all_three_layers():
 
 
 # ---------------------------------------------------------------------------
-# D7（初审 P2）：正文字节不可读（云占位）= 单列错误，不崩溃
+# D7：正文字节不可读（云占位）= 单列错误，不崩溃
 # ---------------------------------------------------------------------------
 
 
@@ -981,7 +981,7 @@ def test_d7_cloud_placeholder_body_reports_bytes_unavailable(tmp_path, monkeypat
 
 
 # ---------------------------------------------------------------------------
-# P1.6 前置清偿 · N4：prune 保留目录 → error 级诊断（不是 notice）
+# 前置清偿 · N4：prune 保留目录 → error 级诊断（不是 notice）
 # ---------------------------------------------------------------------------
 
 
@@ -1010,7 +1010,7 @@ def test_n4_prune_dir_with_untracked_entries_is_kept_as_error_diagnosis(tmp_path
 
 
 # ---------------------------------------------------------------------------
-# P1.6 前置清偿 · N8：严格入口遇面包屑即拒（成功 save 清除后放行）
+# 前置清偿 · N8：严格入口遇面包屑即拒（成功 save 清除后放行）
 # ---------------------------------------------------------------------------
 
 
@@ -1054,7 +1054,7 @@ def test_n8_strict_entry_passes_after_successful_save_clears_breadcrumb(tmp_path
 
 
 # ---------------------------------------------------------------------------
-# P1.6 前置清偿 · D-10：Space 建立时 .gitignore 落盘，已有文件不覆盖
+# 前置清偿 · D-10：Space 建立时 .gitignore 落盘，已有文件不覆盖
 # ---------------------------------------------------------------------------
 
 

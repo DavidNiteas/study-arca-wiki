@@ -1,4 +1,4 @@
-"""store 的 SQLite 实现（P1.9）：CAS 对象池 + 追加式账本 + pins。
+"""store 的 SQLite 实现：CAS 对象池 + 追加式账本 + pins。
 
 为什么在 `store/` 而不是 `adapters/sqlite/`：这三个类是 store 接口
 （`CasStore` / `Ledger` / `PinStore`）的实现，而铁律是 **adapters 与 store 互不 import**。
@@ -13,6 +13,7 @@
    一律把 `line_bytes` 拼回 JSONL 交给同一个 `read_ledger`，避免两套读口径。
 3. **半行容错不适用**：每次追加是 `BEGIN IMMEDIATE` 事务，行要么完整提交要么不存在；
    读侧仍保留 `read_ledger` 的诊断能力（防外部工具改表）。
+
 """
 
 from __future__ import annotations
@@ -538,7 +539,7 @@ class SqlitePins(PinStore):
 
 
 class SqliteStore:
-    """`cas` / `ledger` / `pins` 的组合门面；不拥有派生索引（P14-14 不落 SQLite 索引）。"""
+    """`cas` / `ledger` / `pins` 的组合门面；不拥有派生索引。"""
 
     def __init__(self, db_path: str, *, space_id: str | None = None) -> None:
         self.path = os.fspath(db_path)

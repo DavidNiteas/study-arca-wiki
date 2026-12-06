@@ -12,7 +12,7 @@ build/
 # 目录名 = <仓库目录名>.tmpptbt。已在 git 索引里的条目需 git rm 才消失。）
 workingstudy-arca-dev.tmpptbt/
 
-# --- P1.4 store 分层（01 §2.4 三级体系）-------------------------------------
+# --- store 分层（三级体系）-------------------------------------
 # 附件域（对象字节）不进 git：CAS 池与 GC trash 是字节域，链凭证在账本行 + pin。
 .wiki/objects/
 .wiki/trash/

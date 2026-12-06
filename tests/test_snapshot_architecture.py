@@ -1,13 +1,12 @@
-"""架构闸门（P1.5）：snapshot 层的依赖方向与哈希入口唯一性。
+"""架构闸门：snapshot 层的依赖方向与哈希入口唯一性。
 
 铁律：
 
 1. **层级**：`core ← snapshot`。snapshot 只准 import `arca_wiki.core.*` 与纯 stdlib/`rfc8785`；
-   core 的闸门（`test_architecture.py` 的 `FORBIDDEN_LAYERS` 已含 `snapshot`）反向也钉死了。
-2. **store / adapters 不得 import snapshot**：账本只吃**形状**（P14-3 的 dict），不吃模块。
-   否则「store 之上还有 snapshot」和「snapshot 之上还有 store」会同时成立，依赖图变成环。
-3. **哈希入口唯一**：`hashlib.sha256` 只准出现在 `canonical.py`（P14-9 的教训：
-   `json.dumps` + `sha256` 散落即静默漂移）。
+  core 的闸门（`test_architecture.py` 的 `FORBIDDEN_LAYERS` 已含 `snapshot`）反向也钉死了。
+2. **store / adapters 不得 import snapshot**：账本只吃**形状**，不吃模块。
+  否则「store 之上还有 snapshot」和「snapshot 之上还有 store」会同时成立，依赖图变成环。
+3. **哈希入口唯一**：`hashlib.sha256` 只准出现在 `canonical.py`。
 4. **不触碰宿主**：snapshot 是纯语义层，不 open 文件、不开 socket、不 import adapters。
 """
 

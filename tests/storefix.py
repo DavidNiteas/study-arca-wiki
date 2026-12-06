@@ -1,12 +1,12 @@
-"""P1.4 store 测试夹具：**对接口面造状态**，不手改内部结构。
+""" store 测试夹具：**对接口面造状态**，不手改内部结构。
 
-设计原则（与 P1.3 的 `fsfix.py` 同精神）：
+设计原则（与 `fsfix.py` 同精神）：
 
 - 破坏性用例（损坏对象、半行、截断）用**显式命名的注入入口**，不靠 monkeypatch 私有字段；
 - 「崩溃」= 在某个可注入点抛异常，然后**新建一个 store 对象**（模拟进程重启），
-  断言状态可判定（是旧版还是新版，而不是半吊子）；
+ 断言状态可判定（是旧版还是新版，而不是半吊子）；
 - 内存实现（`MemoryCas` / `MemoryLedger` / `MemoryTrash`）只用于**语义**用例；
-  物理用例一律走 `FilesystemStore`。
+ 物理用例一律走 `FilesystemStore`。
 """
 
 from __future__ import annotations

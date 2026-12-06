@@ -1,4 +1,4 @@
-"""校验目录缓存（P7.2）：`.wiki/catalog.json` 的读取、比对、写回。
+"""校验目录缓存：`.wiki/catalog.json` 的读取、比对、写回。
 
 **它是什么**：每个受管文件一行 `{path, size, mtime_ns, sha256, verified_at}`。
 读侧做全量校验时先 `stat` 目标：`(size, mtime_ns)` 与目录一致 → 直接信任目录里的
@@ -17,6 +17,7 @@
 **写入纪律**：`.wiki/catalog.json` 是派生缓存，不是 Space 语义内容；写回是尽力而为
 （失败只影响下一次速度，不影响正确性），且**内容不变就不写**（保持「读不改盘」的可观察
 性质：暖目录上的只读扫描不会触碰任何字节）。
+
 """
 
 from __future__ import annotations

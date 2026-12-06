@@ -1,4 +1,4 @@
-"""P1.8 构建期防漂移：渲染产物 = 模板 × 命令面（改任一，摘要必变）。
+"""构建期防漂移：渲染产物 = 模板 × 命令面（改任一，摘要必变）。
 
 钉三件事：
 
@@ -121,7 +121,7 @@ def test_command_table_covers_every_leaf_command():
     text = _rendered()
     surface = skillpack.command_surface(app)
 
-    assert len(surface) >= 20, "命令面数量异常（P1.6 已有 19 条 + skill 三条）"
+    assert len(surface) >= 20, "命令面数量异常（19 条 + skill 三条）"
     for row in surface:
         assert f"`aw {row['name']}`" in text, row["name"]
     rows = [line for line in text.splitlines() if line.startswith("| `aw ")]

@@ -42,7 +42,7 @@ class PageRecord:
     file_ids: tuple[str, ...] = ()
     aliases: tuple[str, ...] = ()
     revision: str = ""
-    #: 生成视图标记（P1.10 R3）：True = 该页由投影/聚合生成，人改正文属「改生成物」，
+    #: 生成视图标记：True = 该页由投影/聚合生成，人改正文属「改生成物」，
     #: 下一次受管写入会按投影重生成（load 仍如实报告当前字节）。不进语义投影与哈希。
     generated: bool = False
 

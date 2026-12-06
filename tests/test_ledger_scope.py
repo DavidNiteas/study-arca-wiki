@@ -1,4 +1,4 @@
-"""P1.10 R1 · 账本 scope：全 Space 链与子树链各自成链、字节级向后兼容。"""
+""" .10 R1 · 账本 scope：全 Space 链与子树链各自成链、字节级向后兼容。"""
 
 from __future__ import annotations
 

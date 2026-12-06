@@ -1,39 +1,39 @@
 """文件系统内核：四段式路径防护 + 受管写原语（`tech-deep-dive.md` §3.3 实测版的落地）。
 
-**位置说明（P1.4 结构调整）**：本模块原为 `arca_wiki/adapters/filesystem/paths.py`。
-P1.4 的 store 层（CAS 对象池 / 追加式账本 / pins / trash）需要同一套防护，而架构铁律
+**位置说明**：本模块原为 `arca_wiki/adapters/filesystem/paths.py`。 的 store 层（CAS 对象池 / 追加式账本 / pins / trash）需要同一套防护，而架构铁律
 禁止 `store` import `adapters`、也禁止 `adapters` import `store`——唯一能让两侧共用
 且不破坏依赖方向的位置是 **core 之上的共享内核** `arca_wiki/fsops.py`。
 依赖方向：`core`（零 I/O）← `fsops`（宿主原语 + 防护）← `adapters` / `store`。
-登记见 `docs/deviations-core.md` P14-1。
+登记见库内偏离登记。
 
 为什么不是一句 `is_relative_to(root.resolve())`：实测（本机 Win11，`LongPathsEnabled=0`）
 显示那条老写法覆盖 junction/symlink/`..`/绝对路径/UNC，但**漏硬链接、漏 TOCTOU、
 误杀长路径、放行 `nul`/尾点/尾空格**。本模块把防护拆成四段，每段单独可测：
 
 1. **逻辑路径语法校验**（`logical_parts`）：相对路径、无 `..`、无非法字符、无尾点尾空格、
-   无保留设备名、段长 ≤ 80 字节。
+  无保留设备名、段长 ≤ 80 字节。
 2. **逐组件物理审计**（`resolve_inside`）：每个中间组件 `lstat` 后检查重解析点
-   （junction/symlink，用 `st_reparse_tag` 而不是 `os.path.islink`——实测 junction 的
-   `islink` 是 `False`）；外部链接拒绝，内部链接告警，末段是链接一律拒绝。
+  （junction/symlink，用 `st_reparse_tag` 而不是 `os.path.islink`——实测 junction 的
+  `islink` 是 `False`）；外部链接拒绝，内部链接告警，末段是链接一律拒绝。
 3. **身份复核**（`read_guarded` / `write_guarded`）：打开前后比对 `(st_ino, st_dev)`，
-   读写都从**已复核的句柄**走；硬链接在写路径上拒绝、读路径上只告警。
+  读写都从**已复核的句柄**走；硬链接在写路径上拒绝、读路径上只告警。
 4. **发布纪律**（`stage_bytes` + `publish_staged`）：暂存文件必须与目标**同卷**
-   （跨卷 `os.replace` 实测 `errno=18 / winerror=17`），Windows 不 `fsync` 目录
-   （打不开目录句柄，实测 `PermissionError`）。
+  （跨卷 `os.replace` 实测 `errno=18 / winerror=17`），Windows 不 `fsync` 目录
+  （打不开目录句柄，实测 `PermissionError`）。
 
 TOCTOU 的**残余窗口**（如实写在这里，不假装没有）：
 
 - `resolve_inside` 的逐组件审计与随后的 `open()` 之间仍有窗口：攻击者可以在这一刻把
-  某段换成指向根外的链接。`read_guarded` 用 `fstat(fd)` 复核 `(st_ino, st_dev)` 挡住
-  「换了另一个文件」的情形，因此**读到的字节一定来自被复核的 inode**；但无法阻止
-  攻击者对同一个 inode 在读取过程中写入（这需要卷级快照或共享锁，本层不声明）。
+ 某段换成指向根外的链接。`read_guarded` 用 `fstat(fd)` 复核 `(st_ino, st_dev)` 挡住
+ 「换了另一个文件」的情形，因此**读到的字节一定来自被复核的 inode**；但无法阻止
+ 攻击者对同一个 inode 在读取过程中写入（这需要卷级快照或共享锁，本层不声明）。
 - 写路径的残余窗口更小：所有写入都走「同目录暂存 → `os.replace`」，`os.replace` 不跟随
-  目标位置的重解析点（实测 junction 目标 `PermissionError`），所以「替换到链接后面」不成立；
-  但暂存文件本身被替换成硬链接的情形仍只能靠 `st_nlink` 检查发现。
+ 目标位置的重解析点（实测 junction 目标 `PermissionError`），所以「替换到链接后面」不成立；
+ 但暂存文件本身被替换成硬链接的情形仍只能靠 `st_nlink` 检查发现。
 
 命名对齐：任务书写作 `_inside(path, root)`，本模块主实现叫 `resolve_inside(root, value)`
 （与 tech-deep-dive 的实测代码同参序），`_inside` 是等价的薄包装（参数序为 `(path, root)`）。
+
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ from dataclasses import dataclass
 from typing import BinaryIO, Iterable, Sequence
 
 # ---------------------------------------------------------------------------
-# 错误码（与 tech-deep-dive §3.3.6 的建议码表一致，P1.6 映射为 forge 错误码）
+# 错误码（映射为 forge 错误码）
 # ---------------------------------------------------------------------------
 
 E_PATH_INVALID = "E_PATH_INVALID"
@@ -480,19 +480,19 @@ _STAT = os.stat
 def stat_guarded(
     root: str, value: str, *, dir_cache: dict[str, str] | None = None
 ) -> os.stat_result | None:
-    """只取**状态**（不读字节）的防护查询：P7.2 校验目录缓存的比较底座。
+    """只取**状态**（不读字节）的防护查询： 校验目录缓存的比较底座。
 
-    与 :func:`read_guarded` 的差别只在「不需要打开文件」：逐组件 `os.stat` +
-    重解析点拒绝 + 云占位拒绝，末段允许不存在（返回 `None`）。
+  与 :func:`read_guarded` 的差别只在「不需要打开文件」：逐组件 `os.stat` +
+  重解析点拒绝 + 云占位拒绝，末段允许不存在（返回 `None`）。
 
-    性能边界（为什么单独一个函数）：`resolve_inside` 每个组件都做一次
-    `_real()`（`getfinalpathname`），829MB Space 上实测 11156 次、占 load 的 ~0.6s。
-    这里对普通目录/文件**免去 realpath**；一旦遇到任何重解析点就退回完整防护
-    （`resolve_inside`），所以安全语义不打折，只是「无链接树」的快路径。
+  性能边界（为什么单独一个函数）：`resolve_inside` 每个组件都做一次
+  `_real()`（`getfinalpathname`），829MB Space 上实测 11156 次、占 load 的 ~0.6s。
+  这里对普通目录/文件**免去 realpath**；一旦遇到任何重解析点就退回完整防护
+  （`resolve_inside`），所以安全语义不打折，只是「无链接树」的快路径。
 
-    `dir_cache`：同一次遍历内复用已审计过的父目录（逻辑相对路径 → 物理 API 路径）。
-    调用方负责只在一棵树的一次扫描内复用它（目录被换成链接后缓存就旧了）。
-    """
+  `dir_cache`：同一次遍历内复用已审计过的父目录（逻辑相对路径 → 物理 API 路径）。
+  调用方负责只在一棵树的一次扫描内复用它（目录被换成链接后缓存就旧了）。
+  """
 
     parts = logical_parts(value)
     root_raw = strip_long_prefix(root)
@@ -608,14 +608,15 @@ def write_guarded(
 ) -> GuardedPath:
     """写入一个**已存在或待新建**的文件：暂存 → 同卷 `os.replace` 发布。
 
-    `if_match_sha256`（P1.10 R2 条件写）：写入前先复核目标**当前**字节的 sha256，
-    与期望不一致即以 `revision_conflict` 拒绝（一个字节都不写）。两种期望值：
+        `if_match_sha256`：写入前先复核目标**当前**字节的 sha256，
+        与期望不一致即以 `revision_conflict` 拒绝（一个字节都不写）。两种期望值：
 
-    - 64 位小写 hex：要求目标存在且摘要相等；
-    - `MATCH_ABSENT`（`"absent"`）：要求目标**不存在**（归档切片的「只创建一次」语义）。
+        - 64 位小写 hex：要求目标存在且摘要相等；
+        - `MATCH_ABSENT`（`"absent"`）：要求目标**不存在**（归档切片的「只创建一次」语义）。
 
-    残余窗口（如实声明）：摘要复核与 `os.replace` 之间仍有极短间隔；本层的条件是
-    「单写者前提下可用的乐观锁」，不是跨进程互斥（与 fsops 其余部分的 TOCTOU 口径一致）。
+        残余窗口（如实声明）：摘要复核与 `os.replace` 之间仍有极短间隔；本层的条件是
+        「单写者前提下可用的乐观锁」，不是跨进程互斥（与 fsops 其余部分的 TOCTOU 口径一致）。
+        
     """
 
     if if_match_sha256 is not None:
@@ -875,7 +876,7 @@ def iter_children(path: str) -> Sequence[os.DirEntry]:
 
 
 # ---------------------------------------------------------------------------
-# P1.4 追加：store 需要的宿主原语（账本追加 / 尾修复 / trash 流转 / 目录原语）
+# 追加：store 需要的宿主原语（账本追加 / 尾修复 / trash 流转 / 目录原语）
 #
 # 这些**不是**路径防护的一部分，只是「受管层唯一的宿主入口」——store 不直接 import os
 # 也能完成追加、截尾、删文件。所有函数都走 `to_api_path`（长路径 `\\?\`）。

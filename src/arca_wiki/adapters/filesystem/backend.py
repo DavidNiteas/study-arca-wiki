@@ -6,8 +6,8 @@
    `atomic`（要卷快照），也给不出条件写（要证明没有外部写者）。
 2. **读取**（`load_space`）：整棵树 → `SpaceModel` + 诊断/报告。手工编辑不是操作日志，
    所以这里只按身份比较**当前状态**；有基线时才额外报「移动/缺失」。
-3. **写入**（`save_space`）：全量物化。P1.3 只落 §12.2 的骨架——独占写窗口检测、
-   暂存-发布两阶段、同卷校验；`operation_id`/恢复日志留 P1.4 与 store 结合时升级。
+3. **写入**（`save_space`）：全量物化。当前只落 §12.2 的骨架——独占写窗口检测、
+   暂存-发布两阶段、同卷校验；`operation_id`/恢复日志留 与 store 结合时升级。
 
 **不做的事**（越界即违约）：
 
@@ -16,6 +16,7 @@
 - 不把「扫描不到」当删除：缺失只报告 + 列出入向引用，不传播删除（第 5 行）。
 - 不按大小/同名/同哈希猜 FileId：manifest 没登记的字节就是未登记（第 4 行）。
 - 不静默丢弃声明外语法：`convert_markdown` 的 degradations 全部进 notices。
+
 """
 
 from __future__ import annotations
@@ -83,7 +84,7 @@ READABLE_IMPLEMENTED: tuple[str, ...] = (
     "load_space",
     "resolve_link",
     "space_meta_of",
-    # P1.6：命令层把「整树读取」拆成按 ID 的单项入口（page get / read / file list…），
+    # 命令层把「整树读取」拆成按 ID 的单项入口（page get / read / file list…），
     # 这些能力由同一份 load_space 事实支撑，故在此如实升级为已实现。
     "get_page",
     "read_content",
@@ -95,12 +96,12 @@ READABLE_IMPLEMENTED: tuple[str, ...] = (
     "export_snapshot",
 )
 
-#: 声明了接口但**尚未实现**的（P1.6 命令层接线后再挪进 implemented）。
+#: 声明了接口但**尚未实现**的。
 READABLE_PLANNED: tuple[str, ...] = (
     "resolve_alias",
 )
 
-#: 写入面（契约 §10 的逻辑操作；P1.3 只落全量物化，逐条命令在 P1.4 与 store 结合时开放）
+#: 写入面
 LOGICAL_WRITE_OPS: tuple[str, ...] = (
     "create_page",
     "move_page",
@@ -186,12 +187,11 @@ class AdapterCapability:
 
 
 def inspect(space_ref: str) -> AdapterCapability:
-    """声明本后端在**这个卷/这个目录**上的实际能力（不夸大）。
-
-    P1.6-P3-7：`usable` 与 `verify` 同口径——`space.json` 里的 `space_id` 必须过
+    """声明本后端在**这个卷/这个目录**上的实际能力（不夸大）。- -7：`usable` 与 `verify` 同口径——`space.json` 里的 `space_id` 必须过
     `core.identity.ids` 校验（命名空间前缀 + 安全字符集）。非法 id 不算可用，
     诊断码 `invalid_space_id` 写进 `notes`（`space inspect` 依此报 `invalid`）。
-    """
+    
+  """
 
     root = fsops.strip_long_prefix(str(space_ref))
     exists = os.path.isdir(fsops.to_api_path(root))
@@ -241,12 +241,12 @@ def inspect(space_ref: str) -> AdapterCapability:
             "atomic 不支持：需要单时刻只读卷快照（VSS/LVM/只读挂载）",
             "observed 有条件：调用方声明独占读窗口后仍需指纹未变 + 无受管写入",
             "open 目录默认等级 mixed：两轮哈希一致也不能排除中途改动再还原（契约 §12.3）",
-            "逐文件校验默认走 .wiki/catalog.json 的 stat 命中（P7.2）：命中=当时算过的 sha256，"
+            "逐文件校验默认走 .wiki/catalog.json 的 stat 命中：命中=当时算过的 sha256，"
             "不是无损证明（mtime 可伪造）；--deep / SA_DEEP_VERIFY=1 强制全量重哈希",
             "条件写（expected_space_revision）不支持：无法证明没有外部写者 → capability_unsupported",
             "readable 是契约 §1 的接口面；readable_implemented / readable_planned 才是实际可用性",
             "Plain 页的块锚点不承诺跨编辑稳定（core 契约 §1），Rich 页的 block.id 才是持久锚点",
-            "P1.3 只开放全量物化写入；逐命令 apply 与 operation_id/恢复日志在 P1.4 落地",
+            "当前只开放全量物化写入；逐命令 apply 与 operation_id/恢复日志后续落地",
             "云占位文件（OneDrive 等）读取前拒绝，不隐式触发下载",
             "Windows 不 fsync 目录（打不开目录句柄），崩溃语义依赖 NTFS 元数据日志",
             "部分发布失败按 indeterminate 语义回报（write_indeterminate + 已发布前缀清单），"
@@ -297,19 +297,20 @@ def load_space(
 ) -> LoadResult:
     """扫描整棵树 → `LoadResult`。**默认只读**（契约 §12.1：「扫描默认只读」）。
 
-    `verify_files`（P7.1）：`False` 跳过逐文件回读，`FileRecord.sha256/size` 取 manifest 声明。
+        `verify_files`：`False` 跳过逐文件回读，`FileRecord.sha256/size` 取 manifest 声明。
 
-    `deep`（P7.2）：强制逐文件重哈希，**忽略** stat 目录缓存（`--deep` /
-    `SA_DEEP_VERIFY=1` 的落地端）。本次结果标 `file_verify.mode = full`。
+        `deep`：强制逐文件重哈希，**忽略** stat 目录缓存（`--deep` /
+        `SA_DEEP_VERIFY=1` 的落地端）。本次结果标 `file_verify.mode = full`。
 
-    `catalog_write`（P7.2）：本轮结束后把校验结果写回 `.wiki/catalog.json`（**默认关**——
-    保持「扫描默认只读」这条契约字面成立）。产品层（arca）在自己的读路径上传 `True`；
-    目录内容不变时不会写盘（暖目录上的只读扫描仍然一个字节都不改）。
+        `catalog_write`：本轮结束后把校验结果写回 `.wiki/catalog.json`（**默认关**——
+        保持「扫描默认只读」这条契约字面成立）。产品层（arca）在自己的读路径上传 `True`；
+        目录内容不变时不会写盘（暖目录上的只读扫描仍然一个字节都不改）。
 
-    1.0.1：`verify_files=True` 时还把页面正文的逻辑摘要与 `.wiki/page-baseline.json`
-    比对，结果进 `LoadResult.page_verify` 与 `page_body_drift` 等 notices。基线是**期望
-    声明**（只由 `save_space` 背书），本函数**永远不写它**——读路径不能把自己的观测
-    升格成预期，否则「读一次就把篡改吸收掉」。`deep` 不改变本项结论（正文本来就全读）。
+        1.0.1：`verify_files=True` 时还把页面正文的逻辑摘要与 `.wiki/page-baseline.json`
+        比对，结果进 `LoadResult.page_verify` 与 `page_body_drift` 等 notices。基线是**期望
+        声明**（只由 `save_space` 背书），本函数**永远不写它**——读路径不能把自己的观测
+        升格成预期，否则「读一次就把篡改吸收掉」。`deep` 不改变本项结论（正文本来就全读）。
+        
     """
 
     space_ref = fsops.strip_long_prefix(str(root))
@@ -350,7 +351,7 @@ def load_space(
             "hashed": 0,
             "catalog": "unused",
             "hash_at": {"oldest": None, "newest": None},
-            "note": "只读视图跳过逐文件回读（P7.1 读侧降档）",
+            "note": "只读视图跳过逐文件回读（读侧降档）",
             "deep": deep,
         }
 
@@ -373,11 +374,10 @@ def load_space(
 
 
 def load_space_model(root: str, **kwargs: Any) -> Any:
-    """`load_space` 的严格版：不可用 / 上次受管写入未闭合就拒绝，否则返回模型。
-
-    P1.6-N8 裁定：严格入口的语义是「我保证拿到的模型没有未完成发布」——
-    `.wiki/.incomplete-publish.json` 在场即拒（回执码 `invalid_tree`，**indeterminate**
-    语义：磁盘可能是混合态，不能按号重试）。成功的一次 `save_space` 会清掉面包屑。
+    """`load_space` 的严格版：不可用 / 上次受管写入未闭合就拒绝，否则返回模型。-N8 裁定：严格入口的语义是「我保证拿到的模型没有未完成发布」——
+        `.wiki/.incomplete-publish.json` 在场即拒（回执码 `invalid_tree`，**indeterminate**
+        语义：磁盘可能是混合态，不能按号重试）。成功的一次 `save_space` 会清掉面包屑。
+        
     """
 
     space_ref = fsops.strip_long_prefix(str(root))
@@ -404,7 +404,7 @@ def load_space_model(root: str, **kwargs: Any) -> Any:
 
 
 # ---------------------------------------------------------------------------
-# 按类型检索（P1.10 R4）
+# 按类型检索
 # ---------------------------------------------------------------------------
 
 #: 「按 schema 找卡」时视为 JSON 载体的 media_type（`+json` 后缀另按形态判）
@@ -799,11 +799,10 @@ def _build_file_records(
     touched: set[str] | None = None,
     dir_cache: dict[str, str] | None = None,
 ) -> list[FileRecord]:
-    """manifest 声明 vs 实际字节：不一致就报告，**不按大小/同名/同哈希推断 FileId**。
-
-    P7.2：`use_catalog`（verify 且非 deep）时先 `stat`——`(size, mtime_ns)` 与目录一致
-    就信任目录里的 sha256（计数 `hits`）；否则读字节重算并记回目录（计数 `hashed`）。
-    `--deep` 传 `use_catalog=False`：全部重算，但仍刷新目录（修复过期条目）。
+    """manifest 声明 vs 实际字节：不一致就报告，**不按大小/同名/同哈希推断 FileId**。：`use_catalog`（verify 且非 deep）时先 `stat`——`(size, mtime_ns)` 与目录一致
+        就信任目录里的 sha256（计数 `hits`）；否则读字节重算并记回目录（计数 `hashed`）。
+        `--deep` 传 `use_catalog=False`：全部重算，但仍刷新目录（修复过期条目）。
+        
     """
 
     built: list[FileRecord] = []
@@ -1105,7 +1104,7 @@ def _compare_with_baseline(
 
 
 # ---------------------------------------------------------------------------
-# 写入（P1.3：全量物化 + 暂存-发布两阶段骨架）
+# 写入
 # ---------------------------------------------------------------------------
 
 
@@ -1125,14 +1124,14 @@ def save_space(
     """把模型物化到目录（§12.2 骨架：独占窗口 → 暂存 → 逐项发布 → 校后像）。
 
     - `expected_revision` 非空即拒绝：本地开放目录给不出条件写保证（契约 §12.2）。
-    - `expected_sha256`（P1.10 R2 文件级条件写）：`{空间相对路径: 期望 sha256}`，写入前
-      逐个复核**当前**字节；不符（含「要求 absent 却存在」）即 `revision_conflict`，
-      一个字节都不发布。这是单写者乐观锁（不是整树 CAS）——`expected_revision` 的
-      「无法证明没有外部写者」结论仍然成立。
+    - `expected_sha256`：`{空间相对路径: 期望 sha256}`，写入前
+     逐个复核**当前**字节；不符（含「要求 absent 却存在」）即 `revision_conflict`，
+     一个字节都不发布。这是单写者乐观锁（不是整树 CAS）——`expected_revision` 的
+     「无法证明没有外部写者」结论仍然成立。
     - `blobs`：FileId → 字节；缺的从既有物理位置回读，仍缺则拒绝（不写半套）。
     - `prune=False`（默认）：磁盘上多余的受管产物只报告不删除（「扫描不到 ≠ 删除」）。
 
-    **P7.3 增量写**：只暂存/发布/回读的产物 = 字节真的变了的那些。判定顺序是
+    ** 增量写**：只暂存/发布/回读的产物 = 字节真的变了的那些。判定顺序是
 
     1. `.wiki/catalog.json` 的 `stat + sha256` 同时命中 → 跳过（不读字节）；
     2. 否则读盘逐字节比较 → 相同跳过、不同才写；
@@ -1147,7 +1146,8 @@ def save_space(
     这是页面正文的**期望声明**，与 catalog 的观测缓存不同：手改过的正文在此被显式接受为
     新基线（回执 `drifted_before` 给出吞下的页数），下一次 load 才能检出新的偏离。
     基线写失败不改变本次写入结果（`status=failed`，下一次受管写重试）。
-    """
+    
+  """
 
     if expected_revision is not None:
         raise AdapterRejected(
@@ -1259,7 +1259,7 @@ def save_space(
         selected[relative] = expected
 
     _ensure_root(space_ref)
-    layout.ensure_space_gitignore(space_ref)  # P1.4-D-10：Space 建立时落盘；既有文件不覆盖
+    layout.ensure_space_gitignore(space_ref)  # Space 建立时落盘；既有文件不覆盖
 
     window = tracker.begin_write()
     removed: list[str] = []
@@ -1399,7 +1399,7 @@ def _write_publish_breadcrumb(space_ref: str, relative: str, published: Sequence
             "failed_at": relative,
             "published": list(published),
             "note": "上一次受管写入中途失败：已发布的条目可能已生效，请重新 load 判定实际状态；"
-            "本文件不是恢复日志，不提供幂等或回滚保证（P1.4 由 operation_id 取代）",
+            "本文件不是恢复日志，不提供幂等或回滚保证（operation_id 取代）",
         }
     )
     try:
@@ -1426,8 +1426,9 @@ def _read_publish_breadcrumb(space_ref: str) -> dict[str, Any] | None:
 def _breadcrumb_notices(space_ref: str) -> list[Notice]:
     """上一次受管写入没闭合 → 报告混合态（**只报告，不自动修复**）。
 
-    D5（初审打回）：部分发布失败时物理事实就是「混合态」，靠回执信息诚实（indeterminate
-    + 已发布前缀清单）+ 这一次 load 的显式报告，而不是假装 rejected 或悄悄重放。
+        D5：部分发布失败时物理事实就是「混合态」，靠回执信息诚实（indeterminate
+        + 已发布前缀清单）+ 这一次 load 的显式报告，而不是假装 rejected 或悄悄重放。
+        
     """
 
     data = _read_publish_breadcrumb(space_ref)
@@ -1534,12 +1535,11 @@ def _resolve_blobs(
 ) -> tuple[dict[str, bytes], dict[str, str]]:
     """补齐 File 字节并**按声明校验**：显式给 > 既有物理位置回读 > 拒绝（不留半套）。
 
-    D3（初审打回）：`blobs` 是调用方给的字节，必须与 `FileRecord.sha256`/`size` 一致——
-    否则「写进去的字节」与「清单声明的身份」对不上，下一次 load 立刻 `file_hash_mismatch`，
-    等于受管写入自己制造损坏。校验发生在**任何写入之前**。
-
-    P7.3：`only` 非空时只解析这些 FileId（增量写只给「需要写」的取字节；其余不读）。
-    返回值第二项 `origins`：`file_id → 读到的既有相对路径`（来自 `blobs` 的记空串）。
+        D3：`blobs` 是调用方给的字节，必须与 `FileRecord.sha256`/`size` 一致——
+        否则「写进去的字节」与「清单声明的身份」对不上，下一次 load 立刻 `file_hash_mismatch`，
+        等于受管写入自己制造损坏。校验发生在**任何写入之前**。：`only` 非空时只解析这些 FileId（增量写只给「需要写」的取字节；其余不读）。
+        返回值第二项 `origins`：`file_id → 读到的既有相对路径`（来自 `blobs` 的记空串）。
+        
     """
 
     provided = dict(blobs or {})
@@ -1619,8 +1619,9 @@ def _ensure_root(space_ref: str) -> None:
 def _safe_parts(relative: str) -> tuple[str, ...]:
     """产物相对路径 → 分段（**任何**可疑形态直接拒：`..`/绝对/盘符/保留名）。
 
-    D1（初审打回）：暂存与发布都必须用这份分段拼物理路径，绝不能直接
-    `os.path.join(dir, relative)`——`relative` 里带 `..` 时会写到目录之外。
+        D1：暂存与发布都必须用这份分段拼物理路径，绝不能直接
+        `os.path.join(dir, relative)`——`relative` 里带 `..` 时会写到目录之外。
+        
     """
 
     try:
@@ -1808,21 +1809,20 @@ def _prune_empty_dirs(
     notices: list[Notice],
     violations: list[Violation],
 ) -> list[str]:
-    """把本次 prune **自己删空**的页面目录逐级 `rmdir`（D2 初审打回）。
+    """把本次 prune **自己删空**的页面目录逐级 `rmdir`。
 
-    为什么必须做：`scan_page_dirs` 把每个子目录都当页面目录看，一个空的 `alpha/beta/`
-    会让下一次 load 报 `missing_page_meta` → 整棵树不可用。`MovePage + save(prune=True)`
-    于是产出**不可用树**，而目录搬迁本来就是 `save_space` 的自然义务。
+        为什么必须做：`scan_page_dirs` 把每个子目录都当页面目录看，一个空的 `alpha/beta/`
+        会让下一次 load 报 `missing_page_meta` → 整棵树不可用。`MovePage + save(prune=True)`
+        于是产出**不可用树**，而目录搬迁本来就是 `save_space` 的自然义务。
 
-    范围刻意收窄（不替用户做决定）：
+        范围刻意收窄（不替用户做决定）：
 
-    - 候选 = 「本次删掉过受管文件的目录」及其祖先，且**模型不再占用**该目录；
-    - 领域外的空目录（用户自己的空 `drafts/` 之类）根本不在候选里，永不被删；
-    - 非空（还有非受管条目）→ **保留**（用户文件优先）并报 `prune_dir_kept`。
-
-    P1.6-N4 裁定：`prune_dir_kept` 从 notice 升级为 **error 级诊断**——保留后的目录会被
-    下一次 load 当页面目录而报 `missing_page_meta`（树不可用），这是必须被处理的事实，
-    不是观察。
+        - 候选 = 「本次删掉过受管文件的目录」及其祖先，且**模型不再占用**该目录；
+        - 领域外的空目录（用户自己的空 `drafts/` 之类）根本不在候选里，永不被删；
+        - 非空（还有非受管条目）→ **保留**（用户文件优先）并报 `prune_dir_kept`。-N4 裁定：`prune_dir_kept` 从 notice 升级为 **error 级诊断**——保留后的目录会被
+        下一次 load 当页面目录而报 `missing_page_meta`（树不可用），这是必须被处理的事实，
+        不是观察。
+        
     """
 
     keep = {
@@ -1908,15 +1908,16 @@ def init_space(
 ) -> layout.SpaceMeta:
     """初始化一个空 Space（只写 `.wiki/space.json` 与根 `page.json`/空 `index.md`）。
 
-    契约 §2：空正文也要有权威表示（空 `index.md`），根目录同时是挂载点与根 Page。
+        契约 §2：空正文也要有权威表示（空 `index.md`），根目录同时是挂载点与根 Page。
 
-    **不改既有内容**（P1.6 初审 P1-B）：
+        **不改既有内容**：
 
-    - 默认：目标目录含任何非隐藏既有条目 → 拒绝 `target_not_empty`（消息列出冲突项），
-      一个字节都不写；
-    - `force=True`：显式承担「把该目录当 Space 根」的风险。此时**只写 Space 必需文件**
-      （`.wiki/space.json`、根 `page.json`、根 `index.md`、`.gitignore`），
-      其它非 Space 文件/目录一律不动；已存在 Space 的 `space_id` **不允许被改写**。
+        - 默认：目标目录含任何非隐藏既有条目 → 拒绝 `target_not_empty`（消息列出冲突项），
+          一个字节都不写；
+        - `force=True`：显式承担「把该目录当 Space 根」的风险。此时**只写 Space 必需文件**
+          （`.wiki/space.json`、根 `page.json`、根 `index.md`、`.gitignore`），
+          其它非 Space 文件/目录一律不动；已存在 Space 的 `space_id` **不允许被改写**。
+        
     """
 
     space_ref = fsops.strip_long_prefix(str(root))
@@ -1943,7 +1944,7 @@ def init_space(
             object_id=existing.space_id,
         )
     _ensure_root(space_ref)
-    layout.ensure_space_gitignore(space_ref)  # P1.4-D-10：建立即落盘（既有文件不覆盖）
+    layout.ensure_space_gitignore(space_ref)  # 建立即落盘（既有文件不覆盖）
     meta = layout.SpaceMeta(space_id=space_id, root_page_id=root_page_id)
     payloads = {
         layout.space_meta_rel(): layout.dump_json(meta.to_dict()),

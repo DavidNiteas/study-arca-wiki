@@ -1,4 +1,4 @@
-"""P1.1 骨架冒烟：回执 envelope 的 tool 身份必须是被调用工具（arca-wiki），而非 forge。
+""" 骨架冒烟：回执 envelope 的 tool 身份必须是被调用工具（arca-wiki），而非 forge。
 
 历史缺陷：forge 封装层在回执构造处硬编码自身 TOOL_ID，导致 wiki 命令回执报
 ``study-arca-forge``。本批修正后，wiki 的 main 显式传 ``tool_id=TOOL_ID``。

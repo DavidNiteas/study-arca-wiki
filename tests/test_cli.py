@@ -1,4 +1,4 @@
-"""P1.6 CLI 行为测试：回执 schema / 状态词 / 退出码 / 关键路径（命令面全量）。
+""" CLI 行为测试：回执 schema / 状态词 / 退出码 / 关键路径（命令面全量）。
 
 沿用 forge `tests/test_cli.py` 的惯法：
 
@@ -6,7 +6,7 @@
 * **用法错误**必须经 `main()` 测（click 默认 2 → 协议 3 的映射发生在 `run_app`）；
 * stdout 必须**恰一行 JSON**，人类可读诊断只许走 stderr。
 
-夹具一律用 `fsfix.make_space` 手写磁盘（与 P1.3 同精神：不让被测写入面自证）。
+夹具一律用 `fsfix.make_space` 手写磁盘（不让被测写入面自证）。
 """
 
 from __future__ import annotations
@@ -60,7 +60,7 @@ def test_capabilities_receipt_lists_command_surface():
     assert receipt["status"] == "ok"
     result = receipt["result"]
     assert result["receipt_schema"] == "forge.cli-receipt/1"
-    assert result["modules"]["cli"] == "implemented (P1.6)"
+    assert result["modules"]["cli"] == "implemented"
     assert {"snapshot create", "gc apply", "pin add", "verify"} <= set(result["commands"])
     # 不可逆动作显式登记（MCP 桥派生时排除）
     assert result["irreversible"] == ["gc apply", "gc purge", "pin remove"]
@@ -110,11 +110,11 @@ def test_space_init_rejects_existing_space(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# P1-A / P1-B（初审打回）：space_id 合法化 + 不静默覆盖既有内容
+#-A /-B：space_id 合法化 + 不静默覆盖既有内容
 
 
 def test_space_init_default_name_produces_valid_space_id_and_page_list_works(tmp_path):
-    """P1-A：默认名（目录名）必须补 `space_` 前缀；否则 page list/verify 一律不可用。"""
+    """ -A：默认名（目录名）必须补 `space_` 前缀；否则 page list/verify 一律不可用。"""
 
     root = tmp_path / "plain-dir"
 
@@ -152,7 +152,7 @@ def test_space_init_invalid_prefixed_name_is_usage_error(tmp_path):
 
 
 def test_space_init_rejects_existing_files_without_force(tmp_path):
-    """P1-B：目录里已有用户文件 → 拒绝且一个字节都不改（PRECIOUS 场景）。"""
+    """ -B：目录里已有用户文件 → 拒绝且一个字节都不改（PRECIOUS 场景）。"""
 
     root = tmp_path / "precious"
     root.mkdir()
@@ -208,7 +208,7 @@ def test_space_init_force_does_not_rewrite_existing_space_identity(tmp_path):
 
 
 def test_space_inspect_flags_invalid_space_id(tmp_path):
-    """P3-7：inspect 的 usable 与 verify 同口径——非法 space_id 不装成可用。"""
+    """ -7：inspect 的 usable 与 verify 同口径——非法 space_id 不装成可用。"""
 
     root = tmp_path / "bad-space"
     root.mkdir()
@@ -415,7 +415,7 @@ def test_verify_reports_breadcrumb_separately(tmp_path):
 
 
 def test_verify_lists_placeholders_for_unreadable_bytes(tmp_path, monkeypatch):
-    """P2-C：占位/不可读必须出现在 `placeholders`（正文与附件两个族码都要收）。"""
+    """ -C：占位/不可读必须出现在 `placeholders`（正文与附件两个族码都要收）。"""
 
     from arca_wiki import fsops as fsops_mod
 
@@ -463,7 +463,7 @@ def test_snapshot_create_appends_ledger_row_with_command_trigger(tmp_path):
 
 
 def test_snapshot_create_goes_through_snapshot_into_store(tmp_path, monkeypatch):
-    """P3-6：CLI 与 MCP/arca 共用同一份快照动作（`actions.snapshot_into_store`）。"""
+    """ -6：CLI 与 MCP/arca 共用同一份快照动作（`actions.snapshot_into_store`）。"""
 
     import arca_wiki.cli as cli_module
     from arca_wiki import actions
@@ -601,7 +601,7 @@ def test_snapshot_create_on_broken_tree_is_rejected(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# P17-2（P1.8 顺手修）：帮助文案必须与 mixed 行为一致
+# 帮助文案必须与 mixed 行为一致
 
 
 def _snapshot_create_help() -> str:
@@ -612,7 +612,7 @@ def _snapshot_create_help() -> str:
 
 
 def test_snapshot_create_help_documents_mixed_consistency():
-    """P17-2：帮助说「混合态即拒」与实测不符（开放目录恒 mixed 且照常提交）。"""
+    """帮助说「混合态即拒」与实测不符（开放目录恒 mixed 且照常提交）。"""
 
     help_text = _snapshot_create_help()
 
@@ -760,7 +760,7 @@ def test_pin_add_object_requires_digest_shape(tmp_path):
 
     code, receipt = _run("pin", "add", str(root), "--object", "not-a-digest", "--reason", "x")
 
-    # P3-5：用户输入形状错误统一 usage_error（不是「树非法」）
+    #-5：用户输入形状错误统一 usage_error（不是「树非法」）
     assert code == 3
     assert receipt["error"]["code"] == "usage_error"
     assert "64 位" in receipt["error"]["message"]

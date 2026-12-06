@@ -1,10 +1,10 @@
-"""SQLite 物理映射的共享内核：DDL、连接与字节上限（P1.9）。
+"""SQLite 物理映射的共享内核：DDL、连接与字节上限。
 
 为什么单独放顶层模块：`adapters` 与 `store` 互不 import 是架构铁律
 （`tests/test_adapter_architecture.py` / `tests/test_store_architecture.py`）。
 SQLite 的「表形状」既有适配器侧（pages/files/relations/aliases）也有 store 侧
 （cas_blobs/snapshots/pins），两边必须看到**同一份 DDL**，否则同库两套表结构。
-这与 P1.4 把路径防护提升为 `arca_wiki/fsops.py` 是同一种做法：物理层的共享内核
+这与 把路径防护提升为 `arca_wiki/fsops.py` 是同一种做法：物理层的共享内核
 放在包根，任何一侧都不需要反向依赖对方。
 
 映射权威：`_dev/archive/wiki-foundation/source/_dev/wiki-foundation/物理映射-数据库.md`
@@ -30,11 +30,12 @@ SQLite 的「表形状」既有适配器侧（pages/files/relations/aliases）�
    让「先整体删、再整体插」的落位顺序不受自引用外键阻碍；插入仍按**父先序**，
    让可提前暴露的错误尽早暴露（见 `adapters/sqlite/backend.py::_parent_first`）。
 3. **`journal_mode=DELETE`（回滚日志，默认）**：不落 `-wal`/`-shm` 旁文件，
-   复制 `.db` 一个文件即复制整个 Space（P1.9 的可移植性判据）。
+   复制 `.db` 一个文件即复制整个 Space。
 
 字节上限：`MAX_BLOB_BYTES = 100 MiB`。契约《物理映射-数据库》§1 要求「BLOB 超过
 后端大小上限时拒绝」——超限输入按 `object_write_failed` / `invalid_tree` 拒绝，
 **不写半份**（不允许「成功但少数据」）。
+
 """
 
 from __future__ import annotations
@@ -44,7 +45,7 @@ import sqlite3
 from typing import Iterable
 
 #: DDL 版本（写入 `PRAGMA user_version`；改形状必须 +1 并登记迁移）
-#: v2（P1.10 R3）：`pages` 增 `generated` 列（生成视图标记；老库按默认 0 自动迁移）
+#: v2：`pages` 增 `generated` 列（生成视图标记；老库按默认 0 自动迁移）
 SCHEMA_VERSION = 2
 
 #: 单个 BLOB 的字节上限（CAS 对象与文件字节共用；超限拒绝，不截断）
@@ -209,9 +210,10 @@ def schema_version(conn: sqlite3.Connection) -> int:
 def migrate(conn: sqlite3.Connection) -> None:
     """把已有库形状推进到 `SCHEMA_VERSION`（只做**加列**式迁移，幂等）。
 
-    v1 → v2（P1.10 R3）：`pages` 补 `generated` 列（默认 0）。
-    不删列、不改既有列；重复调用无副作用。调用方负责事务边界
-    （读路径自动迁移用 `BEGIN IMMEDIATE`，见 `adapters/sqlite/backend.py`）。
+        v1 → v2：`pages` 补 `generated` 列（默认 0）。
+        不删列、不改既有列；重复调用无副作用。调用方负责事务边界
+        （读路径自动迁移用 `BEGIN IMMEDIATE`，见 `adapters/sqlite/backend.py`）。
+        
     """
 
     columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(pages)")}

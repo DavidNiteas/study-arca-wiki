@@ -1,4 +1,4 @@
-"""P1.10 R4 · 按类型检索（FS 后端 manifest.media_type + JSON 顶层 schema；SQLite WHERE）。"""
+""" .10 R4 · 按类型检索（FS 后端 manifest.media_type + JSON 顶层 schema；SQLite WHERE）。"""
 
 from __future__ import annotations
 

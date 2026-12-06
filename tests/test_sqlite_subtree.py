@@ -1,4 +1,4 @@
-"""P1.10 · SQLite 站的子树快照往返 + 子树语义投影与目录站一致。"""
+""" .10 · SQLite 站的子树快照往返 + 子树语义投影与目录站一致。"""
 
 from __future__ import annotations
 
@@ -93,7 +93,7 @@ def test_sqlite_subtree_snapshot_roundtrip_through_store(tmp_path):
 
 
 def test_sqlite_subtree_cte_terminates_on_cycle(tmp_path):
-    """P3-1：`UNION` 去重让环上的递归 CTE 收敛（旧 `UNION ALL` 会无限递归）。"""
+    """ -1：`UNION` 去重让环上的递归 CTE 收敛（旧 `UNION ALL` 会无限递归）。"""
 
     db, _model = _to_sqlite(tmp_path)
     conn = sqlite_schema.connect(db)

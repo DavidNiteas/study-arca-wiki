@@ -15,7 +15,7 @@
 
 契约 §4 的输出原先只列六个列表：既没有 metadata 的归属列表（而 §7 要求「报告分开给出书架、
 内容/文件与承诺元信息三项结论」），也没有承载「已声明的预期损失」的字段（而正文要求「必须在
-expected_degradations 中逐项声明」）。两处都已按治理「取代关系」**修订归档契约**（P15-13 / P15-19b）：
+expected_degradations 中逐项声明」）。两处都已按治理「取代关系」**修订归档契约**：
 新增 `metadata_diff` 与 `expected_degradations`。每个条目都带 `dimension` 标签，消费方可按维度
 过滤而不必猜列表。
 
@@ -31,6 +31,7 @@ expected_degradations 中逐项声明」）。两处都已按治理「取代关�
 - `equal`：既无差异、也无未证明。
 - `overall` 取最坏：有 `different` → different；否则有 unproven / mixed / 未声明降级 /
   未解析引用 → unproven；否则 equal。`equivalent = (overall == "equal")`。
+
 """
 
 from __future__ import annotations
@@ -77,9 +78,10 @@ _PROVING_KINDS = (CONSISTENCY_ATOMIC, CONSISTENCY_OBSERVED)
 class DiffResult:
     """一次对账的完整结论（`to_dict()` 即 `wiki-diff/v1` 报告正文）。
 
-    `extensions_diff` 是**进程内**的扩展审计信息（不序列化）：扩展差异已分别体现在
-    `expected_degradations`（双方已声明）或 `unexpected_degradations`（未声明）里，
-    这里额外给出 `(path, block_id, extension_hash)` 的前后对照便于排障（P15-15）。
+        `extensions_diff` 是**进程内**的扩展审计信息（不序列化）：扩展差异已分别体现在
+        `expected_degradations`（双方已声明）或 `unexpected_degradations`（未声明）里，
+        这里额外给出 `(path, block_id, extension_hash)` 的前后对照便于排障。
+        
     """
 
     equivalent: bool
@@ -284,22 +286,23 @@ def _digest(value: Any) -> str:
 
 
 def _ranks(semantics: Mapping[str, Any]) -> dict[str, int]:
-    """同级排名（与 `document.order_ranks` 同一实现，P3-6）。"""
+    """同级排名。"""
 
     return order_ranks(list(semantics.get("pages") or ()))
 
 
 def _declared_extension_loss(semantics: Mapping[str, Any], page_id: str) -> bool:
-    """该快照是否**逐项声明**了「本页扩展能力缺失/不同」的降级（契约 §4，P2-2）。
+    """该快照是否**逐项声明**了「本页扩展能力缺失/不同」的降级。
 
-    判定口径（P15-12 修订）：
+        判定口径：
 
-    - `degradations[].kind` 必须以 `native_extension` 开头；
-    - 目标页**精确匹配**：`object_id == page_id`，或结构化字段
-      `pages: [page_id, …]` 里含该 id。
+        - `degradations[].kind` 必须以 `native_extension` 开头；
+        - 目标页**精确匹配**：`object_id == page_id`，或结构化字段
+          `pages: [page_id, …]` 里含该 id。
 
-    **不做 detail 子串匹配**：`page_a1` 的声明曾因 `"page_a" in "page_a1 …"` 被顶给
-    `page_a`，把未声明的损失洗成已声明。detail 只给人看，不参与判定。
+        **不做 detail 子串匹配**：`page_a1` 的声明曾因 `"page_a" in "page_a1 …"` 被顶给
+        `page_a`，把未声明的损失洗成已声明。detail 只给人看，不参与判定。
+        
     """
 
     for item in semantics.get("degradations") or ():
@@ -418,7 +421,7 @@ def diff(left: Any, right: Any) -> DiffResult:
         )
 
     # -- 空间与根 ---------------------------------------------------------
-    # spec_version：版本不同的两份投影不可直接按字段比（P3-2）
+    # spec_version：版本不同的两份投影不可直接按字段比
     spec_a = str(a.get("spec_version") or "")
     spec_b = str(b.get("spec_version") or "")
     spec_mismatch = spec_a != spec_b
@@ -500,7 +503,7 @@ def diff(left: Any, right: Any) -> DiffResult:
             )
         if ea.get("content_profile") != eb.get("content_profile"):
             if ea.get("content_profile") == PROFILE_PLAIN and eb.get("content_profile") == PROFILE_RICH:
-                # P2-4 / P15-16：快照只保存 Plain 的派生 AST，还原必然以 rich 承载同一 AST。
+                # 快照只保存 Plain 的派生 AST，还原必然以 rich 承载同一 AST。
                 # plain→rich 是**预期内的能力升级**（不丢内容、不阻断等价）；rich→plain 不是。
                 expected.append(
                     {
@@ -548,7 +551,7 @@ def diff(left: Any, right: Any) -> DiffResult:
             )
 
     # -- Native Extension：单列 (path, block_id, extension_hash) 比对（契约 §3 边界）--
-    # 扩展不进 Portable Core、不进 tree_hash：已声明 ⇒ 只记审计、不阻断等价（P2-1）。
+    # 扩展不进 Portable Core、不进 tree_hash：已声明 ⇒ 只记审计、不阻断等价。
     ext_a = _extension_index(a)
     ext_b = _extension_index(b)
     extensions_diff: list[dict[str, Any]] = []

@@ -7,8 +7,9 @@
 - **报告**（非结构错误、不能当错误洗掉的观察）用本模块的 `Notice`：**故意**不复用
   `Violation`——`Violation` 是「诊断」（有 severity 语义、参与 `errors()`/`unresolved()`
   过滤），而 `Notice` 是「观察」。`severity` 的取值域由 core 定义
-  （`error|warning|unresolved`；`warning` 档由 P1.4 引入，见 deviations P14-20），
+  ，
   本层只用 `error`/`unresolved`——往里塞 `notice` 会把观察伪装成诊断。
+
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ STATUS_COMMITTED = "committed"
 STATUS_REJECTED = "rejected"
 STATUS_INDETERMINATE = "indeterminate"
 
-#: 部分发布失败专用码（forge 词表里没有「写未知」这一档，见偏离 P13-15）
+#: 部分发布失败专用码
 WRITE_INDETERMINATE = "write_indeterminate"
 
 __all__ = [
@@ -100,8 +101,9 @@ class AdapterRejected(CommandRejected):
 class StructureError(AdapterRejected):
     """物理树的结构错误：**回执码**用 forge 词表，**诊断码**更具体。
 
-    两层码不是冗余：回执要能直接被 P1.6 映射成退出码（`invalid_tree`），而诊断要能区分
-    「缺正文权威」和「page.json 非法」——否则报告会退化成一句「树非法」。
+        两层码不是冗余：回执要能直接被 映射成退出码（`invalid_tree`），而诊断要能区分
+        「缺正文权威」和「page.json 非法」——否则报告会退化成一句「树非法」。
+        
     """
 
     def __init__(
@@ -140,7 +142,7 @@ class LoadResult:
     notices: tuple[Notice, ...] = ()
     consistency: str = "mixed"
     consistency_reason: str = ""
-    #: P7.2：本次逐文件校验的口径（`mode` = full/catalog/skipped + hits/hashed/hash_at）。
+    #: 本次逐文件校验的口径（`mode` = full/catalog/skipped + hits/hashed/hash_at）。
     #: **不是**一致性等级，也不升级等级；只回答「这些 sha256 是刚算的，还是目录里记的」。
     file_verify: dict[str, Any] | None = None
     #: 1.0.1：页面正文基线比对口径（`status` = ok/absent/unusable + checked/drifted/
@@ -180,12 +182,13 @@ class LoadResult:
 
 @dataclass(frozen=True)
 class SaveResult:
-    """一次 `save_space` 的结果（P1.3 全量物化：暂存 → 逐项发布）。
+    """一次 `save_space` 的结果。
 
-    `violations`：**已发布之后**才能确认的 error 级诊断（P1.6 新增）。当前唯一来源是
-    `prune_dir_kept`：被删页目录里还有非受管条目 → 目录按「用户文件优先」保留，但保留
-    会导致下次 load 把它当页面目录而报 `missing_page_meta`（树不可用）。这类事实必须是
-    **诊断**（有 severity、必须被处理），不能塞进 `notices` 伪装成观察。
+        `violations`：**已发布之后**才能确认的 error 级诊断。当前唯一来源是
+        `prune_dir_kept`：被删页目录里还有非受管条目 → 目录按「用户文件优先」保留，但保留
+        会导致下次 load 把它当页面目录而报 `missing_page_meta`（树不可用）。这类事实必须是
+        **诊断**（有 severity、必须被处理），不能塞进 `notices` 伪装成观察。
+        
     """
 
     space_ref: str
@@ -196,9 +199,9 @@ class SaveResult:
     stage_dir: str = ""
     blob_source: Any = ()
     violations: tuple[Violation, ...] = ()
-    #: P7.3：本轮**跳过**的产物（字节与磁盘相同，未暂存、未发布、未回读校验）
+    #: 本轮**跳过**的产物（字节与磁盘相同，未暂存、未发布、未回读校验）
     skipped: tuple[str, ...] = ()
-    #: P7.3：增量写口径摘要（written/skipped/catalog_hits/rehashed/hash_at/force）
+    #: 增量写口径摘要（written/skipped/catalog_hits/rehashed/hash_at/force）
     file_verify: dict[str, Any] | None = None
     #: 1.0.1：本轮页面正文基线背书口径（status/endorsed/drifted_before/unendorsed/stale）
     page_verify: dict[str, Any] | None = None

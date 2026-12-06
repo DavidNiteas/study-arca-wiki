@@ -17,7 +17,8 @@
 命令参数本身非法用 `usage_error`（词表无 invalid_argument，见偏离记录 D8）。
 
 `revisions`/`id_source` 是纯 core 必需的**确定性注入点**：真实修订与 ULID 由 Backend
-（P1.3）提供，测试需要可复现取值（偏离记录 D7）。
+提供，测试需要可复现取值（偏离记录 D7）。
+
 """
 
 from __future__ import annotations
@@ -131,20 +132,21 @@ class ReorderFileIds:
 class RemoveFileFromPage:
     """删除一个附属文件：从 owner 的 `file_ids` 移除成员，**并删除 FileRecord**。
 
-    为什么必须同时删记录：契约 §4 规定 `file_ids` 是「成员由 owner 派生」的有序视图，
-    只把成员摘掉而留 FileRecord 会让 `file_ownership_mismatch` /
-    `file_not_listed_by_owner` 两条不变量立刻变红。「让文件变成无主悬挂」不是本框架的
-    合法状态（终修轮裁定），所以本命令的语义就是「删除文件」，由前置条件保证安全。
+        为什么必须同时删记录：契约 §4 规定 `file_ids` 是「成员由 owner 派生」的有序视图，
+        只把成员摘掉而留 FileRecord 会让 `file_ownership_mismatch` /
+        `file_not_listed_by_owner` 两条不变量立刻变红。「让文件变成无主悬挂」不是本框架的
+        合法状态，所以本命令的语义就是「删除文件」，由前置条件保证安全。
 
-    前置（与 `RemovePage` 的引用保护对称）：
+        前置（与 `RemovePage` 的引用保护对称）：
 
-    - File 存在，且确实列在 owner 的 `file_ids` 里；
-    - **无入边引用**：没有 Relation 端点指向它、没有其他页把它列进 `file_ids`、
-      没有正文 AST 块引用它（owner 自己正文里的图片/附件引用也算）；
-    - 任一引用存在即拒绝，且不产生任何副作用。
+        - File 存在，且确实列在 owner 的 `file_ids` 里；
+        - **无入边引用**：没有 Relation 端点指向它、没有其他页把它列进 `file_ids`、
+          没有正文 AST 块引用它（owner 自己正文里的图片/附件引用也算）；
+        - 任一引用存在即拒绝，且不产生任何副作用。
 
-    契约 §6 的「移除原 File」路径走本命令语义：`PromoteFile(keep_file=False)` 内部会先
-    做同样的删除，再建 Page。
+        契约 §6 的「移除原 File」路径走本命令语义：`PromoteFile(keep_file=False)` 内部会先
+        做同样的删除，再建 Page。
+        
     """
 
     file_id: str
@@ -393,9 +395,8 @@ def _inbound_file_references(
 ) -> list[str]:
     """文件的外部引用清单（空 = 无引用，可安全删除）。
 
-    `ignore_owner_page_id`：忽略该页 `file_ids` 里的这条成员（删除/提升时这条成员正是
-    待移除项，不该把自己算成「被引用」——旧实现漏了这个例外，导致 keep_file=False
-    成了恒拒的死分支，终修轮 C3 修复）。
+        `ignore_owner_page_id`：忽略该页 `file_ids` 里的这条成员。
+        
     """
 
     blocked: list[str] = []
@@ -418,10 +419,11 @@ def _inbound_file_references(
 
 
 def _alias_claim_conflicts(model: SpaceModel, scope: str, aliases: Sequence[str]) -> list[str]:
-    """按 `invariants.alias_claims` 的同一口径检查别名占用（终修轮 C2）。
+    """按 `invariants.alias_claims` 的同一口径检查别名占用。
 
-    `Page.aliases` 没有 scope 字段，按 Space scope 计入；`AliasRecord` 按自身 scope。
-    写入面必须与校验面同口径，否则会出现「写入通过、校验报错」的假成功。
+        `Page.aliases` 没有 scope 字段，按 Space scope 计入；`AliasRecord` 按自身 scope。
+        写入面必须与校验面同口径，否则会出现「写入通过、校验报错」的假成功。
+        
     """
 
     claims = alias_claims(model)
@@ -567,7 +569,7 @@ def apply_command(
                 f"重排必须传完整同级集合：现有 {sorted(current_ids)}，传入 {sorted(requested)}",
                 object_id=parent.page_id,
             )
-        # 显式重排一律重编号：把同级组压缩为等距序列，间隙随之恢复（终修轮 C3-P2-4）。
+        # 显式重排一律重编号：把同级组压缩为等距序列，间隙随之恢复。
         # 契约 Page §2「间隙不足时对该同级组确定性重编号」——这是那条路径的公开入口。
         new_orders = equidistant_orders(len(requested))
         updated = dict(model.pages)
@@ -751,7 +753,7 @@ def apply_command(
         notes = ["原 File 保留；FileId 不会变成 PageId（契约 §6）"]
         if not command.keep_file:
             # 「移除原 File」：先按与 RemoveFileFromPage 相同的前置删文件，再建 Page。
-            # 旧实现把 owner 自己 file_ids 里的这条成员也算作引用 → 恒拒（死分支，终修轮 C3）。
+            # 旧实现把 owner 自己 file_ids 里的这条成员也算作引用 → 恒拒。
             blocked = _inbound_file_references(
                 new_model, record.file_id, ignore_owner_page_id=record.owner_page_id
             )
@@ -782,7 +784,7 @@ def apply_command(
         if command.format != "markdown":
             _reject(
                 "capability_unsupported",
-                f"core 只提供 markdown 投影（{command.format!r} 需渲染器，P1.3 之后）",
+                f"core 只提供 markdown 投影（{command.format!r} 需渲染器）",
                 object_id=record.page_id,
             )
         notes: list[str] = []
@@ -884,7 +886,7 @@ def apply_command(
     if isinstance(command, AddAlias):
         record = AliasRecord(scope=command.scope, alias=command.alias, target=command.target)
         _reject_violations(validate_alias(record), object_id=f"{command.scope}:{command.alias}")
-        # 与 invariants 同口径：既有 AliasRecord 与 Page.aliases（space scope）都算占用（终修轮 C2）
+        # 与 invariants 同口径：既有 AliasRecord 与 Page.aliases（space scope）都算占用
         conflicts = _alias_claim_conflicts(model, command.scope, (command.alias,))
         if conflicts:
             _reject(
@@ -934,7 +936,7 @@ def apply_command(
                 f"仍有附属文件 {[item.file_id for item in owned]}；须先移交或显式删除",
                 object_id=record.page_id,
             )
-        # 入边判定：解析端点后比对 PageId，**不做前缀匹配**（终修轮 C1）。
+        # 入边判定：解析端点后比对 PageId，**不做前缀匹配**。
         # 自环 page_a → page_a 也是入边：引用仍在，不能删。
         inbound: list[str] = []
         outbound_ids: list[str] = []

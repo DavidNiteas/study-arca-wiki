@@ -1,6 +1,6 @@
-"""CAS 接口契约（P1.4）：`MemoryCas` 与 `FilesystemCas` 跑**同一组**断言。
+"""CAS 接口契约：`MemoryCas` 与 `FilesystemCas` 跑**同一组**断言。
 
-02 P1.4 的要求是「store 单测对接口面，不触目录细节」——所以契约用例参数化在两个实现上；
+02  的要求是「store 单测对接口面，不触目录细节」——所以契约用例参数化在两个实现上；
 分片路径、防护、gitignore 这类物理细节另在 `test_store_fs.py`。
 """
 

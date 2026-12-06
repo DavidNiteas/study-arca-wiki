@@ -1,4 +1,4 @@
-"""P1.10 R2 · 文件级条件写（乐观锁）：fsops 原语 + 账本/pins 接线 + SQLite 侧行级校验。"""
+"""文件级条件写（乐观锁）：fsops 原语 + 账本/pins 接线 + SQLite 侧行级校验。"""
 
 from __future__ import annotations
 
@@ -180,7 +180,7 @@ def test_fs_save_space_rejects_stale_expected_sha(tmp_path):
         )
     assert getattr(exc.value, "code", "") == "revision_conflict"
 
-    # 正确的前像摘要可以覆盖（P7.3：增量写只写变了的；先制造一次外部改动）
+    # 正确的前像摘要可以覆盖（：增量写只写变了的；先制造一次外部改动）
     (root / "index.md").write_bytes("外部改\n".encode("utf-8"))
     result = backend.save_space(
         model,

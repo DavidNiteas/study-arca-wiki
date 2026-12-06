@@ -768,7 +768,7 @@ _HTML_RE = re.compile(r"</?[A-Za-z][^>]*>|<!--.*?-->")
 _MATH_RE = re.compile(r"\$[^$\n]+\$")
 _TABLE_DELIM_CELL_RE = re.compile(r"^:?-+:?$")
 
-#: 声明外语法（终修轮 C5）：命中即降级，原文进 Degradation.detail
+#: 声明外语法：命中即降级，原文进 Degradation.detail
 _SETEXT_UNDERLINE_RE = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
 _FOOTNOTE_DEF_RE = re.compile(r"^ {0,3}\[\^([^\]]+)\]:[ \t]*(.*)$")
 _FOOTNOTE_REF_RE = re.compile(r"\[\^[^\]]+\]")
@@ -953,7 +953,7 @@ class _Parser:
             index = self._parse_paragraph(lines, index, blocks, base_line)
         return tuple(blocks)
 
-    # -- 声明外语法的降级解析（终修轮 C5） --------------------------------
+    # -- 声明外语法的降级解析 --------------------------------
     def _raw_paragraph(self, raw_lines: Sequence[str]) -> Paragraph:
         """原文照旧留在正文里（按 HardBreak 分行），供降级语法使用。"""
 
@@ -1146,7 +1146,7 @@ class _Parser:
                 break
             first_line = match.group(4)
             item_lineno = base_line + cursor + 1
-            # 任务列表复选框：声明外语法 → 降级（原文仍留在列表项文本里，终修轮 C5）
+            # 任务列表复选框：声明外语法 → 降级
             if _TASK_ITEM_RE.match(first_line):
                 self._degrade(
                     "task_list",
@@ -1211,7 +1211,7 @@ class _Parser:
             line = lines[cursor]
             if not line.strip():
                 break
-            # setext 标题下划线（=== / ---）单独成行：声明外语法，就地转标题并降级（终修轮 C5）
+            # setext 标题下划线（=== / ---）单独成行：声明外语法，就地转标题并降级
             if collected and _SETEXT_UNDERLINE_RE.match(line):
                 break
             if collected and self._starts_block(lines, cursor):

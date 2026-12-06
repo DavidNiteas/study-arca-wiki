@@ -1,4 +1,4 @@
-"""SQLite 后端的操作映射（P1.9 · 最小读写）：物理表 ↔ core 记录。
+"""SQLite 后端的操作映射：物理表 ↔ core 记录。
 
 能力声明（`inspect`）诚实到「做不到就说做不到」：
 
@@ -21,6 +21,7 @@
 文件字节：`file_blobs` 库内 BLOB（单文件可移植性）；超过 `MAX_BLOB_BYTES` 的输入
 一律拒绝，不截断、不写半份。`files` 的 `locations` 由库内位置**派生**
 （`{"kind": "sqlite-blobs", "path": "<space_id>/<file_id>"}`），原始宿主路径不是语义。
+
 """
 
 from __future__ import annotations
@@ -183,7 +184,7 @@ def inspect(db_path: str) -> AdapterCapability:
             "条件写（expected_revision）在 BEGIN IMMEDIATE 内比较 spaces.revision，可证明",
             "单文件可移植性：journal_mode=DELETE，无 -wal/-shm 旁文件；复制 .db 即整个 Space",
             "文件字节在库内 BLOB（file_blobs）；超过 MAX_BLOB_BYTES 拒绝，不写半份",
-            "修订为内容派生：Page=rev-<16hex> / File=rev-<sha256 前 16 位>（P13-4 口径）",
+            "修订为内容派生：Page=rev-<16hex> / File=rev-<sha256 前 16 位>",
             "别名在库内落 aliases 表（含原 page.json 的页别名，按 Space scope 计）；"
             "读回统一为 AliasRecord，语义合表不变（物理住址归一）",
             "adapter 不 import store：CAS/账本/pins 的库内实现位于 arca_wiki.store.sqlite_impl",
@@ -376,7 +377,7 @@ def read_blob(db_path: str, file_id: str) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# 子树读取（P1.10 R1）：递归 CTE 过滤 parents/children + files
+# 子树读取：递归 CTE 过滤 parents/children + files
 # ---------------------------------------------------------------------------
 
 #: 子树 CTE：从根页出发沿 `pages.parent_id` 反向递归（页 id 参数按序绑定 3 次）
@@ -592,7 +593,7 @@ def _reference_within(
 
 
 # ---------------------------------------------------------------------------
-# 按类型检索（P1.10 R4）：SQL WHERE + JSON schema 顶层字段
+# 按类型检索：SQL WHERE + JSON schema 顶层字段
 # ---------------------------------------------------------------------------
 
 JSON_MEDIA_TYPES: frozenset[str] = frozenset({"application/json", "text/json"})
@@ -973,10 +974,11 @@ def save_space(
 ) -> SaveResult:
     """全量物化到 SQLite（单事务：整体提交或整体回滚）。
 
-    条件写（P1.10 R2 补齐）：
-    - `expected_revision`：事务内比较 `spaces.revision`；
-    - `expected_file_sha256`：事务内逐行比较 `files.sha256`（行级 sha 校验；值 `absent`
-      表示要求该 File 行当前不存在）。任一不符 → `revision_conflict`，事务回滚。
+        条件写：
+        - `expected_revision`：事务内比较 `spaces.revision`；
+        - `expected_file_sha256`：事务内逐行比较 `files.sha256`（行级 sha 校验；值 `absent`
+          表示要求该 File 行当前不存在）。任一不符 → `revision_conflict`，事务回滚。
+        
     """
 
     ref = os.fspath(db_path)
@@ -1021,7 +1023,7 @@ def save_space(
         if space_count > 1:
             raise AdapterRejected(
                 "invalid_tree",
-                f"一个库文件只承载一个 Space，实际 {space_count} 个：拒绝写入（P19-8）",
+                f"一个库文件只承载一个 Space，实际 {space_count} 个：拒绝写入",
                 hints=("先人工拆分/清理多余 spaces 行，再重新 load 确认",),
             )
         existing = conn.execute("SELECT space_id, revision FROM spaces").fetchone()
@@ -1299,7 +1301,7 @@ def _relation_row(record: RelationRecord, space_id: str) -> tuple[Any, ...]:
 
 
 # ---------------------------------------------------------------------------
-# 修订（P13-4：内容派生）
+# 修订
 # ---------------------------------------------------------------------------
 
 

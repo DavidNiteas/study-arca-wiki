@@ -1,4 +1,4 @@
-"""`arca_wiki.snapshot`：语义投影 + JCS 规范化 + 快照文档 + 三维对账（P1.5）。
+"""`arca_wiki.snapshot`：语义投影 + JCS 规范化 + 快照文档 + 三维对账。
 
 对外只有四个入口：
 
@@ -12,6 +12,7 @@ from arca_wiki.snapshot import snapshot_document, snapshot_semantics, diff, proj
 
 依赖方向：`core ← snapshot`（snapshot 不 import adapters/store/cli——账本只吃形状，
 不吃模块；见 `tests/test_snapshot_architecture.py`）。
+
 """
 
 from __future__ import annotations

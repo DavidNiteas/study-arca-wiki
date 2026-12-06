@@ -1,8 +1,8 @@
-"""snapshot × store 的接缝（P14-3 载荷契约 + 账本链回读 + GC 有根）。
+"""snapshot × store 的接缝。
 
-本批**不做**完整业务流（那是 P1.6），只证明三件事：
+本批**不做**完整业务流，只证明三件事：
 
-1. `SnapshotDocument.payload()` 就是 P14-3 的载荷形状，`RecoveryPayload(**payload)` 直接成立；
+1. `SnapshotDocument.payload()` 就是快照载荷形状，`RecoveryPayload(**payload)` 直接成立；
 2. 「内容按 sha256 入池 → 账本追加 → walk 回读 → CAS 取回 → 复算语义」这条链闭合，`diff` 恒等；
 3. 账本行登记了文档与 blob ⇒ GC 的「活跃账本引用」根真的保护它们（不是空口承诺）。
 """

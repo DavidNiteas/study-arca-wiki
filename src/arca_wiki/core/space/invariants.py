@@ -301,11 +301,12 @@ def _check_aliases(model: SpaceModel, found: list[Violation]) -> None:
 def alias_claims(model: SpaceModel) -> dict[tuple[str, str], tuple[str, ...]]:
     """(scope, alias) → 声明者列表。**写入面与校验面共用这一份口径**。
 
-    `Page.aliases` 没有 scope 字段，按 Space scope（`model.space_id`）计入；
-    `AliasRecord.scope` 原样使用。声明者用 `page:<id>` / AliasRecord 的 target 表示。
+        `Page.aliases` 没有 scope 字段，按 Space scope（`model.space_id`）计入；
+        `AliasRecord.scope` 原样使用。声明者用 `page:<id>` / AliasRecord 的 target 表示。
 
-    唯一性判定（`alias_conflict`）就在这个集合上做：命令层 `AddAlias`/`CreatePage(aliases=)`
-    必须先查同一份 claims，否则「写入放行、校验报错」两边打架（终修轮 C2）。
+        唯一性判定（`alias_conflict`）就在这个集合上做：命令层 `AddAlias`/`CreatePage(aliases=)`
+        必须先查同一份 claims，否则「写入放行、校验报错」两边打架。
+        
     """
 
     claims: dict[tuple[str, str], list[str]] = {}

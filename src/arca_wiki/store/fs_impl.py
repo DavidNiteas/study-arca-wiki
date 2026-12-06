@@ -1,4 +1,4 @@
-"""store 的文件系统实现（P1.4）。
+"""store 的文件系统实现。
 
 落位（全部在 Space 根的 `.wiki/` 下）：
 
@@ -13,7 +13,7 @@
 
 三条纪律：
 
-1. **一切写入走 `arca_wiki.fsops`**（P1.4 把 P1.3 的 `paths.py` 提升为共享内核）：
+1. **一切写入走 `arca_wiki.fsops`**（`paths.py` 已提升为共享内核）：
    对象/账本/pins/trash 的路径都要过 `resolve_inside` 的四段式防护，写路径一律
    「拒绝重解析点 + 拒绝硬链接 + 同卷暂存 + `os.replace` 发布」。
 2. **不做目录 `fsync`**：Windows 打不开目录句柄（实测 `PermissionError`）。崩溃语义见
@@ -77,7 +77,7 @@ from .pins import (
     PinTarget,
 )
 
-#: `.wiki` 目录名（与 P1.3 的 layout 同名，两边各自持有常量；物理文件名归适配器与 store 各一份）
+#: `.wiki` 目录名（两边各自持有常量；物理文件名归适配器与 store 各一份）
 WIKI_DIR = ".wiki"
 OBJECTS_DIR = "objects"
 STAGING_DIR = ".staging"
@@ -192,7 +192,7 @@ class FilesystemCas(CasStore):
         except fsops.PathGuardError as exc:
             if exc.code == fsops.E_PATH_MISSING:
                 return None
-            # 保留防护细节码（P13-10 双层码）：越界/重解析点不能退化成「读不到」
+            # 保留防护细节码（双层码）：越界/重解析点不能退化成「读不到」
             raise CasError(exc.message, code=_guard_code(exc, E_OBJECT_UNREADABLE), digest=digest) from exc
         return guarded.stat
 
@@ -306,7 +306,7 @@ class FilesystemCas(CasStore):
         chunk_size: int = 1 << 20,
         verify: bool = True,
     ) -> int:
-        """**读侧流式**：源对象分块读出、同目录暂存、`os.replace` 发布（P1.4-D-13）。
+        """**读侧流式**：源对象分块读出、同目录暂存、`os.replace` 发布。
 
         目标路径经 `fsops` 防护：末段不得是重解析点/硬链接穿透，中间组件逐段审计；
         且**拒绝写进 `.wiki/objects/` 与 `.wiki/trash/`**——往字节域里塞副本等于制造
@@ -359,7 +359,7 @@ class FilesystemCas(CasStore):
     def _copy_target(self, target: str) -> str:
         """目标路径防护：拒绝字节域内部、拒绝重解析点/硬链接、父目录必须已存在。
 
-        受管域比较走 `os.path.normcase`（P2-D）：Windows 路径不区分大小写，
+        受管域比较走 `os.path.normcase`：Windows 路径不区分大小写，
         用原始字符串前缀比较会让 `.wiki\\OBJECTS\\x` 绕过检查写进对象池。
         """
 
@@ -786,7 +786,7 @@ class FilesystemTrash(gc_module.GcTrash):
 class DerivedIndex:
     """从「账本 + pins + CAS 清单」重建出来的派生状态。
 
-    P1.4 不落任何派生索引文件（02 允许降级）；本类的存在是为了把「索引可重建」
+    本实现不落任何派生索引文件（契约允许降级）；本类的存在是为了把「索引可重建」
     这条**性质**变成可断言的东西：同样的三件套事实必须算出同一个 `digest()`。
     """
 

@@ -1,4 +1,4 @@
-"""arca-wiki CLI（P1.6 全量命令面）：物理操作 + 快照原语，全部走 forge 惯法。
+"""arca-wiki CLI：物理操作 + 快照原语，全部走 forge 惯法。
 
 协议纪律（01 §2.6 L3 / forge `typer_ext`）：
 
@@ -14,6 +14,7 @@
   等不可逆动作的参数防护现在就参数化，便于白名单排除）；
 - **显式版本法**：库不自动打快照。`snapshot create` 的 `trigger` 记录
   `{"kind": "command", "label": ...}`，触发决策归调用方。
+
 """
 
 from __future__ import annotations
@@ -50,7 +51,7 @@ ROOT_PAGE_ID = "page_root"
 #: `snapshot create` 里 label 的长度上限（trigger 是账本 ≤200 字符的自由文本字段）
 MAX_LABEL_CHARS = 160
 
-#: 账本细节码 → forge 词表（P14-16 双层码的 P1.6 映射）
+#: 账本细节码 → forge 词表
 _LEDGER_CODES = {
     "ledger_parent_mismatch": ErrorCode.snapshot_conflict,
     "ledger_unknown_snapshot": ErrorCode.snapshot_not_found,
@@ -93,7 +94,7 @@ def cli_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
                 details["published"] = list(exc.published)
             code = exc.code
             # 词表外的域内码（如 write_indeterminate）不能直接透传：未知码会按「保守」映射到
-            # 退出码 4，而部分发布/混合态的语义是「部分未知」→ 必须落 2（P13-15）。
+            # 退出码 4，而部分发布/混合态的语义是「部分未知」→ 必须落 2。
             if code not in _KNOWN_FORGE_CODES:
                 details["detail_code"] = code
                 code = (
@@ -283,12 +284,12 @@ _CAPABILITIES: dict[str, Any] = {
     "protocol_version": PROTOCOL_VERSION,
     "receipt_schema": RECEIPT_SCHEMA,
     "modules": {
-        "core": "implemented (P1.2)",
-        "adapters.filesystem": "implemented (P1.3)",
-        "store": "implemented (P1.4)",
-        "snapshot": "implemented (P1.5)",
-        "cli": "implemented (P1.6)",
-        "skill": "implemented (P1.8)",
+        "core": "implemented",
+        "adapters.filesystem": "implemented",
+        "store": "implemented",
+        "snapshot": "implemented",
+        "cli": "implemented",
+        "skill": "implemented",
     },
     "commands": [
         "space init",
@@ -341,10 +342,11 @@ def _capabilities_payload() -> dict[str, Any]:
 
 
 def _space_id_for(name: str, root: str) -> str:
-    """`--name`/目录名 → 合法 `space_id`（P1.6-P1-A）。
+    """`--name`/目录名 → 合法 `space_id`。
 
-    规则：名字先 `slugify` 规范化；不带 `space_` 前缀的补上；**已带前缀的保留原样**
-    但仍过 `validate_space_id`（非法字符 → `usage_error`，不静默改写用户给的 ID）。
+        规则：名字先 `slugify` 规范化；不带 `space_` 前缀的补上；**已带前缀的保留原样**
+        但仍过 `validate_space_id`（非法字符 → `usage_error`，不静默改写用户给的 ID）。
+        
     """
 
     raw = (name or Path(root).name or "").strip()
@@ -592,7 +594,7 @@ def file_copy_out(
 # ---------------------------------------------------------------------------
 
 
-#: `verify.placeholders` 收录的诊断码（P2-C：修复「死字段」——实测占位走的是附件族码）。
+#: `verify.placeholders` 收录的诊断码。
 _PLACEHOLDER_CODES = frozenset({"bytes_unavailable", "file_bytes_unavailable", "file_missing"})
 
 
@@ -623,7 +625,7 @@ def _verify_report(result: LoadResult, core: list[Any]) -> tuple[bool, dict[str,
             item.to_dict() for item in result.notices if item.code == "post_publish_mixed_state"
         ],
         # 占位/不可读两族：`bytes_unavailable`（正文/元信息，StructureError 的 detail_code）、
-        # `file_bytes_unavailable` / `file_missing`（附件清单字节缺失或不可读，P2-C）。
+        # `file_bytes_unavailable` / `file_missing`。
         # 三者都是「证据链断口」——必须与占位同列，不能藏在 errors 里被一眼扫过。
         "placeholders": [
             item.to_dict()
@@ -842,7 +844,7 @@ def pin_add(
     if bool(snapshot) == bool(object_id):
         raise ForgeError(ErrorCode.usage_error, "必须且只能给 --snapshot 或 --object 之一")
     if object_id is not None and not S.is_digest(object_id):
-        # P3-5：用户输入形状错误统一报 usage_error（不是「树非法」）
+        # 用户输入形状错误统一报 usage_error（不是「树非法」）
         raise ForgeError(
             ErrorCode.usage_error,
             f"--object 必须是 64 位小写 hex sha256：{object_id!r}",
@@ -969,7 +971,7 @@ def skill_verify(
 
 def main(argv: list[str] | None = None) -> int:
     # 回执 envelope 的 tool 必须标识被调用工具：显式传本库 TOOL_ID，
-    # 不得沿用 forge 封装层缺省的 study-arca-forge（跨成员协议缺陷修正，P1.1）。
+    # 不得沿用 forge 封装层缺省的 study-arca-forge。
     return run_app(app, argv, prog_name="aw", tool_id=TOOL_ID)
 
 

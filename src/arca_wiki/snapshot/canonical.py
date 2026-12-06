@@ -63,7 +63,7 @@ DEPTH_LIMIT = 64
 
 #: `tree_hash` 的**精确**输入键集（契约 §3）。多一个键都拒绝：consistency / coverage /
 #: degradations / created_at 不是语义内容，混进来就会让「同一语义、不同观测证据」算出
-#: 不同哈希（P15-2）。
+#: 不同哈希。
 TREE_KEYS: tuple[str, ...] = (
     "space_id",
     "root_page_id",
@@ -148,7 +148,7 @@ def semantic_bytes(value: Any) -> bytes:
 
 
 def sha256_hex(data: bytes) -> str:
-    """裸 64 位小写 hex（与 v0 evidence/manifest 口径一致，P1.1 裁决不加前缀）。"""
+    """裸 64 位小写 hex。"""
 
     return hashlib.sha256(data).hexdigest()
 

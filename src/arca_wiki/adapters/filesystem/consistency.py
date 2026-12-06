@@ -14,7 +14,7 @@
 调用方是否声明了独占窗口。
 
 窗口指纹 = 整棵树的 `(相对路径, mtime_ns, size)`，覆盖目录成员（mtime）与文件（mtime+size）。
-这是骨架级实现：每次 `begin_read`/`end_read` 各扫一次全树，P1.4 与 store 结合时换成
+这是骨架级实现：每次 `begin_read`/`end_read` 各扫一次全树， 与 store 结合时换成
 「受管写窗口 + 变更计数」的常数代价版本。
 """
 
@@ -158,7 +158,7 @@ class WriteWindow:
     root: str
     stage_dir: str
     same_volume: bool
-    operation_id: str | None = None  # 留 P1.4：恢复日志/幂等续做
+    operation_id: str | None = None  # 留：恢复日志/幂等续做
 
     @property
     def handle(self) -> str:
@@ -224,7 +224,7 @@ class ConsistencyTracker:
 
     # -- 写 ---------------------------------------------------------------
     def begin_write(self, *, operation_id: str | None = None) -> WriteWindow:
-        """开一个受管写入窗口（P1.3 只做骨架：独占计数 + 同卷暂存目录）。"""
+        """开一个受管写入窗口。"""
 
         if self._active_writes:
             raise CommandRejected(
@@ -289,7 +289,7 @@ class ConsistencyTracker:
         return LEVEL_MIXED
 
     def observed_since(self, mark: int) -> bool:
-        """自 `mark` 之后是否每次都拿到了 `observed`（供 P1.4 判定连续性）。"""
+        """自 `mark` 之后是否每次都拿到了 `observed`。"""
 
         return all(
             outcome.level == LEVEL_OBSERVED for outcome in self.outcomes[mark:]

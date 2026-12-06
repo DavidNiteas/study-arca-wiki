@@ -11,12 +11,13 @@
 本模块提供的三件原语：
 
 - `between_order(prev, next)`：在相邻两个 order 之间取间隙值（头插/尾插同样适用）；
-  间隙不足抛 `OrderExhausted`（core 自定义异常，P1.6 映射为 forge 错误码）。
+  间隙不足抛 `OrderExhausted`。
 - `renumber(sibling_orders)`：确定性重编号——保序压缩为等距序列。
 - `equidistant_orders(count)`：把 n 个位置铺成等距序列（显式重排时用）。
 
 步长 `DEFAULT_STEP = 1024`：插入时留出可继续细分的间隙；头/尾插入空间不够时取
 剩余区间的一半，避免一次跳到底（跳底会让下一次追加立刻耗尽）。
+
 """
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-"""skill 同源（P1.8）：模板渲染 + 戳哈希 + 注入 / 校验（三道防漂移）。
+"""skill 同源：模板渲染 + 戳哈希 + 注入 / 校验（三道防漂移）。
 
 ## 单一事实源
 
@@ -23,10 +23,10 @@
 ## 复用 forge 原语（不重造）
 
 forge ``arca_forge.skills`` 的 ``inject`` / ``verify`` 绑死在它自己的包上
-（``PACKAGE = "arca_forge"``，无 source 参数——见 ``docs/deviations-core.md`` P18-2），
+，
 所以本模块**复用它的定义**而不是它的流程：
 
-* ``content_sha256_of``：唯一哈希定义（按 POSIX 相对路径排序，拼 ``relpath\\n字节数\\n字节``）；
+* ``content_sha256_of``：唯一哈希定义（按 POSIX 相对路径排序，拼 ``relpath\n字节数\n字节``）；
 * ``SKILL_META_FILENAME`` / ``SKILL_META_SCHEMA``：注入元数据文件名与 schema（跨工具可读）；
 * ``collect_target_entries``：目标侧收集（含顶层元数据排除、大小写精确匹配）；
 * ``validate_skill_name``：skill 名合法性；
@@ -40,6 +40,7 @@ forge ``arca_forge.skills`` 的 ``inject`` / ``verify`` 绑死在它自己的包
 * ``protocol_unsupported``（调用组，退出码 3）：协议版本失配 → **停手**，不执行任何命令；
 * ``object_corrupt``（内部组，退出码 4）：内容哈希与注入记录不符 = 篡改 / 不完整；
 * ``operation_conflict``（调用组，退出码 3）：skill 过期（命令面或模板变了）→ 重注入。
+
 """
 
 from __future__ import annotations

@@ -48,7 +48,7 @@ def test_envelope_has_exact_contract_field_set_and_no_recovery_payload():
     doc = snapfix.snap(fx.simple_space())
     assert doc.schema == SNAPSHOT_SCHEMA
     assert set(doc.document) == set(ENVELOPE_KEYS)
-    # P15-1：信封里**没有** recovery_payload（自指会被消除）；便利视图才有
+    # 信封里**没有** recovery_payload（自指会被消除）；便利视图才有
     assert "recovery_payload" not in doc.document
     assert doc.as_view()["recovery_payload"] == doc.payload()
 
@@ -178,7 +178,7 @@ def test_page_alias_and_alias_record_are_merged_into_one_table():
 
 
 def test_double_declared_alias_space_is_rejected_before_snapshot():
-    """同一旧名被 page.json 与 aliases.json 各声明一次 = 结构冲突，快照前置拒收（D6/P2-3）。"""
+    """同一旧名被 page.json 与 aliases.json 各声明一次 = 结构冲突，快照前置拒收。"""
 
     model = fx.space(
         [fx.page("page_root"), fx.page("page_a", "page_root", aliases=("old-a",))],
@@ -500,7 +500,7 @@ def test_semantic_hash_of_matches_stored_hash():
 
 
 # ---------------------------------------------------------------------------
-# P2-1 · Native Extension 单列 extension_hash（不进 Portable Core / tree_hash）
+#-1 · Native Extension 单列 extension_hash（不进 Portable Core / tree_hash）
 # ---------------------------------------------------------------------------
 
 
@@ -562,7 +562,7 @@ def test_extension_hash_covers_type_version_and_payload():
 
 
 # ---------------------------------------------------------------------------
-# P2-3 · 快照前置 validate_space（结构错误拒收 / 未解析引用照实登记）
+#-3 · 快照前置 validate_space（结构错误拒收 / 未解析引用照实登记）
 # ---------------------------------------------------------------------------
 
 
@@ -611,7 +611,7 @@ def test_unresolved_only_space_exports_and_records_unresolved():
 
 
 # ---------------------------------------------------------------------------
-# P2-6 · projected 语义排除（P15-14）
+#-6 · projected 语义排除
 # ---------------------------------------------------------------------------
 
 
@@ -631,7 +631,7 @@ def test_projected_flag_flip_does_not_change_semantic_hash():
 
 
 # ---------------------------------------------------------------------------
-# P3-1 · 外来 order 形态 fail-closed（order_ranks 是唯一排序实现）
+#-1 · 外来 order 形态 fail-closed（order_ranks 是唯一排序实现）
 # ---------------------------------------------------------------------------
 
 
@@ -818,7 +818,7 @@ def test_extension_for_unknown_page_is_rejected():
 
 
 # ---------------------------------------------------------------------------
-# P3-g · `unresolved` 两种形状用 `kind` 区分（P15-20）
+#-g · `unresolved` 两种形状用 `kind` 区分
 # ---------------------------------------------------------------------------
 
 
@@ -842,7 +842,7 @@ def test_unresolved_entries_carry_kind_for_both_shapes():
 
 
 def test_derived_reference_resolver_only_flags_core_references():
-    """Plain 派生解析只判**核心引用**：外部地址与相对链接不参与 unresolved（P15-20）。"""
+    """Plain 派生解析只判**核心引用**：外部地址与相对链接不参与 unresolved。"""
 
     from arca_wiki.snapshot.document import UNRESOLVED_DERIVED_REFERENCE
 
@@ -863,7 +863,7 @@ def test_derived_reference_resolver_only_flags_core_references():
 
 
 def test_plain_link_to_rich_extension_anchor_is_not_unresolved():
-    """P1.6 批首修（P1.5 复审建议）：rich 页按**权威内容**判锚点，扩展块不再被误报。
+    """rich 页按**权威内容**判锚点，扩展块不再被误报。
 
     旧实现的 `_reference_resolver` 走 `content_projection`，而 Native Extension 块被剥进
     `extensions`，于是「Plain 正文链接到 rich 扩展块锚点」产生假 unresolved。

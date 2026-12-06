@@ -1,6 +1,6 @@
-"""SQLite 站的验收级用例（P1.9 补 P1-09）：判据 Space 的目录 → SQLite → 目录往返。
+"""SQLite 站的验收级用例：判据 Space 的目录 → SQLite → 目录往返。
 
-与 `scripts/acceptance_p.py` 的 P1 三站同口径：差分的三维（shelf / content_files /
+与 `scripts/acceptance_p.py` 的  三站同口径：差分的三维（shelf / content_files /
 metadata）必须 `equal`，且 `semantic_hash` 相等；decisions：
 - 目录 → SQLite：`save_space` 全量落库；
 - SQLite → 目录：`load_space` + `read_blob_map` 回填字节后由目录后端 `save_space`；
@@ -127,7 +127,7 @@ def test_sqlite_station_snapshot_uses_sqlite_cas_and_ledger(tmp_path):
 
 
 def test_sqlite_station_subtree_snapshot_roundtrip(tmp_path):
-    """P1.10 R1：SQLite 站的子树快照（递归 CTE 过滤）往返 + scope 入账。"""
+    """ .10 R1：SQLite 站的子树快照（递归 CTE 过滤）往返 + scope 入账。"""
 
     from arca_wiki.snapshot import SnapshotDocument
 
@@ -144,7 +144,7 @@ def test_sqlite_station_subtree_snapshot_roundtrip(tmp_path):
     store = S.SqliteStore.create(db)
     store.cas.put(document.document_bytes)
     for data in SB.read_blob_map(db).values():
-        store.cas.put(data)  # P3-4：子树附件字节镜像进 CAS（闭合 blob_manifest）
+        store.cas.put(data)  #-4：子树附件字节镜像进 CAS（闭合 blob_manifest）
     record = store.ledger.append_snapshot(
         snap_id=document.snap_id,
         label="subtree-v1",

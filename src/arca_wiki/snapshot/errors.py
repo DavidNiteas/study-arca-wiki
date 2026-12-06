@@ -1,10 +1,11 @@
-"""snapshot 层的错误类型（P1.5）。
+"""snapshot 层的错误类型。
 
-两层码沿用 P13-10 / P14-16 的做法：**域内细节码 + P1.6 映射 forge 词表**。
-`SnapshotError.code` 是机器可判的字符串；P1.6 冻结词表时再决定收编哪些。
+两层码的做法：**域内细节码 + 映射 forge 词表**。
+`SnapshotError.code` 是机器可判的字符串；词表冻结时再决定收编哪些。
 
 为什么单独一个模块：`canonical` / `document` / `diff` 三个模块都要抛同一族错误，
 把基类放在任一个里都会造出「谁 import 谁」的伪依赖。
+
 """
 
 from __future__ import annotations

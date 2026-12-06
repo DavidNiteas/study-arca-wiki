@@ -3,8 +3,8 @@
 铁律（本批施工约束）：
 
 - `adapters/filesystem` **只依赖 core + stdlib**：可以 import os / pathlib / json / hashlib
-  （这层的职责就是 I/O），但**不得** import `store`（P1.4 链基座）、`interop`（飞书旁挂）、
-  `arca_forge`（协议回执封在 cli.py 层）。
+ （这层的职责就是 I/O），但**不得** import `store`、`interop`（飞书旁挂）、
+ `arca_forge`（协议回执封在 cli.py 层）。
 - 反向也不能有：core 不 import adapters（已由 `test_architecture.py` 守，这里做一次交叉确认）。
 - 适配器不产出协议回执：envelope 的构造只归 cli 层。
 
@@ -54,7 +54,7 @@ ALLOWED_STDLIB = {
     "abc",
     "copy",
     "time",
-    "datetime",  # P7.2：校验目录缓存要记 UTC 时间戳（verified_at / hash-at）
+    "datetime",  #：校验目录缓存要记 UTC 时间戳（verified_at / hash-at）
     "math",
     "string",
     "sqlite3",
@@ -167,7 +167,7 @@ def test_core_does_not_import_adapters():
 def test_adapter_files_exist():
     names = {path.name for path in ADAPTERS.rglob("*.py")}
     assert {"layout.py", "backend.py", "consistency.py", "errors.py"} <= names
-    # P1.4：路径防护提升为共享内核 `arca_wiki/fsops.py`（adapters 与 store 共用），
+    #：路径防护提升为共享内核 `arca_wiki/fsops.py`（adapters 与 store 共用），
     # adapters 里不再保留 paths.py 副本。
     assert (ROOT / "src" / "arca_wiki" / "fsops.py").is_file()
     assert not (ADAPTERS / "filesystem" / "paths.py").exists()

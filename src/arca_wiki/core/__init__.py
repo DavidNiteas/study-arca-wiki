@@ -1,9 +1,9 @@
-"""core · 平台无关的纯语义层（P1.2）。
+"""core · 平台无关的纯语义层。
 
 铁律（本包全体适用，`tests/test_architecture.py` 反向依赖测试守着）：
 
 - 零 I/O：不读文件、不写文件、不碰网络/子进程/时钟以外的环境；只用纯数据结构与纯函数。
-- 零物理知识：不知道目录布局、路径、MIME 之外的宿主细节；物理映射归 `adapters/`（P1.3）。
+- 零物理知识：不知道目录布局、路径、MIME 之外的宿主细节；物理映射归 `adapters/`。
 - 依赖方向 core ← adapters/store/interop/cli：core 不 import forge、adapters、store、interop。
 
 内容契约：`_dev/archive/wiki-foundation/source/_dev/wiki-foundation/`
@@ -21,4 +21,5 @@ space/model.py       SpaceModel 聚合 + 派生视图
 space/invariants.py  validate_space：不变量分级诊断
 space/commands.py    写入命令对象 + apply_command 纯函数（不可变更新）
 ```
+
 """

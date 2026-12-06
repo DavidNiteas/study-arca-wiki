@@ -1,6 +1,6 @@
-"""core 的异常与诊断类型（P1.2 辅助结构）。
+"""core 的异常与诊断类型。
 
-core 不产生协议回执：这里抛出的异常由 CLI 层（P1.6）映射为 forge 错误码词表
+core 不产生协议回执：这里抛出的异常由 CLI 层映射为 forge 错误码词表
 （`arca_forge.protocol.ErrorCode`）。`CommandRejected.code` 直接沿用该词表的字符串值
 （revision_conflict / invalid_tree / alias_conflict / order_exhausted / duplicate_id /
 page_not_found / file_not_found / capability_unsupported / unresolved_reference），
@@ -10,10 +10,11 @@ page_not_found / file_not_found / capability_unsupported / unresolved_reference�
 结构错误用 severity="error"，未解析引用用 severity="unresolved"（契约 Adapter §2
 「不可读不等于不存在」——悬空引用不是结构错误）。
 
-`severity="warning"`（P1.4 增，偏离登记 P14-20）：**可容忍但需要报告的**现象——
+`severity="warning"`：**可容忍但需要报告的**现象——
 例如 store 账本里的半行/跳号/坏行。它与 `unresolved` 的区别是语义域：`unresolved`
 专表「引用未解析」，`warning` 表「数据面有瑕疵但结构仍可用」。`errors()` 只取 error，
 因此 warning 不参与写侧阻断（阻断与否由各层显式判断）。
+
 """
 
 from __future__ import annotations

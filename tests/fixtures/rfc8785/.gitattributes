@@ -1,4 +1,4 @@
 # RFC 8785 官方测试向量是**逐字节**比对对象（期望值是规范后的精确字节，无尾随换行），
 # 因此这里必须禁用一切文本/EOL 转换：否则 core.autocrlf=true 的机器检出成 CRLF，
-# `canonical_json(...) == output` 会假红（P1-1 返修轮实测坑）。
+# `canonical_json(...) == output` 会假红（实测坑）。
 * -text

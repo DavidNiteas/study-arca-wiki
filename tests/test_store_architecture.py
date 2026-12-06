@@ -1,4 +1,4 @@
-"""store 层架构闸门（P1.4）：依赖方向 + 显式版本法 + 根枚举的单一归处。
+"""store 层架构闸门：依赖方向 + 显式版本法 + 根枚举的单一归处。
 
 铁律（本批施工约束，违反=返工）：
 
@@ -13,7 +13,7 @@
 | 7 | **显式版本法**：store 源码不得出现定时器/后台调度/休眠 | 文本黑名单 |
 | 8 | `gc.py` 是四类根的唯一归处（`GC_ROOT_KINDS` + `gc_roots`） | 结构断言 |
 
-第 4 条就是 P1.4 把 `paths.py` 提升为 `arca_wiki/fsops.py` 的理由：若把防护留在
+第 4 条就是  把 `paths.py` 提升为 `arca_wiki/fsops.py` 的理由：若把防护留在
 `adapters/filesystem/` 里，store 要么 import adapters（违反 1），要么复制一份（漂移）。
 """
 

@@ -15,8 +15,8 @@ core（纯语义，零 I/O）← fsops（宿主原语 + 四段式防护）← ad
 store 不 import adapters / interop / snapshot / cli / arca_forge
 ```
 
-`fsops` 是 P1.4 把 P1.3 的 `adapters/filesystem/paths.py` 提升上来的**共享内核**：
-store 与 adapters 都要同一套防护，而两者互不 import 是铁律（登记 P14-1）。
+`fsops` 是 把 的 `adapters/filesystem/paths.py` 提升上来的**共享内核**：
+store 与 adapters 都要同一套防护，而两者互不 import 是铁律。
 
 **显式版本法**：本包没有任何定时器、阈值、后台任务、自动 GC。`put` / `append_*` /
 `scan` / `apply` / `purge` 都只在被显式调用时发生；触发决策归上游业务（01 §2.4）。
@@ -29,6 +29,7 @@ store 与 adapters 都要同一套防护，而两者互不 import 是铁律（�
 ③ pin_object         被 pin 的直接对象
 ④ compress_terminal  压缩终态（所有 folded_into 快照，含被后续压缩折叠的老终态）
 ```
+
 """
 
 from __future__ import annotations

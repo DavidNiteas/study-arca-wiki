@@ -1,4 +1,4 @@
-"""SQLite 后端（P1.9）：DDL / load-save / 事务边界 / 外键 / 父先序 / 诚实声明。
+"""SQLite 后端：DDL / load-save / 事务边界 / 外键 / 父先序 / 诚实声明。
 
 判据来源：`物理映射-数据库.md` §1 表 + `契约-Adapter.md` §1 能力声明。
 """
@@ -118,7 +118,7 @@ def save(db, model=None, **kwargs):
     return SB.save_space(model, str(db), **kwargs)
 
 
-#: SQLite v1 表形状（P1.10 R3 之前：`pages` 没有 `generated` 列）。
+#: SQLite v1 表形状（.10 R3 之前：`pages` 没有 `generated` 列）。
 #: 手工建库用于验证「旧库读路径自动迁移」，不依赖当前 SCHEMA_VERSION。
 V1_DDL: tuple[str, ...] = (
     """
@@ -357,7 +357,7 @@ def test_load_non_sqlite_file_reports_schema_missing(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# P1.10 终修 · P2-1：旧 v1 库读路径（自动迁移 / 映射错误）
+#.10 终修 ·-1：旧 v1 库读路径（自动迁移 / 映射错误）
 # ---------------------------------------------------------------------------
 
 
@@ -430,7 +430,7 @@ def test_v1_migration_failure_reports_schema_outdated(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# P1.10 终修 · P3-3：generated_pages notice（与目录后端对称）
+#.10 终修 ·-3：generated_pages notice（与目录后端对称）
 # ---------------------------------------------------------------------------
 
 

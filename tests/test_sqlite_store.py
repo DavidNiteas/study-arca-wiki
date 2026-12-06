@@ -1,6 +1,6 @@
-"""store 的 SQLite 实现（P1.9）：与 Memory/FS 后端跑同一组接口契约用例。
+"""store 的 SQLite 实现：与 Memory/FS 后端跑同一组接口契约用例。
 
-P14-14 的惯法：接口把语义钉在 `store/cas.py` / `ledger.py` / `pins.py`，各后端实现只
+惯法：接口把语义钉在 `store/cas.py` / `ledger.py` / `pins.py`，各后端实现只
 换物理载体。这里把**同一组断言**分别跑在 `MemoryCas` / `FilesystemCas` / `SqliteCas` 上；
 SQLite 独有的边界（BLOB 上限、整块读、单文件）单列。
 """

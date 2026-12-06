@@ -1,4 +1,4 @@
-"""P1.8 CLI 层行为：`aw skill render / inject / verify` 的回执、退出码与刷新语义。
+""" CLI 层行为：`aw skill render / inject / verify` 的回执、退出码与刷新语义。
 
 沿用 `test_cli.py` 的惯法：回执必须**恰一行 JSON**；用法错误经 `main()` 走协议退出码 3。
 """
@@ -190,7 +190,7 @@ def test_capabilities_lists_skill_commands_and_module():
 
     assert code == 0
     result = receipt["result"]
-    assert result["modules"]["skill"] == "implemented (P1.8)"
+    assert result["modules"]["skill"] == "implemented"
     assert {"skill render", "skill inject", "skill verify"} <= set(result["commands"])
 
 

@@ -1,6 +1,6 @@
-"""store 的 FS 实现（P1.4）：落位 / 防护集成 / gitignore 联动 / 可重建性。
+"""store 的 FS 实现：落位 / 防护集成 / gitignore 联动 / 可重建性。
 
-物理细节集中在这里（`test_cas.py` 只测接口面）；防护用例复用 P1.3 的构造手法
+物理细节集中在这里（`test_cas.py` 只测接口面）；防护用例复用 fsfix 的构造手法
 （junction / 硬链接 / 长路径），但断言的是 **store 的对外行为**，不碰内部实现。
 """
 
@@ -127,7 +127,7 @@ def test_ledger_missing_file_created_on_first_append(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 防护集成（P1.3 四段式防护在 store 上仍然生效）
+# 防护集成（ 四段式防护在 store 上仍然生效）
 # ---------------------------------------------------------------------------
 
 
@@ -424,7 +424,7 @@ def test_git_check_ignore_matches_byte_domain():
 
 
 # ---------------------------------------------------------------------------
-# P1.6 前置清偿 · D-13：CAS 读侧流式 copy_out（正常 / 大文件分块 / 越界目标拒）
+# 前置清偿 · D-13：CAS 读侧流式 copy_out（正常 / 大文件分块 / 越界目标拒）
 # ---------------------------------------------------------------------------
 
 
@@ -474,7 +474,7 @@ def test_copy_out_rejects_target_in_managed_byte_domain(tmp_path):
 
 @pytest.mark.skipif(os.name != "nt", reason="大小写不敏感是 Windows 卷语义；POSIX 下是不同目录")
 def test_copy_out_rejects_case_variant_managed_target(tmp_path):
-    """P2-D：受管域比较必须 normcase 规范化，否则 `.wiki\\OBJECTS\\x` 能绕过检查。"""
+    """受管域比较必须 normcase 规范化，否则 `.wiki\\OBJECTS\\x` 能绕过检查。"""
 
     store = make_store(tmp_path)
     digest = store.cas.put(b"payload")
