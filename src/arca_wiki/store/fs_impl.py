@@ -17,7 +17,7 @@
    对象/账本/pins/trash 的路径都要过 `resolve_inside` 的四段式防护，写路径一律
    「拒绝重解析点 + 拒绝硬链接 + 同卷暂存 + `os.replace` 发布」。
 2. **不做目录 `fsync`**：Windows 打不开目录句柄（实测 `PermissionError`）。崩溃语义见
-   `docs/store-crash-semantics.md`——承诺的是「文件内容 fsync + `os.replace` 原子可见 +
+   崩溃语义——承诺的是「文件内容 fsync + `os.replace` 原子可见 +
    依赖 NTFS 元数据日志」，不承诺掉电后目录项一定落盘。
 3. **单写者**：库不声明并发写安全（01 §4 判断 1 的边界收窄）；账本靠 `O_APPEND`，
    对象发布靠「同内容幂等 + `os.replace`」——两个写者写同一摘要时后写者覆盖的是同字节。

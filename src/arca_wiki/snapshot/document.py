@@ -35,7 +35,7 @@ Parsed 的临时块号（`b1..bn`）**剔除**（契约 §1「临时块号不入
 物理 token / 路径 / mtime / `revision`/ `locations` /
 `locations_note` / `source_page_id` / `source_revision` / `projected` / `created_at` /
 `parent` / `trigger` / `consistency` / `coverage` / `degradations` / `unresolved`。
-字段清单见 `docs/snapshot-semantics.md`。
+字段清单见本模块的投影定义。
 
 """
 

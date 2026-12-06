@@ -35,7 +35,7 @@ station/diffs/*.json    三维差异报告
 p2/<case>/…        反例变体树 + 差异
 p3/<case>/…        故障注入现场、面包屑、恢复后树
 logs/cli-*.json      CLI 回执原文
-report.json / report.md  本次报告（JSON 另抄一份到仓库 docs/）
+report.json / report.md  本次报告（JSON 可另抄到指定目录）
 ```
 
 用法：

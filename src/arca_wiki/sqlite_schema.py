@@ -8,7 +8,7 @@ SQLite 的「表形状」既有适配器侧（pages/files/relations/aliases）�
 放在包根，任何一侧都不需要反向依赖对方。
 
 映射权威：`_dev/archive/wiki-foundation/source/_dev/wiki-foundation/物理映射-数据库.md`
-§1 表。逐条回填（见 `docs/sqlite-backend.md`）：
+§1 表。逐条回填：
 
 | 表 | 权威事实 | PK |
 |---|---|---|

@@ -16,7 +16,7 @@
    未以换行结尾的尾段不算记录；非对齐压缩下末行可能是 compress 行或已被折叠的快照行。
    半行/未提交换行由读侧判定并报告（`ledger_half_line` / `ledger_uncommitted_line`），
    写侧在下次追加前**只截掉从未生效的残字节**（完整 JSON 缺换行要人确认，拒绝追加）。
-   崩溃语义见 `docs/store-crash-semantics.md`。
+   崩溃语义见 store 层约定。
 3. **JSONL 文本**：每行一个 JSON 对象，`keys` 排序 + 紧凑分隔 + UTF-8 + `
 `
    。行字节本身是审计对象——

@@ -14,7 +14,7 @@
 | 7 | pins 原子替换被中断（`publish_staged` 抛） | pins 文件仍是旧版（或不存在），无半截 JSON |
 | 8 | trash 移动到一半失败 | 已移动的在 trash、未移动的仍在池中；旧 plan 失效 |
 
-崩溃语义的**边界**（如实写在 `docs/store-crash-semantics.md`）：不做目录 `fsync`，
+崩溃语义的**边界**（如实登记在 store 层）：不做目录 `fsync`，
 所以「目录项掉电持久」不在承诺内；承诺的是文件内容 fsync + `os.replace` 原子可见。
 """
 

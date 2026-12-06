@@ -896,7 +896,7 @@ def ensure_dir(path: str) -> str:
 def append_bytes(path: str, data: bytes) -> int:
     r"""以 `O_APPEND` 追加字节，`fsync` 后返回写入长度。
 
-    语义约定（store 账本依赖，见 `docs/store-crash-semantics.md`）：
+    语义约定（store 账本依赖）：
 
     - `O_APPEND` 保证每次写入落在文件当前末尾（单写者前提下不会覆盖既有字节）；
     - 单次 `os.write` 只保证「写多少算多少」——崩溃可能留下**半行**，读侧按行容错

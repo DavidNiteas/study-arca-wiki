@@ -4,7 +4,7 @@
 （`CasStore` / `Ledger` / `PinStore`）的实现，而铁律是 **adapters 与 store 互不 import**。
 表形状放在共享内核 `arca_wiki.sqlite_schema`，两侧都只依赖它（与 `fsops` 同理）。
 
-三条相对 FS 实现的差异（都已在 `docs/sqlite-backend.md` 登记）：
+三条相对 FS 实现的差异（SQLite 后端口径）：
 
 1. **CAS 是整块 BLOB**：`put_stream` 仍边读边算摘要，但落库是单个 BLOB（受
    `MAX_BLOB_BYTES` 限制）；`copy_out` 从库内字节分块写出，不做「读侧流式」
