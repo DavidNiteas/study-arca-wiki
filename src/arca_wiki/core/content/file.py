@@ -36,8 +36,8 @@ STORAGE_TEXT = "text"
 STORAGE_OBJECTS = "objects"
 STORAGE_KINDS = frozenset({STORAGE_TEXT, STORAGE_OBJECTS})
 
-#: 裸 64 位小写十六进制
-SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+#: 裸 64 位小写十六进制（`\Z` 而非 `$`：`$` 会放行「64 hex + 尾随换行」）
+SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
 
 #: 标准 MIME 形状（type/subtype）
 MEDIA_TYPE_RE = re.compile(r"^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$")

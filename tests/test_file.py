@@ -22,6 +22,12 @@ def test_sha256_must_be_naked_lowercase_hex64():
         assert "invalid_sha256" in codes, bad
 
 
+def test_sha256_rejects_trailing_newline():
+    """P3-1：`$` 会放行「64 hex + 尾随换行」，必须用 `\\Z`/fullmatch 判非法。"""
+
+    assert "invalid_sha256" in fx.codes(validate_file(fx.file_record(sha256="0" * 64 + "\n")))
+
+
 def test_size_must_be_non_negative_int():
     assert "invalid_size" in fx.codes(validate_file(fx.file_record(size=-1)))
     assert "invalid_size" in fx.codes(validate_file(fx.file_record(size=True)))  # type: ignore[arg-type]

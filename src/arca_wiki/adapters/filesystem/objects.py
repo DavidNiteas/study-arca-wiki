@@ -40,11 +40,11 @@ E_OBJECT_CORRUPT = "E_OBJECT_CORRUPT"
 #: 流式读写块大小（1 MiB，与 fsops.read_guarded 同口径）
 DEFAULT_CHUNK = 1 << 20
 
-#: 对象名 = 裸 64 位小写十六进制（内容寻址，不接受其它形态）
-SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+#: 对象名 = 裸 64 位小写十六进制（内容寻址，不接受其它形态；`\Z` 拒绝尾随换行）
+SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
 
-#: 两级分片的每段长度与字符集
-_SHARD_RE = re.compile(r"^[0-9a-f]{2}$")
+#: 两级分片的每段长度与字符集（同样 `\Z`：分片名不得夹带尾随换行）
+_SHARD_RE = re.compile(r"^[0-9a-f]{2}\Z")
 
 
 @dataclass(frozen=True)

@@ -6,7 +6,7 @@
 > （`tests/test_skill_render.py` 会拦住「生成物 ≠ 现场渲染」）。
 
 `arca-wiki`（`aw`）是 Study Arca 家族的**承载层**工具：管 Space / Page / File /
-Relation、快照链（CAS + 追加式账本）、GC、pin。它**不认识业务语义**——claim /
+Relation 的物理读写与整树完整性校验。它**不认识业务语义**——claim /
 cycle / WorkPackage 是上层 `study-arca`（`sa`）的事。
 
 ## 先读哪一节
@@ -26,15 +26,15 @@ cycle / WorkPackage 是上层 `study-arca`（`sa`）的事。
 | tool | `study-arca-wiki` |
 | tool_version | `1.1.2` |
 | protocol_version | `1` |
-| commands_sha256 | `3553d3a549ad241ab73df9684a9ca8b60c6d93a47cb2240aa15d8882d1b5aff1` |
+| commands_sha256 | `0695f4ae4a5ca2eb71f8122f66da1e61ab2f00937006436f844e493b1b50d00b` |
 
 ## 1. 适用范围
 
 用 `aw` 当且仅当你需要**物理层操作**：建 / 读 Space、列页、读正文、取文件字节、
-打快照、对账快照差异、GC、pin 保护。
+校验整树完整性（`verify`）。
 
 操作面优先级（01 §2.6）：**先找 `sa` 的业务操作**（登记来源、改 claim、跑 cycle 等），
-`sa` 没有提供的机制才动用 `aw` 的操作面。业务回滚绑业务快照，物理回滚走 `aw`。
+`sa` 没有提供的机制才动用 `aw` 的操作面。版本 = 项目 git 的 commit（1.3.0 起）。
 
 ## 2. 接手协议（会话开始先做这一步）
 
@@ -60,24 +60,13 @@ cycle / WorkPackage 是上层 `study-arca`（`sa`）的事。
 |---|---|---|
 | `aw capabilities` | 能力声明（forge 协议握手入口；含 skill 同源握手块）。 | — |
 | `aw content read` | 正文**权威**读取（plain=index.md / rich=content.json）+ 投影降级报告。 | `directory`: 必需，str<br>`--page`: 必需，str |
-| `aw file copy-out` | 从 CAS 分块取字节到目标路径（目标经防护；不得写进 `.wiki/objects\|trash`）。 | `directory`: 必需，str<br>`--digest`: 必需，str<br>`--out`: 必需，str |
+| `aw file copy-out` | 按 manifest 定位一份文件，把权威字节复制到目标（对象区优先，物化视图回退）。 1.3.0：Space 单池 CAS 退役，`--digest` 不再唯一；改为 `--page` + `--file`。 | `directory`: 必需，str<br>`--page`: 必需，str<br>`--file`: 必需，str<br>`--out`: 必需，str |
 | `aw file list` | 列出文件（清单事实 + 当前物理路径）；可按 owner / media_type / schema 过滤。 | `directory`: 必需，str<br>`--page`: str<br>`--media-type`: str<br>`--schema`: str |
-| `aw gc apply` | 按报告哈希回收孤儿 → trash（不可逆动作：哈希绑定 + 诊断停手）。 | `directory`: 必需，str<br>`--plan-hash`: 必需，str<br>`--allow-problems`: 标志，bool |
-| `aw gc purge` | 物理删除某天 trash（不可逆动作：日期必填，不看默认值）。 | `directory`: 必需，str<br>`--date`: 必需，str |
-| `aw gc scan` | dry-run：孤儿清单 + 报告哈希（`plan_hash` 是 apply 的唯一凭据）。 | `directory`: 必需，str |
-| `aw gc trash` | trash 现状 + 已过保留期的日期（只报告，不自动 purge）。 | `directory`: 必需，str |
 | `aw page get` | 单页元信息（含物理绑定、附属文件、别名；rich 页附 block 锚点清单）。 | `directory`: 必需，str<br>`--page`: 必需，str |
 | `aw page list` | 列出整棵页树（按 PageId 排序；`path` 是当前物理绑定）。 | `directory`: 必需，str |
-| `aw pin add` | 登记一条 pin（快照 xor 对象；重复登记是调用方 bug → 拒绝）。 | `directory`: 必需，str<br>`--snapshot`: str<br>`--object`: str<br>`--reason`: 必需，str |
-| `aw pin list` | pin 主表（权威）+ 整表指纹。 | `directory`: 必需，str |
-| `aw pin remove` | 移除一条 pin（不可逆：GC 保护随之失效；目标不存在即拒绝）。 | `directory`: 必需，str<br>`--target`: 必需，str |
 | `aw skill inject` | 渲染并注入本 skill，写 `.forge-skill.json` 元数据（默认拒绝覆盖，--force 覆盖）。 | `--target -t`: str<br>`--force`: 标志，bool |
 | `aw skill render` | 渲染 SKILL.md（戳 tool_version / protocol_version / commands_sha256）；--check 做构建期防漂移。 | `--out`: str<br>`--check`: 标志，bool |
 | `aw skill verify` | 重算 content_sha256 + 比对协议/命令面戳 + 索引结构；任一漂移即 invalid。 | `--target -t`: str |
-| `aw snapshot create` | 语义投影 → 快照文档 → 字节入 CAS → 账本追加（严格入口只拒坏树/未闭合发布；开放目录下 consistency=mixed 仍提交，无损证明需声明独占读窗口）。 | `directory`: 必需，str<br>`--label`: 必需，str<br>`--parent`: str<br>`--subtree`: str |
-| `aw snapshot diff` | 三维对账（书架 / 内容与文件 / 承诺元信息）：`wiki-diff/v1` 报告。 | `directory`: 必需，str<br>`--a`: 必需，str<br>`--b`: 必需，str |
-| `aw snapshot list` | 账本里的全部快照（含被压缩折叠的）与活跃 head。 | `directory`: 必需，str |
-| `aw snapshot show` | 读一条快照：账本行 + CAS 里的快照文档（校验 semantic_hash）。 | `directory`: 必需，str<br>`--snap`: str |
 | `aw space init` | 布局初始化（`.wiki/space.json` + 根页）+ `.gitignore` 落盘（已有文件不覆盖）。 | `directory`: 必需，str<br>`--name`: str<br>`--force`: 标志，bool |
 | `aw space inspect` | 能力声明直出（契约 Adapter §1：接口存在 ≠ 当前可用；space_id 非法即不可用）。 | `directory`: 必需，str |
 | `aw verify` | 全树合法性：结构 + 清单哈希（load 已校验）+ 面包屑/占位/完整性单列报告。 | `directory`: 必需，str |

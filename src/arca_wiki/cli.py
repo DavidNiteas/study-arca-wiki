@@ -1,4 +1,4 @@
-"""arca-wiki CLI：物理操作 + 快照原语，全部走 forge 惯法。
+"""arca-wiki CLI：物理操作与读取面，全部走 forge 惯法。
 
 协议纪律（01 §2.6 L3 / forge `typer_ext`）：
 
@@ -9,11 +9,10 @@
 
 设计约束（本批）：
 
-- 命令主体 ≤20 行，业务全部落在 adapters / store / snapshot 的公开函数上；
-- **可派生**：参数与动作一一对应，MCP 桥将来只做白名单派生（`gc apply`/`purge`/`pin remove`
-  等不可逆动作的参数防护现在就参数化，便于白名单排除）；
-- **显式版本法**：库不自动打快照。`snapshot create` 的 `trigger` 记录
-  `{"kind": "command", "label": ...}`，触发决策归调用方。
+- 命令主体 ≤20 行，业务全部落在 adapters 的公开函数上；
+- **可派生**：参数与动作一一对应，MCP 桥将来只做白名单派生；
+- **Space 级存储命令已退役**（version-chain 1.3.0）：`snapshot` / `gc` / `pin` 三个子命令组
+  已删除（`snapshot/` 包本身保留为纯语义投影，供完整性判定复用）；版本 = 项目 git commit。
 
 """
 
@@ -21,7 +20,6 @@ from __future__ import annotations
 
 import functools
 import hashlib
-import json
 from pathlib import Path
 from typing import Any, Callable
 
@@ -33,39 +31,16 @@ from arca_forge.typer_ext import receipt_command, run_app
 from arca_wiki import PROTOCOL_VERSION, TOOL_ID, __version__
 from arca_wiki import fsops
 from arca_wiki import skillpack
-from arca_wiki import store as S
-from arca_wiki.actions import snapshot_into_store
-from arca_wiki.adapters.filesystem import backend, layout
+from arca_wiki.adapters.filesystem import backend, layout, objects
 from arca_wiki.adapters.filesystem.errors import AdapterRejected, LoadResult, StructureError
 from arca_wiki.core.content import ast
 from arca_wiki.core.content.page import PROFILE_PLAIN, PROFILE_RICH
 from arca_wiki.core.errors import InvalidId
 from arca_wiki.core.identity.ids import validate_space_id
 from arca_wiki.core.space.invariants import validate_space
-from arca_wiki.snapshot import SnapshotDocument, diff as diff_snapshots
-from arca_wiki.snapshot.errors import SnapshotError
 
 #: 新 Space 的根 PageId（与物理层 `init_space` 的默认同形；一个 Space 单根）
 ROOT_PAGE_ID = "page_root"
-
-#: `snapshot create` 里 label 的长度上限（trigger 是账本 ≤200 字符的自由文本字段）
-MAX_LABEL_CHARS = 160
-
-#: 账本细节码 → forge 词表
-_LEDGER_CODES = {
-    "ledger_parent_mismatch": ErrorCode.snapshot_conflict,
-    "ledger_unknown_snapshot": ErrorCode.snapshot_not_found,
-    "ledger_duplicate_snapshot": ErrorCode.snapshot_conflict,
-    "ledger_uncommitted_line": ErrorCode.invalid_tree,
-    "ledger_write_failed": ErrorCode.io_error,
-}
-
-#: snapshot 细节码 → forge 词表
-_SNAPSHOT_CODES = {
-    "invalid_tree": ErrorCode.invalid_tree,
-    "snapshot_semantic_hash_mismatch": ErrorCode.object_corrupt,
-    "snapshot_schema_unsupported": ErrorCode.schema_unsupported,
-}
 
 #: forge 词表全集（用于判断域内码是否需要替换成词表内码以得到正确退出码）
 _KNOWN_FORGE_CODES = frozenset(code.value for code in ErrorCode)
@@ -107,51 +82,6 @@ def cli_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
             raise ForgeError(
                 exc.code, exc.message, {"detail_code": exc.detail_code, "object_id": exc.subject}
             ) from exc
-        except S.InvalidDigest as exc:
-            raise ForgeError(ErrorCode.usage_error, exc.message, {"detail_code": exc.code}) from exc
-        except S.ObjectMissing as exc:
-            raise ForgeError(
-                ErrorCode.object_missing, exc.message, {"sha256": exc.digest}
-            ) from exc
-        except S.ObjectCorrupt as exc:
-            raise ForgeError(
-                ErrorCode.object_corrupt, exc.message, {"sha256": exc.digest}
-            ) from exc
-        except S.CasError as exc:
-            raise ForgeError(
-                ErrorCode.io_error, exc.message, {"detail_code": exc.code, "sha256": exc.digest}
-            ) from exc
-        except S.LedgerError as exc:
-            code = _LEDGER_CODES.get(exc.code, ErrorCode.invalid_tree)
-            raise ForgeError(code, exc.message, {"detail_code": exc.code}) from exc
-        except S.PinError as exc:
-            code = (
-                ErrorCode.pin_conflict
-                if exc.code in ("pin_conflict", "pin_not_found")
-                else ErrorCode.invalid_tree
-            )
-            details = {"detail_code": exc.code}
-            if exc.code == "pin_not_found":
-                details["missing"] = True
-            raise ForgeError(code, exc.message, details) from exc
-        except S.GcError as exc:
-            code = {
-                "gc_plan_stale": ErrorCode.plan_mismatch,
-                "gc_trash_invalid": ErrorCode.usage_error,
-                "gc_apply_incomplete": ErrorCode.invalid_tree,
-            }.get(exc.code, ErrorCode.invalid_tree)
-            # 部分移动已完成 = 「部分未知」档（退出码 2），不是 I/O 损坏（4）
-            status = "partial" if exc.code == "gc_apply_incomplete" else "rejected"
-            details = {"detail_code": exc.code}
-            if isinstance(exc, S.GcApplyIncomplete):
-                details["moved"] = [item.to_dict() for item in exc.moved]
-                details["failed"] = exc.failed.digest
-            if isinstance(exc, S.PlanProblems):
-                details["problems"] = list(exc.problems)
-            raise ForgeError(code, exc.message, details, status=status) from exc
-        except SnapshotError as exc:
-            code = _SNAPSHOT_CODES.get(exc.code, ErrorCode.invalid_tree)
-            raise ForgeError(code, exc.message, {"detail_code": exc.code}) from exc
 
     return wrapper
 
@@ -202,27 +132,6 @@ def _page_row(record: Any, path: str) -> dict[str, Any]:
     }
 
 
-def _store(directory: str) -> S.FilesystemStore:
-    return S.FilesystemStore.open(_root(directory))
-
-
-def _resolve_snapshot(view: Any, ref: str) -> Any:
-    record = view.head if ref in ("head", "", None) else view.snapshots.get(ref)
-    if record is None:
-        raise ForgeError(
-            ErrorCode.snapshot_not_found,
-            f"快照不存在：{ref}" if ref not in ("head", "", None) else "账本里还没有快照",
-            {"snap_id": ref},
-        )
-    return record
-
-
-def _read_document(store: S.FilesystemStore, record: Any) -> SnapshotDocument:
-    return SnapshotDocument.from_bytes(
-        store.cas.get(record.recovery_payload.snapshot_document)
-    )
-
-
 # ---------------------------------------------------------------------------
 # 应用与命令组
 # ---------------------------------------------------------------------------
@@ -230,15 +139,12 @@ def _read_document(store: S.FilesystemStore, record: Any) -> SnapshotDocument:
 app = typer.Typer(
     add_completion=False,
     no_args_is_help=False,
-    help="arca-wiki CLI：Space/Page/Content/File/Verify/Snapshot/GC/Pin 物理操作面",
+    help="arca-wiki CLI：Space/Page/Content/File/Verify/Skill 物理操作面",
 )
 space_app = typer.Typer(add_completion=False, no_args_is_help=True, help="Space 生命周期")
 page_app = typer.Typer(add_completion=False, no_args_is_help=True, help="页读取")
 content_app = typer.Typer(add_completion=False, no_args_is_help=True, help="正文权威读取")
 file_app = typer.Typer(add_completion=False, no_args_is_help=True, help="文件清单与字节取出")
-snapshot_app = typer.Typer(add_completion=False, no_args_is_help=True, help="快照原语（显式版本法）")
-gc_app = typer.Typer(add_completion=False, no_args_is_help=True, help="GC 三段式（显式调用）")
-pin_app = typer.Typer(add_completion=False, no_args_is_help=True, help="pin 保护声明")
 skill_app = typer.Typer(
     add_completion=False, no_args_is_help=True, help="skill 同源：渲染 / 注入 / 校验（三道防漂移）"
 )
@@ -248,9 +154,6 @@ for _sub, _name in (
     (page_app, "page"),
     (content_app, "content"),
     (file_app, "file"),
-    (snapshot_app, "snapshot"),
-    (gc_app, "gc"),
-    (pin_app, "pin"),
     (skill_app, "skill"),
 ):
     app.add_typer(_sub, name=_name)
@@ -300,23 +203,13 @@ _CAPABILITIES: dict[str, Any] = {
         "file list",
         "file copy-out",
         "verify",
-        "snapshot create",
-        "snapshot list",
-        "snapshot show",
-        "snapshot diff",
-        "gc scan",
-        "gc apply",
-        "gc trash",
-        "gc purge",
-        "pin add",
-        "pin list",
-        "pin remove",
         "skill render",
         "skill inject",
         "skill verify",
     ],
     # MCP 桥派生时按此清单排除不可逆/人工确认动作（01 §2.6）
-    "irreversible": ["gc apply", "gc purge", "pin remove"],
+    # 1.3.0：Space 级存储命令（snapshot/gc/pin）退役后没有不可逆命令面。
+    "irreversible": [],
 }
 
 
@@ -579,14 +472,74 @@ def file_list(
 @cli_errors
 def file_copy_out(
     directory: str = typer.Argument(..., help="Space 根目录"),
-    digest: str = typer.Option(..., "--digest", help="CAS 对象摘要（sha256 hex）"),
-    out: str = typer.Option(..., "--out", help="目标文件路径"),
+    page: str = typer.Option(..., "--page", help="PageId（也接受物理相对目录，如 alpha）"),
+    file: str = typer.Option(..., "--file", help="FileId（manifest 条目）"),
+    out: str = typer.Option(..., help="目标文件路径"),
 ) -> tuple[str, dict]:
-    """从 CAS 分块取字节到目标路径（目标经防护；不得写进 `.wiki/objects|trash`）。"""
+    """按 manifest 定位一份文件，把权威字节复制到目标（对象区优先，物化视图回退）。
 
-    store = _store(directory)
-    written = store.cas.copy_out(digest, out)
-    return "committed", {"sha256": digest, "out": str(out), "bytes": written}
+    1.3.0：Space 单池 CAS 退役，`--digest` 不再唯一；改为 `--page` + `--file`。
+    """
+
+    root = _root(directory)
+    result = _load(root)
+    model = _usable(result)
+    page_id = (
+        page
+        if page in result.page_paths
+        else next((item for item, rel in result.page_paths.items() if rel == page), None)
+    )
+    if page_id is None:
+        raise ForgeError(ErrorCode.page_not_found, f"页不存在：{page}", {"page_id": page})
+    page_rel = result.page_paths[page_id]
+    record = model.files.get(file)
+    if record is None or record.owner_page_id != page_id:
+        raise ForgeError(
+            ErrorCode.file_not_found,
+            f"页 {page_id} 下没有文件：{file}",
+            {"page_id": page_id, "file_id": file},
+        )
+    entries, _ = layout.read_manifest(root, page_rel)
+    entry = next((item for item in entries if item.file_id == file), None)
+    if entry is None:
+        raise ForgeError(
+            ErrorCode.file_not_found,
+            f"页 {page_id} 的 manifest 没有文件：{file}",
+            {"page_id": page_id, "file_id": file},
+        )
+    if entry.uses_objects:
+        try:
+            payload = objects.get(root, page_rel, entry.sha256)
+        except fsops.PathGuardError as exc:
+            code = (
+                ErrorCode.object_missing
+                if exc.code == fsops.E_PATH_MISSING
+                else ErrorCode.object_corrupt
+                if exc.code == objects.E_OBJECT_CORRUPT
+                else ErrorCode.io_error
+            )
+            raise ForgeError(code, exc.message, {"sha256": entry.sha256}) from exc
+        digest = entry.sha256
+    else:
+        relative = layout.space_relative_file_path(page_rel, entry.path)
+        try:
+            payload = fsops.read_guarded(root, relative).data
+        except fsops.PathGuardError as exc:
+            raise ForgeError(
+                ErrorCode.bytes_unavailable, exc.message, {"path": relative}
+            ) from exc
+        digest = hashlib.sha256(payload).hexdigest()
+    try:
+        fsops.atomic_write(str(out), payload)
+    except (fsops.PathGuardError, OSError) as exc:
+        raise ForgeError(ErrorCode.io_error, str(exc), {"out": str(out)}) from exc
+    return "committed", {
+        "page_id": page_id,
+        "file_id": file,
+        "sha256": digest,
+        "out": str(out),
+        "bytes": len(payload),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -652,260 +605,6 @@ def verify(directory: str = typer.Argument(..., help="Space 根目录")) -> tupl
     if usable:
         return "ok", payload
     return ("unavailable" if result.model is None else "invalid"), payload
-
-
-# ---------------------------------------------------------------------------
-# snapshot（显式版本法：库只提供原语，触发归调用方）
-# ---------------------------------------------------------------------------
-
-
-def _trigger(label: str) -> str:
-    return json.dumps({"kind": "command", "label": label}, separators=(",", ":"), ensure_ascii=False)
-
-
-@snapshot_app.command("create")
-@receipt_command("snapshot create")
-@cli_errors
-def snapshot_create(
-    directory: str = typer.Argument(..., help="Space 根目录"),
-    label: str = typer.Option(..., "--label", help="快照标签（进账本，≤160 字符）"),
-    parent: str | None = typer.Option(None, "--parent", help="父快照（省略=自动接当前 head）"),
-    subtree: str | None = typer.Option(
-        None,
-        "--subtree",
-        help="只冻结该 Page 子树（scope=subtree:<page_id>；与全 Space 快照共存同一账本）",
-    ),
-) -> tuple[str, dict]:
-    """语义投影 → 快照文档 → 字节入 CAS → 账本追加（严格入口只拒坏树/未闭合发布；开放目录下 consistency=mixed 仍提交，无损证明需声明独占读窗口）。"""
-
-    if len(label) > MAX_LABEL_CHARS:
-        raise ForgeError(ErrorCode.usage_error, f"label 超过 {MAX_LABEL_CHARS} 字符")
-    root = _root(directory)
-    document, record, read = snapshot_into_store(
-        _store(root).create(),
-        root,
-        label=label,
-        trigger=_trigger(label),
-        parent=parent,
-        subtree=subtree,
-    )
-    return "committed", {
-        "snap_id": record.snap_id,
-        "seq": record.seq,
-        "label": record.label,
-        "trigger": record.trigger,
-        "parent": record.parent,
-        "scope": record.scope,
-        "semantic_hash": record.semantic_hash,
-        "document_digest": document.document_digest,
-        "objects": len(document.objects),
-        "consistency": read.consistency,
-        "pages": len(document.semantics.get("pages") or ()),
-    }
-
-
-@snapshot_app.command("list")
-@receipt_command("snapshot list")
-@cli_errors
-def snapshot_list(directory: str = typer.Argument(..., help="Space 根目录")) -> tuple[str, dict]:
-    """账本里的全部快照（含被压缩折叠的）与活跃 head。"""
-
-    view = _store(directory).ledger.view()
-    rows = [
-        {
-            "snap_id": record.snap_id,
-            "seq": record.seq,
-            "label": record.label,
-            "trigger": record.trigger,
-            "parent": record.parent,
-            "semantic_hash": record.semantic_hash,
-            "scope": record.scope,
-            "state": view.state_of(record.snap_id),
-        }
-        for record in view.records
-        if isinstance(record, S.SnapshotRecord)
-    ]
-    return "ok", {
-        "head": view.head.snap_id if view.head is not None else None,
-        "count": len(rows),
-        "snapshots": rows,
-        "issues": [issue.to_violation().to_dict() for issue in view.issues],
-    }
-
-
-@snapshot_app.command("show")
-@receipt_command("snapshot show")
-@cli_errors
-def snapshot_show(
-    directory: str = typer.Argument(..., help="Space 根目录"),
-    snap: str = typer.Option("head", "--snap", help="快照 ID 或 head"),
-) -> tuple[str, dict]:
-    """读一条快照：账本行 + CAS 里的快照文档（校验 semantic_hash）。"""
-
-    store = _store(directory)
-    record = _resolve_snapshot(store.ledger.view(), snap)
-    document = _read_document(store, record)
-    return "ok", {"record": record.to_dict(), "document": document.to_dict()}
-
-
-@snapshot_app.command("diff")
-@receipt_command("snapshot diff")
-@cli_errors
-def snapshot_diff(
-    directory: str = typer.Argument(..., help="Space 根目录"),
-    a: str = typer.Option(..., "--a", help="基准快照 ID 或 head"),
-    b: str = typer.Option(..., "--b", help="对照快照 ID 或 head"),
-) -> tuple[str, dict]:
-    """三维对账（书架 / 内容与文件 / 承诺元信息）：`wiki-diff/v1` 报告。"""
-
-    store = _store(directory)
-    view = store.ledger.view()
-    left = _resolve_snapshot(view, a)
-    right = _resolve_snapshot(view, b)
-    report = diff_snapshots(_read_document(store, left), _read_document(store, right))
-    return "ok", {"a": left.snap_id, "b": right.snap_id, **report.to_dict()}
-
-
-# ---------------------------------------------------------------------------
-# gc（显式三段式；不可逆动作靠参数防护，MCP 面派生时排除）
-# ---------------------------------------------------------------------------
-
-
-@gc_app.command("scan")
-@receipt_command("gc scan")
-@cli_errors
-def gc_scan(directory: str = typer.Argument(..., help="Space 根目录")) -> tuple[str, dict]:
-    """dry-run：孤儿清单 + 报告哈希（`plan_hash` 是 apply 的唯一凭据）。"""
-
-    plan = _store(directory).gc.scan()
-    return "ok", plan.to_dict()
-
-
-@gc_app.command("apply")
-@receipt_command("gc apply")
-@cli_errors
-def gc_apply(
-    directory: str = typer.Argument(..., help="Space 根目录"),
-    plan_hash: str = typer.Option(..., "--plan-hash", help="scan 报告哈希（防过期误删）"),
-    allow_problems: bool = typer.Option(
-        False, "--allow-problems", help="计划含诊断时仍回收（显式承担风险）"
-    ),
-) -> tuple[str, dict]:
-    """按报告哈希回收孤儿 → trash（不可逆动作：哈希绑定 + 诊断停手）。"""
-
-    receipt = _store(directory).gc.apply(plan_hash, allow_problems=allow_problems)
-    return "committed", receipt.to_dict()
-
-
-@gc_app.command("trash")
-@receipt_command("gc trash")
-@cli_errors
-def gc_trash(directory: str = typer.Argument(..., help="Space 根目录")) -> tuple[str, dict]:
-    """trash 现状 + 已过保留期的日期（只报告，不自动 purge）。"""
-
-    trash = _store(directory).trash
-    dates = trash.dates()
-    entries = trash.entries()
-    return "ok", {
-        "dates": list(dates),
-        "entries": list(entries),
-        "count": len(entries),
-        "retention_days": S.TRASH_RETENTION_DAYS,
-        "purgeable_dates": list(S.expired_dates(dates)),
-    }
-
-
-@gc_app.command("purge")
-@receipt_command("gc purge")
-@cli_errors
-def gc_purge(
-    directory: str = typer.Argument(..., help="Space 根目录"),
-    date: str = typer.Option(..., "--date", help="要物理删除的 trash 日期（YYYY-MM-DD，必填）"),
-) -> tuple[str, dict]:
-    """物理删除某天 trash（不可逆动作：日期必填，不看默认值）。"""
-
-    removed = _store(directory).gc.purge(date)
-    return "committed", {"date": date, "removed": list(removed), "count": len(removed)}
-
-
-# ---------------------------------------------------------------------------
-# pin
-# ---------------------------------------------------------------------------
-
-
-@pin_app.command("add")
-@receipt_command("pin add")
-@cli_errors
-def pin_add(
-    directory: str = typer.Argument(..., help="Space 根目录"),
-    snapshot: str | None = typer.Option(None, "--snapshot", help="要保护的快照 ID"),
-    object_id: str | None = typer.Option(None, "--object", help="要保护的 CAS 对象摘要"),
-    reason: str = typer.Option(..., "--reason", help="保护理由（审计）"),
-) -> tuple[str, dict]:
-    """登记一条 pin（快照 xor 对象；重复登记是调用方 bug → 拒绝）。"""
-
-    if bool(snapshot) == bool(object_id):
-        raise ForgeError(ErrorCode.usage_error, "必须且只能给 --snapshot 或 --object 之一")
-    if object_id is not None and not S.is_digest(object_id):
-        # 用户输入形状错误统一报 usage_error（不是「树非法」）
-        raise ForgeError(
-            ErrorCode.usage_error,
-            f"--object 必须是 64 位小写 hex sha256：{object_id!r}",
-        )
-    target = (
-        S.PinTarget(S.TARGET_SNAPSHOT, snapshot)
-        if snapshot
-        else S.PinTarget(S.TARGET_OBJECT, object_id)
-    )
-    pins = _store(directory).pins.add(target, reason=reason)
-    return "committed", {
-        "pin": target.to_dict(),
-        "reason": reason,
-        "count": len(pins),
-        "entries": [entry.to_dict() for entry in pins],
-    }
-
-
-@pin_app.command("list")
-@receipt_command("pin list")
-@cli_errors
-def pin_list(directory: str = typer.Argument(..., help="Space 根目录")) -> tuple[str, dict]:
-    """pin 主表（权威）+ 整表指纹。"""
-
-    pins = _store(directory).pins.load()
-    return "ok", {
-        "schema": S.PINS_SCHEMA,
-        "count": len(pins),
-        "entries": [entry.to_dict() for entry in pins],
-        "digest": pins.digest(),
-    }
-
-
-@pin_app.command("remove")
-@receipt_command("pin remove")
-@cli_errors
-def pin_remove(
-    directory: str = typer.Argument(..., help="Space 根目录"),
-    target: str = typer.Option(..., "--target", help="快照 ID 或对象摘要（按主表查 kind）"),
-) -> tuple[str, dict]:
-    """移除一条 pin（不可逆：GC 保护随之失效；目标不存在即拒绝）。"""
-
-    pins = _store(directory).pins
-    table = pins.load()
-    if table.has(S.TARGET_OBJECT, target):
-        kind = S.TARGET_OBJECT
-    elif table.has(S.TARGET_SNAPSHOT, target):
-        kind = S.TARGET_SNAPSHOT
-    else:
-        raise ForgeError(
-            ErrorCode.pin_conflict, f"未 pin 的目标：{target}", {"target": target, "missing": True}
-        )
-    remaining = pins.remove(kind, target)
-    return "committed", {
-        "removed": {"kind": kind, "id": target},
-        "count": len(remaining),
-        "entries": [entry.to_dict() for entry in remaining],
-    }
 
 
 # ---------------------------------------------------------------------------

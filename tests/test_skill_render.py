@@ -121,7 +121,7 @@ def test_command_table_covers_every_leaf_command():
     text = _rendered()
     surface = skillpack.command_surface(app)
 
-    assert len(surface) >= 20, "命令面数量异常（19 条 + skill 三条）"
+    assert len(surface) >= 10, "命令面数量异常（Space 级存储命令已退役）"
     for row in surface:
         assert f"`aw {row['name']}`" in text, row["name"]
     rows = [line for line in text.splitlines() if line.startswith("| `aw ")]
@@ -132,7 +132,7 @@ def test_command_table_shows_params_and_defaults():
     text = _rendered()
 
     # 位置参数用反引号名、选项用旗标；两者都必须出现在表里
-    assert "`--label`: 必需，str" in text
+    assert "`--file`: 必需，str" in text
     assert "`directory`: 必需，str" in text
     assert "`--force`: 标志，bool" in text
 

@@ -16,9 +16,7 @@ import io
 import json
 
 import fsfix
-import typer
-from arca_wiki import store as S
-from arca_wiki.cli import app, main
+from arca_wiki.cli import main
 
 
 def _receipt(stdout: str) -> dict:
@@ -61,9 +59,13 @@ def test_capabilities_receipt_lists_command_surface():
     result = receipt["result"]
     assert result["receipt_schema"] == "forge.cli-receipt/1"
     assert result["modules"]["cli"] == "implemented"
-    assert {"snapshot create", "gc apply", "pin add", "verify"} <= set(result["commands"])
-    # 不可逆动作显式登记（MCP 桥派生时排除）
-    assert result["irreversible"] == ["gc apply", "gc purge", "pin remove"]
+    assert {"file copy-out", "verify", "skill render"} <= set(result["commands"])
+    # 1.3.0：Space 级存储命令（snapshot/gc/pin）已退役，能力面不得再声明
+    assert not any(
+        command.split()[0] in {"snapshot", "gc", "pin"} for command in result["commands"]
+    )
+    # 退役后没有不可逆命令面
+    assert result["irreversible"] == []
 
 
 def test_version_receipt():
@@ -334,38 +336,90 @@ def test_file_list_only_returns_owned_files(tmp_path):
     assert code == 0 and receipt["result"]["count"] == 0
 
 
-def test_file_copy_out_writes_bytes_from_cas(tmp_path):
+def test_file_copy_out_writes_materialised_text_bytes(tmp_path):
+    """text 条目：按 --page/--file 定位 manifest，把物化视图字节复制出去。"""
+
     root = _space(tmp_path)
-    code, receipt = _run("snapshot", "create", str(root), "--label", "before-copy")
-    assert code == 0
     target = tmp_path / "exports" / "report.md"
     target.parent.mkdir()
 
     code, receipt = _run(
-        "file", "copy-out", str(root), "--digest", fsfix.REPORT_SHA, "--out", str(target)
+        "file",
+        "copy-out",
+        str(root),
+        "--page",
+        fsfix.ALPHA_ID,
+        "--file",
+        fsfix.FILE_ID,
+        "--out",
+        str(target),
     )
 
     assert code == 0
     assert receipt["status"] == "committed"
-    assert receipt["result"]["bytes"] == len(fsfix.REPORT_BYTES)
+    result = receipt["result"]
+    assert result["page_id"] == fsfix.ALPHA_ID
+    assert result["file_id"] == fsfix.FILE_ID
+    assert result["sha256"] == fsfix.REPORT_SHA
+    assert result["bytes"] == len(fsfix.REPORT_BYTES)
     assert target.read_bytes() == fsfix.REPORT_BYTES
 
 
-def test_file_copy_out_missing_object_exit_4(tmp_path):
+def test_file_copy_out_prefers_page_object_store(tmp_path):
+    """objects 条目：读 Page 自持对象区（物化视图被改坏也不影响权威字节）。"""
+
+    from arca_wiki.adapters.filesystem import layout as L
+    from arca_wiki.adapters.filesystem import objects as O
+
+    root = _space(tmp_path)
+    entry = {
+        "file_id": fsfix.FILE_ID,
+        "path": "report.md",
+        "media_type": "text/markdown",
+        "sha256": fsfix.REPORT_SHA,
+        "size": len(fsfix.REPORT_BYTES),
+        "storage": "objects",
+    }
+    fsfix.write_json(root, "alpha/files/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V2))
+    fsfix.write_bytes(root, O.object_rel("alpha", fsfix.REPORT_SHA), fsfix.REPORT_BYTES)
+    fsfix.write_bytes(root, "alpha/files/report.md", b"stale materialised view\n")
+    target = tmp_path / "exports" / "report.md"
+    target.parent.mkdir()
+
+    code, receipt = _run(
+        "file",
+        "copy-out",
+        str(root),
+        "--page",
+        fsfix.ALPHA_ID,
+        "--file",
+        fsfix.FILE_ID,
+        "--out",
+        str(target),
+    )
+
+    assert code == 0
+    assert receipt["result"]["sha256"] == fsfix.REPORT_SHA
+    assert target.read_bytes() == fsfix.REPORT_BYTES
+
+
+def test_file_copy_out_unknown_file_is_rejected(tmp_path):
     root = _space(tmp_path)
 
     code, receipt = _run(
         "file",
         "copy-out",
         str(root),
-        "--digest",
-        "a" * 64,
+        "--page",
+        fsfix.ALPHA_ID,
+        "--file",
+        "file_ghost",
         "--out",
         str(tmp_path / "out.bin"),
     )
 
-    assert code == 4
-    assert receipt["error"]["code"] == "object_missing"
+    assert code == 1
+    assert receipt["error"]["code"] == "file_not_found"
 
 
 # ---------------------------------------------------------------------------
@@ -438,370 +492,6 @@ def test_verify_lists_placeholders_for_unreadable_bytes(tmp_path, monkeypatch):
     codes = {item["code"] for item in result["placeholders"]}
     assert codes == {"bytes_unavailable", "file_bytes_unavailable"}
     assert {item["object_id"] for item in result["placeholders"]} >= {fsfix.FILE_ID}
-
-
-# ---------------------------------------------------------------------------
-# snapshot（显式版本法）：
-
-
-def test_snapshot_create_appends_ledger_row_with_command_trigger(tmp_path):
-    root = _space(tmp_path)
-
-    code, receipt = _run("snapshot", "create", str(root), "--label", "baseline")
-
-    assert code == 0
-    assert receipt["status"] == "committed"
-    result = receipt["result"]
-    assert result["seq"] == 1
-    assert result["snap_id"].startswith("snap_")
-    assert result["objects"] == 1
-    assert json.loads(result["trigger"]) == {"kind": "command", "label": "baseline"}
-
-    # 账本是权威：行在、可解释
-    view = S.FilesystemStore.open(root).ledger.view()
-    assert view.head.snap_id == result["snap_id"]
-
-
-def test_snapshot_create_goes_through_snapshot_into_store(tmp_path, monkeypatch):
-    """ -6：CLI 与 MCP/arca 共用同一份快照动作（`actions.snapshot_into_store`）。"""
-
-    import arca_wiki.cli as cli_module
-    from arca_wiki import actions
-
-    root = _space(tmp_path)
-    calls: list[dict] = []
-    real = actions.snapshot_into_store
-
-    def spy(*args, **kwargs):
-        calls.append(kwargs)
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(cli_module, "snapshot_into_store", spy)
-    code, receipt = _run("snapshot", "create", str(root), "--label", "one")
-
-    assert code == 0 and len(calls) == 1
-    assert calls[0]["label"] == "one"
-    assert json.loads(calls[0]["trigger"]) == {"kind": "command", "label": "one"}
-
-    # 直接调用同一动作：语义哈希必须与 CLI 结果一致（证明 CLI 没有第二份组合逻辑）
-    store = S.FilesystemStore.open(root)
-    document, record, _ = real(
-        store, str(root), label="two", trigger='{"kind":"command","label":"two"}'
-    )
-    assert document.semantic_hash == receipt["result"]["semantic_hash"]
-    assert record.label == "two"
-    assert (root / ".wiki" / "ledger.jsonl").is_file()
-
-
-def test_snapshot_create_with_parent_links_to_head(tmp_path):
-    root = _space(tmp_path)
-    _, first = _run("snapshot", "create", str(root), "--label", "one")
-    head = first["result"]["snap_id"]
-
-    code, receipt = _run(
-        "snapshot", "create", str(root), "--label", "two", "--parent", head
-    )
-
-    assert code == 0
-    assert receipt["result"]["parent"] == head
-    assert receipt["result"]["seq"] == 2
-
-
-def test_snapshot_create_wrong_parent_is_rejected(tmp_path):
-    root = _space(tmp_path)
-    _run("snapshot", "create", str(root), "--label", "one")
-
-    code, receipt = _run(
-        "snapshot", "create", str(root), "--label", "two", "--parent", "snap_ghost"
-    )
-
-    assert code == 1
-    assert receipt["error"]["code"] == "snapshot_conflict"
-    assert receipt["error"]["details"]["detail_code"] == "ledger_parent_mismatch"
-
-
-def test_snapshot_list_shows_head_and_states(tmp_path):
-    root = _space(tmp_path)
-    _run("snapshot", "create", str(root), "--label", "one")
-    _, second = _run("snapshot", "create", str(root), "--label", "two")
-
-    code, receipt = _run("snapshot", "list", str(root))
-
-    assert code == 0
-    result = receipt["result"]
-    assert result["head"] == second["result"]["snap_id"]
-    assert result["count"] == 2
-    assert {row["state"] for row in result["snapshots"]} == {"active"}
-
-
-def test_snapshot_show_head_returns_document(tmp_path):
-    root = _space(tmp_path)
-    _, created = _run("snapshot", "create", str(root), "--label", "one")
-
-    code, receipt = _run("snapshot", "show", str(root), "--snap", "head")
-
-    assert code == 0
-    result = receipt["result"]
-    assert result["record"]["snap_id"] == created["result"]["snap_id"]
-    assert result["document"]["schema"] == "arca-wiki/snapshot/v1"
-    assert result["document"]["semantic_hash"] == created["result"]["semantic_hash"]
-
-
-def test_snapshot_show_unknown_is_rejected(tmp_path):
-    root = _space(tmp_path)
-
-    code, receipt = _run("snapshot", "show", str(root), "--snap", "snap_ghost")
-
-    assert code == 1
-    assert receipt["error"]["code"] == "snapshot_not_found"
-
-
-def test_snapshot_diff_same_snapshot_is_unproven_not_equal(tmp_path):
-    root = _space(tmp_path)
-    _, created = _run("snapshot", "create", str(root), "--label", "one")
-    snap_id = created["result"]["snap_id"]
-
-    code, receipt = _run("snapshot", "diff", str(root), "--a", snap_id, "--b", "head")
-
-    assert code == 0
-    result = receipt["result"]
-    assert result["schema"] == "wiki-diff/v1"
-    # 开放目录读 = mixed：语义同一份，但一致性等级不允许宣称「证明相等」（契约 §12.3）
-    assert result["overall"] == "unproven"
-    assert result["equivalent"] is False
-    # 三个维度各自无差异；「不可证明」来自一致性等级（mixed），不是内容差异
-    assert set(result["dimensions"].values()) == {"equal"}
-
-
-def test_snapshot_create_rejects_half_published_state_exit_2(tmp_path):
-    root = _space(tmp_path)
-    fsfix.write_json(
-        root,
-        ".wiki/.incomplete-publish.json",
-        {"schema": "wiki-publish-breadcrumb/v1", "failed_at": "gamma/page.json", "published": []},
-    )
-
-    code, receipt = _run("snapshot", "create", str(root), "--label", "nope")
-
-    assert code == 2
-    assert receipt["status"] == "indeterminate"
-    assert receipt["error"]["code"] == "invalid_tree"
-    assert "未闭合" in receipt["error"]["message"]
-
-
-def test_snapshot_create_on_broken_tree_is_rejected(tmp_path):
-    root = _space(tmp_path)
-    (root / "alpha" / "page.json").unlink()
-
-    code, receipt = _run("snapshot", "create", str(root), "--label", "nope")
-
-    assert code == 1
-    assert receipt["status"] == "rejected"
-    assert receipt["error"]["code"] == "invalid_tree"
-
-
-# ---------------------------------------------------------------------------
-# 帮助文案必须与 mixed 行为一致
-
-
-def _snapshot_create_help() -> str:
-    """从 typer 命令树取 `snapshot create` 的帮助文本（代理/用户看到的那份）。"""
-
-    command = typer.main.get_command(app)
-    return command.commands["snapshot"].commands["create"].help or ""
-
-
-def test_snapshot_create_help_documents_mixed_consistency():
-    """帮助说「混合态即拒」与实测不符（开放目录恒 mixed 且照常提交）。"""
-
-    help_text = _snapshot_create_help()
-
-    assert "混合态即拒" not in help_text
-    assert "mixed" in help_text
-    assert "独占读窗口" in help_text
-    # 「严格入口」仍存在，但只覆盖坏态/未闭合发布这两类真拒绝
-    assert "未闭合" in help_text
-
-
-def test_snapshot_create_on_open_directory_commits_mixed(tmp_path):
-    """文案修正的事实依据：开放目录（无独占窗口声明）下快照恒 committed + mixed。"""
-
-    root = _space(tmp_path)
-
-    code, receipt = _run("snapshot", "create", str(root), "--label", "one")
-
-    assert code == 0
-    assert receipt["status"] == "committed"
-    assert receipt["result"]["consistency"] == "mixed"
-    # 文档里也必须提 mixed（一致性等级进语义投影，不进语义哈希）
-    _, shown = _run("snapshot", "show", str(root), "--snap", "head")
-    assert shown["result"]["document"]["semantics"]["consistency"]["kind"] == "mixed"
-
-
-# ---------------------------------------------------------------------------
-# gc（三段式 + 防护参数）：
-
-
-def test_gc_scan_empty_space_reports_zero_orphans(tmp_path):
-    root = _init_space(tmp_path)
-
-    code, receipt = _run("gc", "scan", str(root))
-
-    assert code == 0
-    result = receipt["result"]
-    assert result["orphans"] == []
-    assert result["reclaimable_bytes"] == 0
-    assert len(result["plan_hash"]) == 64
-
-
-def test_gc_apply_stale_plan_hash_exit_3(tmp_path):
-    root = _init_space(tmp_path)
-
-    code, receipt = _run("gc", "apply", str(root), "--plan-hash", "0" * 64)
-
-    assert code == 3
-    assert receipt["status"] == "rejected"
-    assert receipt["error"]["code"] == "plan_mismatch"
-
-
-def test_gc_scan_apply_trash_purge_full_cycle(tmp_path):
-    root = _init_space(tmp_path)
-    orphan = S.FilesystemStore.open(root).cas.put(b"orphan-bytes")
-
-    _, scanned = _run("gc", "scan", str(root))
-    plan_hash = scanned["result"]["plan_hash"]
-    assert [item["sha256"] for item in scanned["result"]["orphans"]] == [orphan]
-
-    code, applied = _run("gc", "apply", str(root), "--plan-hash", plan_hash)
-    assert code == 0 and applied["status"] == "committed"
-    assert [item["sha256"] for item in applied["result"]["moved"]] == [orphan]
-
-    code, trash = _run("gc", "trash", str(root))
-    assert code == 0
-    assert trash["result"]["count"] == 1
-    day = trash["result"]["dates"][0]
-
-    code, purged = _run("gc", "purge", str(root), "--date", day)
-    assert code == 0 and purged["result"]["count"] == 1
-
-    code, trash = _run("gc", "trash", str(root))
-    assert trash["result"]["count"] == 0
-
-
-def test_gc_apply_partial_failure_is_exit_2(tmp_path, monkeypatch):
-    """部分对象已进 trash 后失败 = 「部分未知」档（退出码 2），不是 I/O 损坏（4）。"""
-
-    root = _init_space(tmp_path)
-    store = S.FilesystemStore.open(root)
-    store.cas.put(b"one")
-    store.cas.put(b"two")
-    _, scanned = _run("gc", "scan", str(root))
-    plan_hash = scanned["result"]["plan_hash"]
-
-    real = S.FilesystemTrash.sink
-    calls = {"n": 0}
-
-    def flaky(self, orphan):
-        calls["n"] += 1
-        if calls["n"] == 2:
-            raise OSError("disk full")
-        return real(self, orphan)
-
-    monkeypatch.setattr(S.FilesystemTrash, "sink", flaky)
-    code, receipt = _run("gc", "apply", str(root), "--plan-hash", plan_hash)
-
-    assert code == 2
-    assert receipt["status"] == "partial"
-    assert receipt["error"]["code"] == "invalid_tree"
-    assert receipt["error"]["details"]["detail_code"] == "gc_apply_incomplete"
-    assert receipt["error"]["details"]["moved"], "已移动的对象必须如实报告"
-    assert receipt["error"]["details"]["failed"]
-
-
-def test_gc_purge_requires_date_usage_error(capsys):
-    code = main(["gc", "purge", "some-dir"])
-
-    assert code == 3
-    payload = _receipt(capsys.readouterr().out)
-    assert payload["error"]["code"] == "usage_error"
-
-
-def test_gc_purge_invalid_date_is_usage_error(tmp_path):
-    root = _init_space(tmp_path)
-
-    code, receipt = _run("gc", "purge", str(root), "--date", "not-a-date")
-
-    assert code == 3
-    assert receipt["error"]["code"] == "usage_error"
-
-
-# ---------------------------------------------------------------------------
-# pin
-# ---------------------------------------------------------------------------
-
-
-def test_pin_add_snapshot_then_list(tmp_path):
-    root = _init_space(tmp_path)
-
-    code, receipt = _run("pin", "add", str(root), "--snapshot", "snap_keep", "--reason", "证据")
-    assert code == 0 and receipt["status"] == "committed"
-    assert receipt["result"]["pin"] == {"kind": "snapshot", "id": "snap_keep"}
-
-    code, listed = _run("pin", "list", str(root))
-    assert code == 0
-    result = listed["result"]
-    assert result["count"] == 1
-    assert result["entries"][0]["reason"] == "证据"
-    assert len(result["digest"]) == 64
-
-
-def test_pin_add_object_requires_digest_shape(tmp_path):
-    root = _init_space(tmp_path)
-
-    code, receipt = _run("pin", "add", str(root), "--object", "not-a-digest", "--reason", "x")
-
-    #-5：用户输入形状错误统一 usage_error（不是「树非法」）
-    assert code == 3
-    assert receipt["error"]["code"] == "usage_error"
-    assert "64 位" in receipt["error"]["message"]
-
-
-def test_pin_add_requires_exactly_one_target(tmp_path):
-    root = _init_space(tmp_path)
-
-    code, receipt = _run(
-        "pin", "add", str(root), "--snapshot", "snap_keep", "--object", "a" * 64, "--reason", "x"
-    )
-    assert code == 3
-    assert receipt["error"]["code"] == "usage_error"
-
-    code, receipt = _run("pin", "add", str(root), "--reason", "x")
-    assert code == 3
-    assert receipt["error"]["code"] == "usage_error"
-
-
-def test_pin_remove_missing_target_is_rejected(tmp_path):
-    root = _init_space(tmp_path)
-
-    code, receipt = _run("pin", "remove", str(root), "--target", "snap_ghost")
-
-    assert code == 1
-    assert receipt["error"]["code"] == "pin_conflict"
-    assert receipt["error"]["details"]["missing"] is True
-
-
-def test_pin_remove_infers_kind_from_table(tmp_path):
-    root = _init_space(tmp_path)
-    store = S.FilesystemStore.open(root)
-    digest = store.cas.put(b"pinned")
-    _run("pin", "add", str(root), "--object", digest, "--reason", "keep")
-
-    code, receipt = _run("pin", "remove", str(root), "--target", digest)
-
-    assert code == 0
-    assert receipt["result"]["removed"] == {"kind": "object", "id": digest}
-    _, listed = _run("pin", "list", str(root))
-    assert listed["result"]["count"] == 0
 
 
 # ---------------------------------------------------------------------------

@@ -58,7 +58,7 @@ def test_object_path_is_two_level_shard(tmp_path):
 
 @pytest.mark.parametrize(
     "bad",
-    ["", "xyz", "A" * 64, "0" * 63, "0" * 65, "g" * 64],
+    ["", "xyz", "A" * 64, "0" * 63, "0" * 65, "g" * 64, "0" * 64 + "\n"],
 )
 def test_invalid_digest_rejected(bad):
     with pytest.raises(fsops.PathGuardError) as excinfo:
