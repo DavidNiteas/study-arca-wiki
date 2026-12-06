@@ -695,8 +695,9 @@ def apply_command(
             source_page_id=record.source_page_id,
             source_revision=record.source_revision,
             projected=record.projected,
-            # 移交只改归属：存放域属于字节事实，不得随移交改变
+            # 移交只改归属：存放域与上游引用坐标属于字节事实，不得随移交改变
             storage=record.storage,
+            ref=record.ref,
         )
         updated_old = _with_revision(old_owner, revisions.next(), file_ids=tuple(old_ids))
         updated_new = _with_revision(new_owner, revisions.next(), file_ids=tuple(new_ids))

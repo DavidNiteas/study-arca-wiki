@@ -511,6 +511,13 @@ def file_copy_out(
             f"页 {page_id} 的 manifest 没有文件：{file}",
             {"page_id": page_id, "file_id": file},
         )
+    if entry.ref is not None:
+        raise ForgeError(
+            "reference_only",
+            f"{file} 是上游引用（reference-only），字节不属于本 Page："
+            "需 --deepcopy 纳入本 Page（M3 提供），不能直接 copy-out",
+            {"page_id": page_id, "file_id": file, "ref": dict(entry.ref)},
+        )
     if entry.uses_objects:
         try:
             payload = objects.get(root, page_rel, entry.sha256)

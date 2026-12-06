@@ -42,12 +42,20 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
 #: 标准 MIME 形状（type/subtype）
 MEDIA_TYPE_RE = re.compile(r"^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$")
 
+#: 上游引用坐标的字段表（fork 得来的字节不属于本 Page；version-chain M1-D）
+REF_KEYS: tuple[str, ...] = ("project", "page", "sha256", "commit")
+
 _FORBIDDEN_FILENAME_CHARS = ("/", "\\", "\0")
 
 
 @dataclass(frozen=True)
 class FileRecord:
-    """一条 File 记录。不拥有子 Page、不参与 Page 树。"""
+    """一条 File 记录。不拥有子 Page、不参与 Page 树。
+
+    `ref` 覆盖 `storage`：ref 条目只登记上游坐标，字节不属于本 Page；此时 `storage`
+    仅为**布局占位**（无消费方——读/写都会先看 ref 并跳过本地字节）。M3 的
+    `--deepcopy` 把上游字节纳入本 Page 时才写 `storage=objects`。
+    """
 
     file_id: str
     owner_page_id: str
@@ -64,6 +72,9 @@ class FileRecord:
     #: 字节存放域（version-chain M1）：`text` 是 v1 语义；`objects` 表示权威字节在
     #: Page 自持对象区（manifest v2 的 `storage` 字段即由此写出）。缺省不写进 to_dict。
     storage: str = STORAGE_TEXT
+    #: 上游引用坐标（version-chain M1-D）：非 None 表示 fork 得来的节点，字节**不属于**
+    #: 本 Page，只登记 `{project,page,sha256,commit}`；回存时原样写回 manifest。
+    ref: Mapping[str, str] | None = None
 
     schema: ClassVar[str] = FILE_SCHEMA
 
@@ -89,6 +100,8 @@ class FileRecord:
             data["projected"] = True
         if self.storage != STORAGE_TEXT:
             data["storage"] = self.storage
+        if self.ref is not None:
+            data["ref"] = dict(self.ref)
         return data
 
 
@@ -199,5 +212,36 @@ def validate_file(record: FileRecord) -> list[Violation]:
                 object_id,
             )
         )
+
+    if record.ref is not None:
+        if not isinstance(record.ref, Mapping):
+            found.append(
+                _violation(
+                    "invalid_ref",
+                    f"ref 必须是映射或 None：{type(record.ref).__name__}",
+                    object_id,
+                )
+            )
+        else:
+            missing = [key for key in REF_KEYS if key not in record.ref]
+            extra = sorted(set(record.ref) - set(REF_KEYS))
+            if missing or extra:
+                found.append(
+                    _violation(
+                        "invalid_ref",
+                        f"ref 字段集不符（缺 {missing}，多 {extra}）：必须是 {list(REF_KEYS)}",
+                        object_id,
+                    )
+                )
+            else:
+                bad = [
+                    key
+                    for key in REF_KEYS
+                    if not isinstance(record.ref[key], str) or not record.ref[key]
+                ]
+                if bad:
+                    found.append(
+                        _violation("invalid_ref", f"ref.{bad} 必须是非空字符串", object_id)
+                    )
 
     return found

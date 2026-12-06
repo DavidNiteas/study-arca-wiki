@@ -39,6 +39,7 @@ from ... import fsops
 from ... import integrity as integrity_mod
 from . import catalog as catalog_mod
 from . import consistency, layout, page_baseline
+from . import folds as folds_mod
 from . import objects as objects_mod
 from .errors import (
     STATUS_INDETERMINATE,
@@ -377,8 +378,24 @@ def load_space(
         )
         result = replace(result, notices=tuple(result.notices) + drift_notices)
     integrity_payload = None
+    integrity_violations: list[Violation] = []
     if integrity and verify_files and result.model is not None:
-        integrity_payload = _integrity_report(space_ref, result, outcomes)
+        integrity_payload, integrity_violations = _integrity_report(space_ref, result, outcomes)
+    violations_out: list[Violation] = list(result.violations) + integrity_violations
+    if integrity_payload is not None:
+        # history-only（字节已折叠，见 files/folds.json）不是损坏：verify 不应把对应的
+        # `file_missing` 当作 error 洗回来。broken/missing（无 fold 背书）保持原样。
+        history_ids = {
+            item["file_id"]
+            for page in integrity_payload.get("pages", [])
+            for item in page.get("history_only", [])
+        }
+        if history_ids:
+            violations_out = [
+                item
+                for item in violations_out
+                if not (item.code == "file_missing" and item.object_id in history_ids)
+            ]
     return replace(
         result,
         consistency=outcome.level,
@@ -386,6 +403,7 @@ def load_space(
         file_verify=summary,
         page_verify=page_summary,
         integrity=integrity_payload,
+        violations=tuple(violations_out),
     )
 
 
@@ -798,15 +816,19 @@ def _integrity_report(
     space_ref: str,
     result: LoadResult,
     outcomes: Mapping[str, Any],
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], list[Violation]]:
     """把「逐条字节观测」按 Page 汇总成完整性回执（`aw verify` 的 `integrity` 段落）。
 
     复用 `_build_file_records` 已经拿到的观测（`outcomes`：file_id → ProbeOutcome），
     **不重复读字节**。`reference-only` 单列，不计入 broken；summary 只看
     `complete / history-only / broken` 三类。
+
+    返回 `(payload, violations)`：`folds.json` 非法时该页判 broken 并追加 error 级诊断
+    （fail-closed，不静默）。`history_only` 明细带 `fold_id`，说明因哪个锚点降级。
     """
 
     pages: list[dict[str, Any]] = []
+    violations: list[Violation] = []
     tally = {
         integrity_mod.COMPLETE: 0,
         integrity_mod.HISTORY_ONLY: 0,
@@ -828,10 +850,36 @@ def _integrity_report(
                     "reason": getattr(exc, "detail_code", None) or "manifest_unreadable",
                     "counts": {"entries": 0, **integrity_mod.empty_counts()},
                     "incomplete": [],
+                    "history_only": [],
                 }
             )
             continue
-        page_integrity = integrity_mod.judge(entries, lambda item: outcomes.get(item.file_id))
+        try:
+            anchors = tuple(
+                fold.to_integrity_anchor()
+                for fold in folds_mod.read_folds(space_ref, page_rel).entries
+            )
+        except (StructureError, fsops.PathGuardError) as exc:
+            detail = getattr(exc, "detail_code", None) or "invalid_folds_manifest"
+            violations.append(
+                violation(detail, f"折叠锚点不可用：{page_rel}（{exc}）", page_id)
+            )
+            tally[integrity_mod.BROKEN] += 1
+            pages.append(
+                {
+                    "page_id": page_id,
+                    "path": page_rel,
+                    "state": integrity_mod.BROKEN,
+                    "reason": detail,
+                    "counts": {"entries": 0, **integrity_mod.empty_counts()},
+                    "incomplete": [],
+                    "history_only": [],
+                }
+            )
+            continue
+        page_integrity = integrity_mod.judge(
+            entries, lambda item: outcomes.get(item.file_id), folds=anchors
+        )
         counts = page_integrity.counts()
         tally[page_integrity.state] = tally.get(page_integrity.state, 0) + 1
         reference_only += counts.get(integrity_mod.STATE_REFERENCE_ONLY, 0)
@@ -842,6 +890,11 @@ def _integrity_report(
                 "state": page_integrity.state,
                 "counts": {"entries": len(page_integrity.entries), **counts},
                 "incomplete": [item.to_dict() for item in page_integrity.incomplete()],
+                "history_only": [
+                    item.to_dict()
+                    for item in page_integrity.entries
+                    if item.state == integrity_mod.STATE_HISTORY_ONLY
+                ],
             }
         )
 
@@ -857,7 +910,7 @@ def _integrity_report(
         "counts": {"pages": len(pages), **tally},
         "reference_only": reference_only,
         "pages": pages,
-    }
+    }, violations
 
 
 def _manifest_order(space_ref: str, page_rel: str) -> tuple[layout.ManifestEntry, ...]:
@@ -954,6 +1007,8 @@ def _build_file_records(
                 revision=f"rev-{actual_sha[:16]}",
                 # 存放域声明进模型；M1-B 读来源按 storage 走（objects 读对象区）
                 storage=entry.storage,
+                # 上游引用坐标原样进模型（回存时 render_space 必须保留，不得降级）
+                ref=entry.ref,
             )
         )
 
@@ -965,7 +1020,7 @@ def _build_file_records(
         except fsops.PathGuardError:
             children = []
         for entry in children:
-            if entry.name == layout.FILES_MANIFEST_NAME or entry.name.startswith("."):
+            if entry.name in (layout.FILES_MANIFEST_NAME, layout.FOLDS_NAME) or entry.name.startswith("."):
                 continue
             if entry.is_dir(follow_symlinks=False):
                 continue
@@ -1915,6 +1970,9 @@ def _resolve_blobs(
     for file_id, record in model.files.items():
         if only is not None and file_id not in only:
             continue
+        if getattr(record, "ref", None) is not None:
+            # 上游引用：字节不属于本 Page，回存不需要也不接受本地字节
+            continue
         if file_id in provided:
             payload = provided[file_id]
             actual_sha = hashlib.sha256(payload).hexdigest()
@@ -1992,6 +2050,9 @@ def _write_objects(
     targets: dict[str, str] = {}
     for file_id, record in model.files.items():
         if getattr(record, "storage", "") != STORAGE_OBJECTS:
+            continue
+        if getattr(record, "ref", None) is not None:
+            # 上游引用：本 Page 不拥有字节，绝不写对象区
             continue
         if record.owner_page_id not in paths_map:
             raise AdapterRejected(

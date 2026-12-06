@@ -97,19 +97,66 @@ def test_judge_missing_byte_counts_as_broken():
     assert page.entries[0].state == I.STATE_MISSING
 
 
-def test_judge_history_only_when_folded_and_nothing_broken():
+def test_judge_history_only_when_folded_byte_is_absent():
     folded_entry = _entry("file_folded", "folded.md", sha256="b" * 64)
-    page = I.judge([_entry("file_ok", "ok.md"), folded_entry], _probe(), folds={"b" * 64})
+
+    def probe(entry):
+        if entry.file_id == "file_folded":
+            return I.ProbeOutcome(present=False, matches=False, reason="missing")
+        return I.ProbeOutcome(present=True, matches=True)
+
+    page = I.judge(
+        [_entry("file_ok", "ok.md"), folded_entry],
+        probe,
+        folds=I.FoldAnchor(fold_id="fold_0011223344556677", drop=("b" * 64,)),
+    )
     states = {item.file_id: item.state for item in page.entries}
     assert states["file_ok"] == I.STATE_OK
     assert states["file_folded"] == I.STATE_HISTORY_ONLY
+    folded = next(item for item in page.entries if item.file_id == "file_folded")
+    assert folded.fold_id == "fold_0011223344556677"
     assert page.state == I.HISTORY_ONLY
     assert page.counts()["history-only"] == 1
     assert page.counts()["broken"] == 0
 
 
-def test_judge_history_only_accepts_fold_mapping():
-    page = I.judge([_entry(sha256="c" * 64)], _probe(), folds={"c" * 64: "anchor"})
+def test_judge_present_byte_stays_ok_even_if_folded():
+    anchor = I.FoldAnchor(fold_id="fold_0011223344556677", drop=("c" * 64,))
+    page = I.judge([_entry(sha256="c" * 64)], _probe(), folds=anchor)
+    assert page.state == I.COMPLETE
+
+
+def test_judge_fold_keep_missing_bytes_is_broken():
+    """`keep` = 折叠时仍在位、应保留：缺失是数据丢失，不得降级成 history-only。"""
+
+    anchor = I.FoldAnchor(fold_id="fold_0011223344556677", keep={"d" * 64: 3})
+    page = I.judge(
+        [_entry(sha256="d" * 64)],
+        _probe(present=False, matches=False, reason="missing"),
+        folds=anchor,
+    )
+    assert page.state == I.BROKEN
+    assert page.entries[0].state == I.STATE_MISSING
+    assert page.entries[0].fold_id == ""
+
+
+def test_judge_untrusted_fold_does_not_downgrade():
+    anchor = I.FoldAnchor(fold_id="fold_0011223344556677", drop=("e" * 64,), trusted=False)
+    page = I.judge(
+        [_entry(sha256="e" * 64)],
+        _probe(present=False, matches=False, reason="missing"),
+        folds=anchor,
+    )
+    assert page.state == I.BROKEN
+    assert page.entries[0].state == I.STATE_MISSING
+
+
+def test_judge_legacy_sha_set_still_accepted():
+    page = I.judge(
+        [_entry(sha256="f" * 64)],
+        _probe(present=False, matches=False, reason="missing"),
+        folds={"f" * 64},
+    )
     assert page.state == I.HISTORY_ONLY
 
 

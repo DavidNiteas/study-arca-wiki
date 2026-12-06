@@ -72,6 +72,8 @@ PLAIN_BODY_NAME = "index.md"
 RICH_BODY_NAME = "content.json"
 FILES_DIR = "files"
 FILES_MANIFEST_NAME = "manifest.json"
+#: 折叠锚点（version-chain M1-D）：`<page>/files/folds.json`，进 git（文本域）
+FOLDS_NAME = "folds.json"
 
 #: Rich 页人工稿的归档名：`save_space` 检测到投影漂移时把旧稿原字节挪到这里。
 #: **纯人工存档**：不参与任何校验、不被读回、不被 prune。
@@ -430,6 +432,12 @@ def objects_dir_rel(page_rel: str) -> str:
 
 def manifest_rel(page_rel: str) -> str:
     return fsops.join_relative(page_rel, FILES_DIR, FILES_MANIFEST_NAME)
+
+
+def folds_rel(page_rel: str) -> str:
+    """折叠锚点的相对路径：`<page>/files/folds.json`（文本域，进 git）。"""
+
+    return fsops.join_relative(page_rel, FILES_DIR, FOLDS_NAME)
 
 
 def manual_archive_rel(page_rel: str) -> str:
@@ -1418,6 +1426,7 @@ def render_space(
             file_record = model.files[file_id]
             relative_file = _file_relative_name(file_record, taken)
             taken.append(relative_file)
+            ref = getattr(file_record, "ref", None)
             entries.append(
                 ManifestEntry(
                     file_id=file_record.file_id,
@@ -1426,8 +1435,12 @@ def render_space(
                     sha256=file_record.sha256,
                     size=file_record.size,
                     storage=getattr(file_record, "storage", STORAGE_TEXT),
+                    # 上游引用原样写回（M1-D）：字节不属于本 Page，本 Page 不写字节
+                    ref=ref,
                 )
             )
+            if ref is not None:
+                continue
             payload = (file_bytes or {}).get(file_id)
             target = fsops.join_relative(files_dir_rel(relative), relative_file)
             embed = True if payload_filter is None else payload_filter(file_id, target)

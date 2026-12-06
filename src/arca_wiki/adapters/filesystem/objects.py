@@ -431,6 +431,31 @@ def copy_out(root: str, page: str, sha256: str, destination: str | os.PathLike[s
     return target
 
 
+def remove(root: str, page: str, sha256: str) -> bool:
+    """删除一份对象字节（Page GC 的 purge 用）。不在位返回 `False`（幂等）。
+
+    **写路径审计**（与 `put` / `probe` 同口径）：末段必须是普通文件、非重解析点、
+    `st_nlink == 1`——硬链接对象的字节被共享，删除它会穿透到另一个拥有者
+    （`E_HARDLINK_TARGET`）；目录/重解析点同样 fail-closed，不把「删不掉」伪装成
+    「本来就不在」。
+    """
+
+    check_sha256(sha256)
+    root_ref = _root_ref(root)
+    relative = object_rel(page, sha256)
+    # 先做读路径存在性/云占位检查（不在位 → 幂等 False；占位 → 明确错误）
+    if fsops.stat_guarded(root_ref, relative) is None:
+        return False
+    # 写路径审计：硬链接/重解析点/目录占位一律 fail-closed（与 put/probe 同口径）
+    guard = fsops.resolve_inside(
+        root_ref, relative, writing=True, expect="file", may_be_missing=True
+    )
+    if guard.stat is None:  # pragma: no cover - 两次审计之间被删
+        return False
+    fsops.remove_file(guard.path)
+    return True
+
+
 # ---------------------------------------------------------------------------
 # 内部
 # ---------------------------------------------------------------------------
@@ -493,5 +518,6 @@ __all__ = [
     "probe",
     "put",
     "put_stream",
+    "remove",
     "verify",
 ]

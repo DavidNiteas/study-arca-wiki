@@ -13,9 +13,10 @@
 - `storage=objects`：权威字节在 `<page>/files/objects/ab/cd/<sha256>`；
 - `storage=text`：权威字节是物化视图 `<page>/files/<path>`；
 - `ref != None`：fork 得来的上游引用（数据不属于本 Page）→ `reference-only`，
-  **不计入 broken**（M1-D 才细化上游校验；本片至少不判坏）；
-- `folds`：M1-D 的折叠锚点集合（本片传 `None`）。命中即 `history-only`——字节按设计
-  已不在本 commit 的对象区，但仍可从历史 commit 取回，不是损坏。
+  **不计入 broken**；
+- `folds`：`<page>/files/folds.json` 的折叠锚点。条目字节**不在位**且 sha256 命中
+  可信锚点的 **`drop`** → `history-only`（附 `fold_id`）；`keep` 表示折叠时仍保留、
+  应仍在位，缺失即丢失（不降级）；不可信锚点不降级。
 
 **深校验（是否重算 sha）由注入的探针决定**：本模块只消费 `ProbeOutcome.matches`，
 不自己做 I/O。backend 的探针复用 `load_space` 的逐文件校验（stat 目录未命中即重算 sha；
@@ -24,7 +25,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 #: 整页汇总状态
@@ -83,6 +84,8 @@ class EntryIntegrity:
     storage: str
     state: str
     reason: str = ""
+    #: 因哪个折叠锚点降级为 `history-only`（其余状态为空）
+    fold_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -92,7 +95,24 @@ class EntryIntegrity:
             "storage": self.storage,
             "state": self.state,
             "reason": self.reason,
+            "fold_id": self.fold_id,
         }
+
+
+@dataclass(frozen=True)
+class FoldAnchor:
+    """一个折叠锚点（由 backend 从 `files/folds.json` 转来；本模块只消费形状）。
+
+    - `keep`：折叠时**仍在位、被保留**的对象（`scan` 据此排除孤儿）——缺失即数据丢失，
+      **不享受** history-only 降级；
+    - `drop`：折叠时**已删除**的对象——唯一可把「缺失」降级为 history-only 的凭证；
+    - `trusted`：`objects_digest` 校验通过。**不可信锚点一律不降级**。
+    """
+
+    fold_id: str
+    keep: Mapping[str, Any] = field(default_factory=dict)
+    drop: tuple[str, ...] = ()
+    trusted: bool = True
 
 
 @dataclass(frozen=True)
@@ -128,34 +148,64 @@ class PageIntegrity:
         }
 
 
-def _fold_keys(folds: Iterable[str] | Mapping[str, Any] | None) -> frozenset[str]:
-    """把 `folds` 规范成「已折叠 sha256 集合」（本片传 `None`；M1-D 接入折叠锚点）。
+def normalise_folds(
+    folds: Iterable[str] | Mapping[str, Any] | Iterable[FoldAnchor] | FoldAnchor | None,
+) -> tuple[FoldAnchor, ...]:
+    """把 `folds` 规范成 `FoldAnchor` 元组。
 
-    M1-D 的 `<page>/files/folds.json` 按 Page 折叠对象并登记锚点；判定只需要知道「这条
-    条目的 sha256 是否已被折叠」，所以这里接受 digests 的可迭代对象或映射（取键）。
+    兼容三种形态：`None` / sha256 集合或映射（视为一个 trusted、drop-only 的 legacy 锚点）
+    / `FoldAnchor` 序列（M1-D 的 `files/folds.json` 折叠锚点）。
     """
 
     if folds is None:
-        return frozenset()
+        return ()
+    if isinstance(folds, FoldAnchor):
+        return (folds,)
     if isinstance(folds, Mapping):
-        return frozenset(str(key) for key in folds)
-    return frozenset(str(item) for item in folds)
+        return (FoldAnchor(fold_id="legacy", keep={}, drop=tuple(sorted(str(k) for k in folds))),)
+    items = list(folds)
+    if not items:
+        return ()
+    if all(isinstance(item, FoldAnchor) for item in items):
+        return tuple(items)  # type: ignore[return-value]
+    return (FoldAnchor(fold_id="legacy", keep={}, drop=tuple(sorted({str(item) for item in items}))),)
+
+
+def _fold_index(anchors: Iterable[FoldAnchor]) -> dict[str, str]:
+    """`sha256 -> fold_id`，只收**可信**锚点的 `drop`（`keep` 不降级）。
+
+    `keep` = 折叠时保留、应仍在位：缺失是数据丢失，必须判 broken，不能洗成 history-only。
+    同一 sha 出现在多个锚点时取第一个（稳定：按文件顺序）。
+    """
+
+    index: dict[str, str] = {}
+    for anchor in anchors:
+        if not anchor.trusted:
+            continue
+        for sha in anchor.drop:
+            index.setdefault(str(sha), anchor.fold_id)
+    return index
 
 
 def judge(
     entries: Sequence[Any],
     probe: ByteProbe,
     *,
-    folds: Iterable[str] | Mapping[str, Any] | None = None,
+    folds: Iterable[str] | Mapping[str, Any] | Iterable[FoldAnchor] | FoldAnchor | None = None,
 ) -> PageIntegrity:
     """判定一页的完整性：逐条分类 → 汇总 `complete / history-only / broken`。
 
     `entries`：manifest 条目序列（读 `file_id / path / sha256 / storage / ref`）。
-    `probe`：字节探针（backend 门面）；`ref` 与折叠条目**不会**触发探针。
-    `folds`：已折叠的 sha256 集合（预留，M1-D 落 `files/folds.json`）。
+    `probe`：字节探针（backend 门面）；`ref` 条目**不会**触发探针。
+    `folds`：折叠锚点（M1-D 的 `files/folds.json`）。
+
+    降级规则（M1-D）：条目字节**不在位**、且 sha256 命中任一**可信**锚点的 `drop`
+    → `history-only`（附 `fold_id`）。`keep` 是「折叠时仍在位、应保留」的对象，缺失
+    即数据丢失，**不降级**（保守判 broken）。字节在位时照常判定（在 drop 里也不改变 ok）。
+    不可信锚点（`objects_digest` 不符）一律不降级 → 保守判 broken。
     """
 
-    folded = _fold_keys(folds)
+    fold_index = _fold_index(normalise_folds(folds))
     results: list[EntryIntegrity] = []
     for entry in entries:
         file_id = str(getattr(entry, "file_id", ""))
@@ -176,7 +226,9 @@ def judge(
                 )
             )
             continue
-        if folded and sha256 in folded:
+
+        outcome = probe(entry)
+        if (outcome is None or not outcome.present) and sha256 in fold_index:
             results.append(
                 EntryIntegrity(
                     file_id=file_id,
@@ -185,11 +237,10 @@ def judge(
                     storage=storage,
                     state=STATE_HISTORY_ONLY,
                     reason="folded-anchor",
+                    fold_id=fold_index[sha256],
                 )
             )
             continue
-
-        outcome = probe(entry)
         state, reason = _classify(outcome)
         results.append(
             EntryIntegrity(
@@ -239,6 +290,7 @@ __all__ = [
     "HISTORY_ONLY",
     "ByteProbe",
     "EntryIntegrity",
+    "FoldAnchor",
     "PageIntegrity",
     "ProbeOutcome",
     "STATE_BROKEN",
@@ -248,5 +300,6 @@ __all__ = [
     "STATE_REFERENCE_ONLY",
     "empty_counts",
     "judge",
+    "normalise_folds",
     "summarise",
 ]
