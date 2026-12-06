@@ -12,7 +12,7 @@ skillpack.py skill 同源：模板渲染 + 命令面摘要 + 注入 / 校验（�
 cli.py     arca-wiki / aw —— 全部命令产出 forge.cli-receipt/1 回执
 ```
 
-- 版本体系：git = 文本域（Space 级各仓）；CAS + 显式快照链 = 附件域（01 §2.4/§2.5）
+- 版本体系：git = 文本域（Space 级各仓）；CAS + 显式快照链 = 附件域（契约 §2.4/§2.5）
 - 语义投影与对账：哪些字段进哈希 / order→排名 / 三维结论（代码内 docstring 即契约）
 - agent skill：单源 / 三道防漂移 / `aw skill render|inject|verify`
 - 证据红线：被活跃账本引用 / pin 引用的对象不可回收（四类根，显式枚举）
