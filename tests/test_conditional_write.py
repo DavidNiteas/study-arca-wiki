@@ -1,20 +1,18 @@
-"""文件级条件写（乐观锁）：fsops 原语 + 账本/pins 接线 + SQLite 侧行级校验。"""
+"""文件级条件写（乐观锁）：`fsops` 原语 + `save_space` 的覆盖条件。
+
+版本 1.3.0：Space 级 CAS/账本/pins 与 SQLite 后端已退役，本文件只保留**文件系统
+适配器**上的条件写语义（`fsops.write_guarded` / `save_space(expected_sha256=...)`）。
+"""
 
 from __future__ import annotations
 
 import hashlib
 
 import pytest
-import storefix
 from arca_wiki import fsops as P
-from arca_wiki import store as S
 from arca_wiki.adapters.filesystem import backend
-from arca_wiki.adapters.sqlite import backend as sqlite_backend
-from arca_wiki.adapters.sqlite import schema as sqlite_schema
-from arca_wiki.core.space.model import build_space
 from arca_wiki.core.content.page import PageRecord
-
-DOC = "a" * 64
+from arca_wiki.core.space.model import build_space
 
 
 def sha(data: bytes) -> str:
@@ -72,83 +70,6 @@ def test_two_writers_with_same_expected_sha_second_is_rejected(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 账本 append
-# ---------------------------------------------------------------------------
-
-
-def _append(ledger, snap_id="s1", *, if_match_sha256=None):
-    return ledger.append_snapshot(
-        snap_id=snap_id,
-        label=snap_id,
-        trigger="manual",
-        semantic_hash=DOC,
-        recovery_payload=S.RecoveryPayload(DOC, ()),
-        if_match_sha256=if_match_sha256,
-    )
-
-
-def test_memory_ledger_conditional_append():
-    ledger = S.MemoryLedger()
-    empty = sha(b"")
-    _append(ledger, "s1", if_match_sha256=empty)
-    with pytest.raises(S.LedgerRejected) as exc:
-        _append(ledger, "s2", if_match_sha256=empty)
-    assert exc.value.code == S.E_REVISION_CONFLICT
-    assert [record.seq for record in ledger.read().records] == [1]
-
-
-def test_fs_ledger_conditional_append(tmp_path):
-    store = storefix.make_store(tmp_path)
-    current = sha(store.ledger.data)
-    _append(store.ledger, "s1", if_match_sha256=current)
-    with pytest.raises(S.LedgerRejected) as exc:
-        _append(store.ledger, "s2", if_match_sha256=current)
-    assert exc.value.code == S.E_REVISION_CONFLICT
-    assert store.ledger.view().head.snap_id == "s1"
-
-
-def test_sqlite_ledger_conditional_append(tmp_path):
-    store = S.SqliteStore.create(str(tmp_path / "s.db"))
-    current = sha(store.ledger.data)
-    _append(store.ledger, "s1", if_match_sha256=current)
-    with pytest.raises(S.LedgerRejected) as exc:
-        _append(store.ledger, "s2", if_match_sha256=current)
-    assert exc.value.code == S.E_REVISION_CONFLICT
-    assert store.ledger.view().head.snap_id == "s1"
-
-
-# ---------------------------------------------------------------------------
-# pins 替换
-# ---------------------------------------------------------------------------
-
-
-def test_fs_pins_conditional_save(tmp_path):
-    from pathlib import Path
-
-    store = storefix.make_store(tmp_path)
-    old = store.pins.load()
-    store.pins.save(old)
-    old_sha = sha(Path(store.layout.pins_path).read_bytes())
-    new = old.add(S.PinTarget(S.TARGET_OBJECT, "c" * 64), added_at="2026-01-01")
-    store.pins.save(new, if_match_sha256=old_sha)
-
-    with pytest.raises(S.PinsInvalid) as exc:
-        store.pins.save(old, if_match_sha256=old_sha)
-    assert exc.value.code == S.E_REVISION_CONFLICT
-
-
-def test_sqlite_pins_conditional_save(tmp_path):
-    store = S.SqliteStore.create(str(tmp_path / "s.db"))
-    old = store.pins.load()
-    expected = old.digest()
-    new = old.add(S.PinTarget(S.TARGET_OBJECT, "c" * 64), added_at="2026-01-01")
-    store.pins.save(new, if_match_sha256=expected)
-    with pytest.raises(S.PinsInvalid) as exc:
-        store.pins.save(old, if_match_sha256=expected)
-    assert exc.value.code == "revision_conflict"
-
-
-# ---------------------------------------------------------------------------
 # save_space 的「覆盖」条件
 # ---------------------------------------------------------------------------
 
@@ -197,26 +118,3 @@ def test_fs_save_space_rejects_stale_expected_sha(tmp_path):
     )
     assert again.published == ()
     assert "index.md" in again.skipped
-
-
-def test_sqlite_save_space_row_level_sha_check(tmp_path):
-    db = str(tmp_path / "space.db")
-    model = _one_page_space()
-    sqlite_backend.save_space(model, db)
-    bad = sqlite_backend.save_space
-    with pytest.raises(Exception) as exc:
-        bad(model, db, expected_file_sha256={"file_x": "c" * 64})
-    assert getattr(exc.value, "code", "") == "revision_conflict"
-    # absent 语义：该行不存在时成立
-    sqlite_backend.save_space(model, db, expected_file_sha256={"file_x": "absent"})
-
-
-def test_sqlite_schema_version_is_two_after_migration(tmp_path):
-    db = tmp_path / "v.db"
-    conn = sqlite_schema.connect(str(db), create=True)
-    try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
-        cols = {row[1] for row in conn.execute("PRAGMA table_info(pages)")}
-        assert "generated" in cols
-    finally:
-        conn.close()

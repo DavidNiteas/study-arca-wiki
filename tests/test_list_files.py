@@ -1,4 +1,4 @@
-""" .10 R4 · 按类型检索（FS 后端 manifest.media_type + JSON 顶层 schema；SQLite WHERE）。"""
+""" .10 R4 · 按类型检索（FS 后端 manifest.media_type + JSON 顶层 schema）。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import hashlib
 import pytest
 from arca_wiki.adapters.filesystem import backend
 from arca_wiki.adapters.filesystem.errors import AdapterRejected
-from arca_wiki.adapters.sqlite import backend as sqlite_backend
 from arca_wiki.core.content.file import FileRecord
 from arca_wiki.core.content.page import PageRecord
 from arca_wiki.core.space.model import build_space
@@ -131,56 +130,3 @@ def test_cli_file_list_by_schema(tmp_path):
     assert [entry["file_id"] for entry in receipt["result"]["files"]] == ["file_book"]
 
 
-# ---------------------------------------------------------------------------
-# SQLite 侧
-# ---------------------------------------------------------------------------
-
-
-def _saved_sqlite(tmp_path, *, include_broken: bool = False):
-    db = str(tmp_path / "space.db")
-    model = _space(include_broken=include_broken)
-    blobs = {
-        "file_card": CARD,
-        "file_note": NOTE,
-        "file_book": OTHER,
-    }
-    if include_broken:
-        blobs["file_broken"] = b"{not json"
-    sqlite_backend.save_space(model, db, blobs=blobs)
-    return db
-
-
-def test_sqlite_media_type_filter(tmp_path):
-    db = _saved_sqlite(tmp_path)
-    found = sqlite_backend.list_files(db, media_type="text/markdown")
-    assert [record.file_id for record in found] == ["file_note"]
-
-
-def test_sqlite_media_type_wildcard(tmp_path):
-    db = _saved_sqlite(tmp_path)
-    found = sqlite_backend.list_files(db, media_type="application/*")
-    assert {record.file_id for record in found} == {"file_card", "file_book"}
-
-
-def test_sqlite_schema_filter(tmp_path):
-    db = _saved_sqlite(tmp_path)
-    found = sqlite_backend.list_files(db, schema_filter="arca.session/1")
-    assert [record.file_id for record in found] == ["file_card"]
-
-
-def test_sqlite_schema_filter_no_match(tmp_path):
-    db = _saved_sqlite(tmp_path)
-    assert sqlite_backend.list_files(db, schema_filter="arca.nothing/1") == ()
-
-
-def test_sqlite_schema_filter_rejects_invalid_json(tmp_path):
-    db = _saved_sqlite(tmp_path, include_broken=True)
-    with pytest.raises(AdapterRejected) as exc:
-        sqlite_backend.list_files(db, media_type="application/json", schema_filter="*")
-    assert "JSON" in exc.value.message
-
-
-def test_sqlite_owner_filter(tmp_path):
-    db = _saved_sqlite(tmp_path)
-    assert sqlite_backend.list_files(db, owner_page_id="page_root")
-    assert sqlite_backend.list_files(db, owner_page_id="page_other") == ()

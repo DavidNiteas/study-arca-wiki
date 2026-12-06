@@ -297,17 +297,31 @@ class ScanResult:
 #: Space 根 `.gitignore` 文件名
 SPACE_GITIGNORE_NAME = ".gitignore"
 
-#: Space 建立时写入的规则：只忽略字节域与受管暂存；账本/pins/正文都是文本域，必须进 git。
+#: 受管规则行（非注释）——存在性检查与增量补齐的唯一事实源（顺序即追加顺序）。
+#: `.wiki/objects/`、`.wiki/trash/` 是**存量护栏**：Space 级旧对象池已不再写入，但 M4
+#: 迁移前的老实例可能仍有真字节；不忽略就会在 git-init 后被提交（blob 绝不进 git）。
+_SPACE_GITIGNORE_RULES: tuple[str, ...] = (
+    ".wiki/objects/",
+    ".wiki/trash/",
+    "**/files/objects/",
+    ".wiki/.stage-*",
+    ".wiki/catalog.json",
+)
+
+#: 增量补齐时插入的受管标记（便于 M4 迁移后统一清理；不参与规则匹配）。
+_MANAGED_MARKER = "# --- arca-wiki managed（增量补齐；M4 迁移后清理）---"
+
+#: 新建 Space 时写入的完整规则：只忽略字节域与受管暂存；正文/清单/索引都是文本域。
 #: `**/files/objects/` 用 `**/` 前缀匹配**任意目录深度**（含 0 层），因此一条规则同时
 #: 覆盖根 Page `<space>/files/objects/` 与子 Page `<page>/files/objects/`；对象区里的
 #: 暂存文件 `.stage-*` 也随目录一并忽略。
 SPACE_GITIGNORE_BYTES = (
     "# --- arca-wiki managed（01 §2.4 三级体系）---\n"
-    "# 附件域（对象字节）不进 git：CAS 池与 GC trash 是字节域，链凭证在账本行 + pin。\n"
+    "# 存量护栏（M4 迁移完成后删除）：Space 级旧对象池不再写入，但迁移期实例可能仍有字节\n"
     ".wiki/objects/\n"
     ".wiki/trash/\n"
-    "# Page 自持对象区（version-chain M1-B）：`**/` = 任意深度，根 Page 与子 Page 同时覆盖；\n"
-    "# 对象区内暂存文件 `.stage-*` 随目录一并忽略。\n"
+    "# Page 自持对象区（version-chain M1）：字节域不进 git；`**/` = 任意深度，\n"
+    "# 根 Page 与子 Page 同时覆盖；对象区内暂存文件 `.stage-*` 随目录一并忽略。\n"
     "**/files/objects/\n"
     "# 受管写入的暂存文件（同卷 os.replace 发布；崩溃后可能残留）\n"
     ".wiki/.stage-*\n"
@@ -315,19 +329,72 @@ SPACE_GITIGNORE_BYTES = (
     ".wiki/catalog.json\n"
 ).encode("utf-8")
 
+#: `ensure_space_gitignore` 的三态
+GITIGNORE_CREATED = "created"
+GITIGNORE_UPDATED = "updated"
+GITIGNORE_KEPT = "kept"
 
-def ensure_space_gitignore(root: str) -> str:
-    """Space 建立时落盘 `.gitignore`；**已有文件原样保留，绝不覆盖**。
 
-        返回 `"written"`（新建）或 `"kept"`（既有文件优先于库的默认规则）。
-        
+@dataclass(frozen=True)
+class GitignoreReport:
+    """一次 `.gitignore` 保障的结果。
+
+    - `created`：原先没有文件，写入完整受管规则；
+    - `updated`：已有文件但缺受管规则，已**增量追加**缺的行（`added` 列出补了哪些）；
+    - `kept`：受管规则齐全，未写任何字节（幂等）。
+    """
+
+    status: str
+    added: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"status": self.status, "added": list(self.added)}
+
+
+def _managed_present(lines: Iterable[str]) -> frozenset[str]:
+    """已有文件里「已在位」的受管规则行（忽略空行与注释，按 stripped 精确比对）。"""
+
+    present: set[str] = set()
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        present.add(stripped)
+    return frozenset(present)
+
+
+def ensure_space_gitignore(root: str) -> GitignoreReport:
+    """保障 Space 根 `.gitignore` 含全部受管规则；**增量合并，幂等**。
+
+    - 文件不存在 → 写完整模板（`created`）；
+    - 文件已存在 → 逐条检查受管规则，缺的**追加**到末尾（`updated` + `added`），
+      用户已写内容与顺序原样保留；补齐后第二次调用 `kept`，不产生任何字节变化；
+    - 追加时沿用文件既有行尾（CRLF 文件不会混入裸 LF）。
     """
 
     relative = SPACE_GITIGNORE_NAME
-    if _exists(root, relative):
-        return "kept"
-    fsops.write_guarded(root, relative, SPACE_GITIGNORE_BYTES)
-    return "written"
+    try:
+        existing = fsops.read_guarded(root, relative).data
+    except fsops.PathGuardError as exc:
+        if exc.code != fsops.E_PATH_MISSING:
+            raise
+        fsops.write_guarded(root, relative, SPACE_GITIGNORE_BYTES)
+        return GitignoreReport(GITIGNORE_CREATED, _SPACE_GITIGNORE_RULES)
+
+    text = existing.decode("utf-8", errors="surrogateescape")
+    present = _managed_present(text.splitlines())
+    missing = tuple(rule for rule in _SPACE_GITIGNORE_RULES if rule not in present)
+    if not missing:
+        return GitignoreReport(GITIGNORE_KEPT)
+
+    newline = "\r\n" if "\r\n" in text else "\n"
+    block = [_MANAGED_MARKER, *missing]
+    addition = newline.join(block) + newline
+    if text and not text.endswith("\n"):
+        addition = newline + addition
+    updated = (text + addition).encode("utf-8", errors="surrogateescape")
+    fsops.write_guarded(root, relative, updated)
+    return GitignoreReport(GITIGNORE_UPDATED, missing)
 
 
 # ---------------------------------------------------------------------------

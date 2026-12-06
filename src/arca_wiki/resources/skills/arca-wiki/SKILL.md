@@ -26,7 +26,7 @@ cycle / WorkPackage 是上层 `study-arca`（`sa`）的事。
 | tool | `study-arca-wiki` |
 | tool_version | `1.1.2` |
 | protocol_version | `1` |
-| commands_sha256 | `0695f4ae4a5ca2eb71f8122f66da1e61ab2f00937006436f844e493b1b50d00b` |
+| commands_sha256 | `683108a57a6db1ae91a7779b8dc3388ddeb75531e10264f79df57cd24707e12c` |
 
 ## 1. 适用范围
 
@@ -67,7 +67,7 @@ cycle / WorkPackage 是上层 `study-arca`（`sa`）的事。
 | `aw skill inject` | 渲染并注入本 skill，写 `.forge-skill.json` 元数据（默认拒绝覆盖，--force 覆盖）。 | `--target -t`: str<br>`--force`: 标志，bool |
 | `aw skill render` | 渲染 SKILL.md（戳 tool_version / protocol_version / commands_sha256）；--check 做构建期防漂移。 | `--out`: str<br>`--check`: 标志，bool |
 | `aw skill verify` | 重算 content_sha256 + 比对协议/命令面戳 + 索引结构；任一漂移即 invalid。 | `--target -t`: str |
-| `aw space init` | 布局初始化（`.wiki/space.json` + 根页）+ `.gitignore` 落盘（已有文件不覆盖）。 | `directory`: 必需，str<br>`--name`: str<br>`--force`: 标志，bool |
+| `aw space init` | 布局初始化（`.wiki/space.json` + 根页）+ `.gitignore` 增量补齐（受管规则缺则追加，用户行保留）。 | `directory`: 必需，str<br>`--name`: str<br>`--force`: 标志，bool |
 | `aw space inspect` | 能力声明直出（契约 Adapter §1：接口存在 ≠ 当前可用；space_id 非法即不可用）。 | `directory`: 必需，str |
 | `aw verify` | 全树合法性：结构 + 清单哈希（load 已校验）+ 面包屑/占位/完整性单列报告。 | `directory`: 必需，str |
 | `aw version` | 工具版本信息。 | — |

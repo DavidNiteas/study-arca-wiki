@@ -5,15 +5,10 @@ from __future__ import annotations
 import json
 
 import fsfix
-import pytest
-from arca_wiki import store as S
 from arca_wiki.adapters.filesystem import backend, layout
-from arca_wiki.adapters.sqlite import backend as sqlite_backend
-from arca_wiki.cli import app
 from arca_wiki.core.content.page import PageRecord, validate_page
 from arca_wiki.core.space.model import build_space
 from arca_wiki.snapshot import snapshot_document
-from arca_wiki import fsops
 
 
 def _generated_space(generated: bool):
@@ -102,16 +97,6 @@ def test_snapshot_semantics_ignores_generated_flag():
     assert plain.semantic_hash == generated.semantic_hash
     assert "generated" not in json.dumps(plain.semantics)
     assert "generated" not in json.dumps(generated.semantics)
-
-
-def test_sqlite_roundtrip_preserves_generated(tmp_path):
-    db = str(tmp_path / "space.db")
-    sqlite_backend.save_space(_generated_space(True), db)
-    model = sqlite_backend.load_space_model(db)
-    assert model.pages["page_root"].generated is True
-    again = sqlite_backend.save_space(model, db)
-    assert again.published
-    assert sqlite_backend.load_space_model(db).pages["page_root"].generated is True
 
 
 def test_cli_page_get_reports_generated(tmp_path):

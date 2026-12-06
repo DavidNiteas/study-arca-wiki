@@ -150,15 +150,3 @@ def test_hashing_lives_only_in_canonical():
         if "hashlib" in path.read_text(encoding="utf-8")
     ]
     assert users == ["canonical.py"], users
-
-
-def test_no_reverse_import_from_gc_or_ledger():
-    """GC/账本不得为了「方便」import snapshot 的 canonical（否则 store 依赖 snapshot）。"""
-
-    offenders: list[str] = []
-    for name in ("gc.py", "ledger.py", "fs_impl.py", "cas.py"):
-        path = SRC / "store" / name
-        for module in absolute_modules(path.as_posix(), path.read_text(encoding="utf-8")):
-            if module.split(".")[0] == "arca_wiki" and "snapshot" in module.split("."):
-                offenders.append(f"{name}: {module}")
-    assert offenders == []

@@ -2,8 +2,8 @@
 
 分层纪律（01 §2 架构）：
 - core/   纯语义，零 I/O，零依赖（Space/Page/File/Relation/AST/不变量）
-- adapters/ 物理后端（本地目录 / SQLite），只依赖 core
-- store/  链基座三件套（账本接口+CAS 接口+快照文档），独立于 adapters
+- adapters/ 物理后端（本地目录），只依赖 core
+- snapshot/ 纯语义投影（JCS 规范化 + 快照文档 + 三维对账；零 I/O）
 - interop/ 飞书互操作旁挂（optional，非插件）
 - cli.py  arca-wiki / aw 双入口，全部经 forge 协议词表产出回执
 

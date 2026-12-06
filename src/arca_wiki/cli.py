@@ -189,7 +189,6 @@ _CAPABILITIES: dict[str, Any] = {
     "modules": {
         "core": "implemented",
         "adapters.filesystem": "implemented",
-        "store": "implemented",
         "snapshot": "implemented",
         "cli": "implemented",
         "skill": "implemented",
@@ -272,9 +271,13 @@ def _space_init(directory: str, name: str, force: bool) -> dict[str, Any]:
             "重建必需文件请显式 --force",
             {"path": root},
         )
-    existed = (Path(root) / layout.SPACE_GITIGNORE_NAME).exists()
+    report: dict[str, Any] = {}
     meta = backend.init_space(
-        root, space_id=_space_id_for(name, root), root_page_id=ROOT_PAGE_ID, force=force
+        root,
+        space_id=_space_id_for(name, root),
+        root_page_id=ROOT_PAGE_ID,
+        force=force,
+        gitignore_report=report,
     )
     payload: dict[str, Any] = {
         "space_ref": root,
@@ -286,7 +289,8 @@ def _space_init(directory: str, name: str, force: bool) -> dict[str, Any]:
             layout.page_meta_rel(""),
             layout.plain_body_rel(""),
         ],
-        "gitignore": "kept" if existed else "written",
+        "gitignore": report.get("status", "kept"),
+        "gitignore_added": list(report.get("added", [])),
     }
     if force:
         payload["forced"] = True
@@ -305,7 +309,7 @@ def space_init(
         help="目标目录已有文件时仍初始化（只写 Space 必需文件，不动其它文件）",
     ),
 ) -> tuple[str, dict]:
-    """布局初始化（`.wiki/space.json` + 根页）+ `.gitignore` 落盘（已有文件不覆盖）。"""
+    """布局初始化（`.wiki/space.json` + 根页）+ `.gitignore` 增量补齐（受管规则缺则追加，用户行保留）。"""
 
     return "committed", _space_init(directory, name, force)
 

@@ -580,7 +580,7 @@ def _objects_rule_covers(relative: str) -> bool:
     return False
 
 
-def test_space_gitignore_covers_page_owned_objects_at_any_depth():
+def test_space_gitignore_template_contains_byte_domain_and_legacy_guards():
     text = L.SPACE_GITIGNORE_BYTES.decode("utf-8")
     rules = {
         line.strip()
@@ -588,6 +588,9 @@ def test_space_gitignore_covers_page_owned_objects_at_any_depth():
         if line.strip() and not line.startswith("#")
     }
     assert "**/files/objects/" in rules
+    # 存量护栏（M4 迁移完成后删除）：旧 Space 单池对象/trash 迁移期可能仍有真字节
+    assert ".wiki/objects/" in rules
+    assert ".wiki/trash/" in rules
 
     # 根 Page：`<space>/files/objects/...`
     assert _objects_rule_covers("files/objects/ab/cd/" + "0" * 64)
@@ -600,15 +603,104 @@ def test_space_gitignore_covers_page_owned_objects_at_any_depth():
     assert not _objects_rule_covers("objects/")
 
 
-def test_ensure_space_gitignore_writes_objects_rule(tmp_path):
+def test_ensure_space_gitignore_creates_full_template(tmp_path):
     root = tmp_path / "space"
     root.mkdir()
 
-    status = L.ensure_space_gitignore(str(root))
+    report = L.ensure_space_gitignore(str(root))
 
-    assert status == "written"
+    assert report.status == L.GITIGNORE_CREATED
+    assert "**/files/objects/" in report.added
+    assert ".wiki/objects/" in report.added
+    assert L.SPACE_GITIGNORE_BYTES.decode("utf-8") == (
+        root / ".gitignore"
+    ).read_text(encoding="utf-8")
+
+
+def test_ensure_space_gitignore_backfills_old_template_and_preserves_user_lines(tmp_path):
+    """早于 M1-B 的 Space：旧 `.gitignore` 缺 `**/files/objects/`，必须被补上且不动用户行。"""
+
+    root = tmp_path / "space"
+    root.mkdir()
+    user = "# 我的规则\nbuild/\n.wiki/catalog.json\n"
+    (root / ".gitignore").write_bytes(user.encode("utf-8"))
+
+    report = L.ensure_space_gitignore(str(root))
+
+    assert report.status == L.GITIGNORE_UPDATED
+    assert report.added == (
+        ".wiki/objects/",
+        ".wiki/trash/",
+        "**/files/objects/",
+        ".wiki/.stage-*",
+    )
     text = (root / ".gitignore").read_text(encoding="utf-8")
-    assert "**/files/objects/" in text
+    assert text.startswith(user), "用户内容与顺序原样保留"
+    rules = set(text.splitlines())
+    for rule in report.added:
+        assert rule in rules
+
+
+def test_ensure_space_gitignore_is_idempotent(tmp_path):
+    root = tmp_path / "space"
+    root.mkdir()
+    assert L.ensure_space_gitignore(str(root)).status == L.GITIGNORE_CREATED
+    before = (root / ".gitignore").read_bytes()
+
+    second = L.ensure_space_gitignore(str(root))
+
+    assert second.status == L.GITIGNORE_KEPT
+    assert second.added == ()
+    assert (root / ".gitignore").read_bytes() == before, "第二次调用不得产生任何字节变化"
+
+
+def test_ensure_space_gitignore_preserves_crlf_on_append(tmp_path):
+    root = tmp_path / "space"
+    root.mkdir()
+    (root / ".gitignore").write_bytes(b"drafts/\r\n# user note\r\n")
+
+    report = L.ensure_space_gitignore(str(root))
+
+    assert report.status == L.GITIGNORE_UPDATED
+    raw = (root / ".gitignore").read_bytes()
+    assert raw.startswith(b"drafts/\r\n# user note\r\n")
+    for index, byte in enumerate(raw):
+        if byte == 0x0A:  # 每个 LF 都必须紧跟 CR，不能混入裸 LF
+            assert index > 0 and raw[index - 1] == 0x0D, raw
+    assert b"**/files/objects/\r\n" in raw
+    assert b".wiki/objects/\r\n" in raw
+
+
+def test_gitignore_rules_apply_under_real_git(tmp_path):
+    """真 `git check-ignore`：旧 blob 路径与 Page 对象被忽略，文本域不被忽略。"""
+
+    import shutil
+    import subprocess
+
+    git = shutil.which("git")
+    if not git:
+        pytest.skip("git 不可用")
+    root = tmp_path / "space"
+    root.mkdir()
+    L.ensure_space_gitignore(str(root))
+    subprocess.run([git, "init", "-q"], cwd=root, check=True, capture_output=True)
+
+    def ignored(relative: str) -> bool:
+        return (
+            subprocess.run(
+                [git, "check-ignore", "-q", relative],
+                cwd=root,
+                capture_output=True,
+            ).returncode
+            == 0
+        )
+
+    sha = "a" * 64
+    assert ignored(f".wiki/objects/ab/cd/{sha}"), "存量护栏：旧对象池不得进 git"
+    assert ignored(".wiki/trash/old.bin"), "存量护栏：旧 trash 不得进 git"
+    assert ignored(f"alpha/files/objects/ab/cd/{sha}"), "Page 自持对象不得进 git"
+    assert not ignored(".wiki/space.json"), "文本域必须进 git"
+    assert not ignored("alpha/files/report.md"), "物化视图是文本域，必须进 git"
 
 
 # ---------------------------------------------------------------------------

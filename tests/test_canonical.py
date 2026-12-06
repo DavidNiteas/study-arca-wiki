@@ -517,25 +517,3 @@ def test_tree_hash_requires_exact_contract_keys():
     missing = {key: projection[key] for key in TREE_KEYS[:-1]}
     with pytest.raises(CanonicalError):
         tree_hash(missing)
-
-
-def test_gc_plan_canonical_agrees_with_jcs_for_plan_shape():
-    """GC 计划的最小规范化与 JCS 在计划形状上逐字节一致。"""
-
-    from arca_wiki.store.gc import canonical_json as gc_canonical
-
-    plan = {
-        "schema": "wiki-gc-plan/v1",
-        "ledger_records": 3,
-        "ledger_head_seq": 3,
-        "chain_head": "snap_1",
-        "object_count": 2,
-        "total_bytes": 10,
-        "protected_count": 2,
-        "roots_by_kind": {"ledger_active": 1, "pin_object": 1},
-        "orphans": [{"sha256": "a" * 64, "size": 3, "last_referenced_seq": None, "reason": "unreferenced"}],
-        "residue": [],
-        "missing": [],
-        "problems": [],
-    }
-    assert gc_canonical(plan).encode("utf-8") == canonical_json(plan)

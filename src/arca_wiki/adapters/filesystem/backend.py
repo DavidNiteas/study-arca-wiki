@@ -1610,7 +1610,7 @@ def save_space(
         selected[relative] = expected
 
     _ensure_root(space_ref)
-    layout.ensure_space_gitignore(space_ref)  # Space 建立时落盘；既有文件不覆盖
+    layout.ensure_space_gitignore(space_ref)  # 增量合并：受管规则缺则追加（幂等）
 
     window = tracker.begin_write()
     removed: list[str] = []
@@ -2347,7 +2347,12 @@ def init_conflicts(root: str) -> tuple[str, ...]:
 
 
 def init_space(
-    root: str, *, space_id: str, root_page_id: str, force: bool = False
+    root: str,
+    *,
+    space_id: str,
+    root_page_id: str,
+    force: bool = False,
+    gitignore_report: dict[str, Any] | None = None,
 ) -> layout.SpaceMeta:
     """初始化一个空 Space（只写 `.wiki/space.json` 与根 `page.json`/空 `index.md`）。
 
@@ -2360,6 +2365,9 @@ def init_space(
         - `force=True`：显式承担「把该目录当 Space 根」的风险。此时**只写 Space 必需文件**
           （`.wiki/space.json`、根 `page.json`、根 `index.md`、`.gitignore`），
           其它非 Space 文件/目录一律不动；已存在 Space 的 `space_id` **不允许被改写**。
+
+        `.gitignore` 走**增量合并**（缺的受管规则追加、用户行保留）；`gitignore_report`
+        非空时回填本次三态结果（`created/updated/kept` + `added`）。
         
     """
 
@@ -2387,7 +2395,9 @@ def init_space(
             object_id=existing.space_id,
         )
     _ensure_root(space_ref)
-    layout.ensure_space_gitignore(space_ref)  # 建立即落盘（既有文件不覆盖）
+    report = layout.ensure_space_gitignore(space_ref)  # 增量合并：缺的受管规则追加，用户行保留
+    if gitignore_report is not None:
+        gitignore_report.update(report.to_dict())
     meta = layout.SpaceMeta(space_id=space_id, root_page_id=root_page_id)
     payloads = {
         layout.space_meta_rel(): layout.dump_json(meta.to_dict()),

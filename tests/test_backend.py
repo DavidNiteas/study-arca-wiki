@@ -1067,25 +1067,29 @@ def test_d10_init_space_writes_gitignore(tmp_path):
         line.strip()
         for line in (root / ".gitignore").read_text(encoding="utf-8").splitlines()
     }
+    assert "**/files/objects/" in lines
+    # 存量护栏（M4 迁移完成后删除）：旧 Space 单池对象/trash 迁移期可能仍有真字节
     assert ".wiki/objects/" in lines
     assert ".wiki/trash/" in lines
-    # 文本域（账本/pins/正文）必须进 git
     assert ".wiki/ledger.jsonl" not in lines
     assert ".wiki/pins.json" not in lines
 
 
-def test_d10_save_space_creates_gitignore_only_when_absent(tmp_path):
+def test_d10_save_space_merges_gitignore_only_when_needed(tmp_path):
     fresh = _space(tmp_path / "fresh")
     assert not (fresh / ".gitignore").exists()
     result = B.load_space(str(fresh))
     B.save_space(result.model, str(fresh), page_paths=result.page_paths)
-    assert ".wiki/objects/" in (fresh / ".gitignore").read_text(encoding="utf-8")
+    assert "**/files/objects/" in (fresh / ".gitignore").read_text(encoding="utf-8")
 
     existing = _space(tmp_path / "existing")
     (existing / ".gitignore").write_text("drafts/\n", encoding="utf-8", newline="\n")
     loaded = B.load_space(str(existing))
     B.save_space(loaded.model, str(existing), page_paths=loaded.page_paths)
-    assert (existing / ".gitignore").read_text(encoding="utf-8") == "drafts/\n", "既有规则优先"
+    text = (existing / ".gitignore").read_text(encoding="utf-8")
+    assert text.startswith("drafts/\n"), "既有用户规则保留且顺序不变"
+    for rule in ("**/files/objects/", ".wiki/objects/", ".wiki/trash/"):
+        assert rule in text.splitlines()
 
 
 def test_d7_body_usable_again_when_placeholder_resolved(tmp_path, monkeypatch):

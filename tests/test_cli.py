@@ -92,9 +92,13 @@ def test_space_init_creates_layout_and_gitignore(tmp_path):
     result = receipt["result"]
     assert result["space_id"] == "space_demo"
     assert result["root_page_id"] == "page_root"
-    assert result["gitignore"] == "written"
+    assert result["gitignore"] == "created"
+    assert "**/files/objects/" in result["gitignore_added"]
     assert (root / ".wiki" / "space.json").is_file()
-    assert ".wiki/objects/" in (root / ".gitignore").read_text(encoding="utf-8")
+    gitignore = (root / ".gitignore").read_text(encoding="utf-8")
+    assert "**/files/objects/" in gitignore
+    assert ".wiki/objects/" in gitignore
+    assert ".wiki/trash/" in gitignore
 
     # 初始化后命令面直接可用
     code, listed = _run("page", "list", str(root))

@@ -1,9 +1,9 @@
 """文件系统内核：四段式路径防护 + 受管写原语（`tech-deep-dive.md` §3.3 实测版的落地）。
 
-**位置说明**：本模块原为 `arca_wiki/adapters/filesystem/paths.py`。 的 store 层（CAS 对象池 / 追加式账本 / pins / trash）需要同一套防护，而架构铁律
-禁止 `store` import `adapters`、也禁止 `adapters` import `store`——唯一能让两侧共用
-且不破坏依赖方向的位置是 **core 之上的共享内核** `arca_wiki/fsops.py`。
-依赖方向：`core`（零 I/O）← `fsops`（宿主原语 + 防护）← `adapters` / `store`。
+**位置说明**：本模块原为 `arca_wiki/adapters/filesystem/paths.py`，现提升为 **core 之上、
+adapters 之下的共享内核**：路径防护与受管写原语（暂存/发布/身份复核）都从这里取，
+适配器不各自重写一套。
+依赖方向：`core`（零 I/O）← `fsops`（宿主原语 + 防护）← `adapters`。
 登记见库内偏离登记。
 
 为什么不是一句 `is_relative_to(root.resolve())`：实测（本机 Win11，`LongPathsEnabled=0`）
@@ -876,9 +876,9 @@ def iter_children(path: str) -> Sequence[os.DirEntry]:
 
 
 # ---------------------------------------------------------------------------
-# 追加：store 需要的宿主原语（账本追加 / 尾修复 / trash 流转 / 目录原语）
+# 受管层共享的宿主原语（追加 / 截尾 / 删除 / 目录枚举）
 #
-# 这些**不是**路径防护的一部分，只是「受管层唯一的宿主入口」——store 不直接 import os
+# 这些**不是**路径防护的一部分，只是「受管层唯一的宿主入口」——调用方不直接 import os
 # 也能完成追加、截尾、删文件。所有函数都走 `to_api_path`（长路径 `\\?\`）。
 # ---------------------------------------------------------------------------
 
