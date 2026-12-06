@@ -55,6 +55,9 @@ class FileRecord:
     `ref` 覆盖 `storage`：ref 条目只登记上游坐标，字节不属于本 Page；此时 `storage`
     仅为**布局占位**（无消费方——读/写都会先看 ref 并跳过本地字节）。M3 的
     `--deepcopy` 把上游字节纳入本 Page 时才写 `storage=objects`。
+
+    `path` 是 manifest 逻辑名（相对 `files/`）。`storage=objects` 条目**没有物化视图**，
+    靠它保住 manifest `path` 的读写往返；`None` 时由 locations/显示名派生。
     """
 
     file_id: str
@@ -75,6 +78,9 @@ class FileRecord:
     #: 上游引用坐标（version-chain M1-D）：非 None 表示 fork 得来的节点，字节**不属于**
     #: 本 Page，只登记 `{project,page,sha256,commit}`；回存时原样写回 manifest。
     ref: Mapping[str, str] | None = None
+    #: manifest 里的逻辑相对名（相对 `files/`）。None = 由 `locations`/显示名派生。
+    #: 对象条目不再有物化视图，靠它保住 manifest `path` 的往返保真。
+    path: str | None = None
 
     schema: ClassVar[str] = FILE_SCHEMA
 
@@ -102,6 +108,8 @@ class FileRecord:
             data["storage"] = self.storage
         if self.ref is not None:
             data["ref"] = dict(self.ref)
+        if self.path is not None:
+            data["path"] = self.path
         return data
 
 
@@ -244,4 +252,26 @@ def validate_file(record: FileRecord) -> list[Violation]:
                         _violation("invalid_ref", f"ref.{bad} 必须是非空字符串", object_id)
                     )
 
+    if record.path is not None:
+        if not _is_valid_manifest_path(record.path):
+            found.append(
+                _violation(
+                    "invalid_path",
+                    f"path 必须是相对 files/ 的路径（不含 '..'/绝对路径/盘符）：{record.path!r}",
+                    object_id,
+                )
+            )
+
     return found
+
+
+def _is_valid_manifest_path(value: object) -> bool:
+    """manifest 逻辑相对路径：非空、相对、无 `..`/空段/绝对路径/盘符。"""
+
+    if not isinstance(value, str) or not value:
+        return False
+    normalized = value.replace("\\", "/")
+    if normalized.startswith("/") or (len(normalized) >= 2 and normalized[1] == ":"):
+        return False
+    parts = normalized.split("/")
+    return all(part not in ("", ".", "..") for part in parts)

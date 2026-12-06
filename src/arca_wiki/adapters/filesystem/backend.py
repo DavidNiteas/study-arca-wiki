@@ -632,7 +632,11 @@ def _load(
         for entry in entries:
             space_rel = layout.space_relative_file_path(page_rel, entry.path)
             file_index[(page_rel, entry.path.replace("\\", "/"))] = entry.file_id
-            file_paths[entry.file_id] = space_rel
+            if entry.uses_objects and entry.ref is None:
+                # objects 条目不再有物化视图：物理路径指向 Page 自持对象
+                file_paths[entry.file_id] = objects_mod.object_rel(page_rel, entry.sha256)
+            else:
+                file_paths[entry.file_id] = space_rel
         for record in _build_file_records(
             space_ref,
             page_rel,
@@ -991,6 +995,12 @@ def _build_file_records(
         if reference_only:
             locations: tuple[Mapping[str, str], ...] = ()
             locations_note = "reference-only（上游引用，字节不属于本 Page）"
+        elif entry.uses_objects:
+            # M2：objects 条目没有物化视图，locations 指向 Page 自持对象路径
+            locations = (
+                {"kind": "objects", "path": objects_mod.object_rel(page_rel, entry.sha256)},
+            )
+            locations_note = None
         else:
             locations = ({"kind": "local-files", "path": space_rel},)
             locations_note = None
@@ -1009,6 +1019,8 @@ def _build_file_records(
                 storage=entry.storage,
                 # 上游引用坐标原样进模型（回存时 render_space 必须保留，不得降级）
                 ref=entry.ref,
+                # manifest 逻辑名（对象条目无物化视图，靠它保住往返）
+                path=entry.path,
             )
         )
 
@@ -1175,7 +1187,10 @@ def _verify_object_entry(
                 reason=why,
                 size=actual_size if present_state else 0,
             )
-        return actual_sha, actual_size
+        # P2-1：objects 条目的记录身份**取 manifest 声明值**（声明即真值）。
+        # 实际字节与声明不符只作为 violation/outcome 上报，绝不把实际值写进 FileRecord
+        # （否则「重新 load 后供原字节」会被 _resolve_blobs 以 sha 不符拒绝，自愈断路）。
+        return entry.sha256, entry.size
 
     try:
         object_rel = objects_mod.object_rel(page_rel, entry.sha256)

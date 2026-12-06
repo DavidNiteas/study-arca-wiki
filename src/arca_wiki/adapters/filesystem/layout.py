@@ -1378,6 +1378,9 @@ def render_space(
         `payload_filter(file_id, relative)`：返回 `False` 即「这批字节不嵌进 outputs」。
         backend 用它做增量写的第一遍——先只渲染文本/清单产物并**问出每个 File 的目标落点**，
         再只给「需要重写」的 File 补字节。默认 `None` = 全量嵌入（既有行为）。
+
+        M2：`storage=objects` 的条目**只写进 Page 对象区**，这里不生成 `files/<path>`
+        物化副本；`ref` 条目同理（字节不属于本 Page）。
         
     """
 
@@ -1441,6 +1444,9 @@ def render_space(
             )
             if ref is not None:
                 continue
+            if getattr(file_record, "storage", STORAGE_TEXT) == STORAGE_OBJECTS:
+                # M2：objects 条目只存在于 Page 对象区，**不再写** files/<path> 物化副本
+                continue
             payload = (file_bytes or {}).get(file_id)
             target = fsops.join_relative(files_dir_rel(relative), relative_file)
             embed = True if payload_filter is None else payload_filter(file_id, target)
@@ -1481,7 +1487,25 @@ def _file_relative_name(record: FileRecord, taken: Sequence[str]) -> str:
     **安全边界（D1）**：`locations.path` 是外部可编辑数据，`files/..../../../x` 这种
     带 `..` 的尾巴必须整条拒，绝不能拼进暂存/发布路径——`files/` 内的多级正常路径
     （`sub/report.md`）照常放行。
+
+    M2：`record.path`（load 时来自 manifest）优先——对象条目**没有物化视图**，
+    不能再用 locations（对象路径）反推 manifest 名。
     """
+
+    explicit = getattr(record, "path", None)
+    if isinstance(explicit, str) and explicit:
+        normalized = explicit.replace("\\", "/")
+        try:
+            fsops.logical_parts(normalized)
+        except fsops.PathGuardError as exc:
+            raise StructureError(
+                "invalid_tree",
+                "file_path_escape",
+                f"File {record.file_id} 的 path 非法（{exc.code}）：{explicit!r}"
+                "（必须相对 files/ 且不含 '..'，不得逃逸所属 Page）",
+                subject=record.file_id,
+            ) from exc
+        return normalized
 
     for location in record.locations:
         raw = str(location.get("path") or "")

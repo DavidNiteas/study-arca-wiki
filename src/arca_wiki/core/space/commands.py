@@ -29,7 +29,13 @@ from typing import Any, Mapping, Sequence
 
 from ..content import ast
 from ..content.alias import AliasRecord, validate_alias
-from ..content.file import DEFAULT_MEDIA_TYPE, FileRecord, validate_file
+from ..content.file import (
+    DEFAULT_MEDIA_TYPE,
+    STORAGE_KINDS,
+    STORAGE_TEXT,
+    FileRecord,
+    validate_file,
+)
 from ..content.page import CONTENT_PROFILES, PROFILE_PLAIN, PageRecord, validate_page
 from ..content.relation import KIND_FILE, KIND_PAGE, RelationRecord, parse_reference, validate_relation
 from ..errors import CommandRejected, InvalidOrder, InvalidReference, OrderExhausted, Violation, errors
@@ -109,6 +115,9 @@ class PutFile:
     locations: tuple[Mapping[str, Any], ...] = ()
     locations_note: str | None = None
     position: int | None = None
+    #: 存放域（`text` / `objects`）。None = 沿用既有记录的 storage（新记录为 `text`）。
+    #: M2 的附件闸门据此把 blob 直接落到 Page 自持对象区。
+    storage: str | None = None
 
 
 @dataclass(frozen=True)
@@ -629,6 +638,16 @@ def apply_command(
         _check_id(file_id, "file", field_name="file_id")
         if existing is None and file_id in model.files:
             _reject("duplicate_id", f"FileId 已存在：{file_id}", object_id=file_id)
+        if command.storage is None:
+            storage = existing.storage if existing is not None else STORAGE_TEXT
+        else:
+            if command.storage not in STORAGE_KINDS:
+                _reject(
+                    "usage_error",
+                    f"storage 必须是 {' / '.join(sorted(STORAGE_KINDS))}：{command.storage!r}",
+                    object_id=file_id,
+                )
+            storage = command.storage
         record = FileRecord(
             file_id=file_id,
             owner_page_id=owner.page_id,
@@ -643,8 +662,10 @@ def apply_command(
             source_page_id=existing.source_page_id if existing else None,
             source_revision=existing.source_revision if existing else None,
             projected=existing.projected if existing else False,
-            # 存放域随记录沿用：PutFile 更新既有 File 不得把 objects 静默降回 text
-            storage=existing.storage if existing else "text",
+            # 存放域：显式声明优先（附件闸门 blob→objects）；缺省沿用既有/新记录 text
+            storage=storage,
+            # 逻辑名沿用既有记录（对象条目无物化视图，必须靠它保住 manifest path）
+            path=existing.path if existing is not None else None,
         )
         _reject_violations(validate_file(record), object_id=file_id)
 
@@ -698,6 +719,7 @@ def apply_command(
             # 移交只改归属：存放域与上游引用坐标属于字节事实，不得随移交改变
             storage=record.storage,
             ref=record.ref,
+            path=record.path,
         )
         updated_old = _with_revision(old_owner, revisions.next(), file_ids=tuple(old_ids))
         updated_new = _with_revision(new_owner, revisions.next(), file_ids=tuple(new_ids))
