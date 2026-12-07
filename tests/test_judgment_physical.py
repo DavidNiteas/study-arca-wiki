@@ -56,15 +56,15 @@ def test_judgment_start_survives_physical_roundtrip(tmp_path):
 def test_judgment_start_uses_stable_physical_layout(tmp_path):
     root = tmp_path / "space"
     physical_roundtrip(fx.judgment_start(), root)
-    assert (root / "page.json").is_file()  # 根目录同时是挂载点与根页
+    assert (root / "__page__.json").is_file()  # 根目录同时是挂载点与根页
     assert (root / ".wiki" / "space.json").is_file()
-    # 目录名按标题派生（slugify），页面目录 = 恰好一个 page.json，没有 children/ 层级
+    # 目录名按标题派生（slugify），页面目录 = 恰好一个 __page__.json，没有 children/ 层级
     page_metas = sorted(
         path.relative_to(root).as_posix()
-        for path in root.rglob("page.json")
+        for path in root.rglob("__page__.json")
         if ".wiki" not in path.parts
     )
-    assert page_metas == ["a/b/page.json", "a/page.json", "c/page.json", "page.json"]
+    assert page_metas == ["__page__.json", "a/__page__.json", "a/b/__page__.json", "c/__page__.json"]
 
 
 # ---------------------------------------------------------------------------

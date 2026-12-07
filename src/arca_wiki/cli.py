@@ -412,7 +412,7 @@ def content_read(
     directory: str = typer.Argument(..., help="Space 根目录"),
     page: str = typer.Option(..., "--page", help="PageId"),
 ) -> tuple[str, dict]:
-    """正文**权威**读取（plain=index.md / rich=content.json）+ 投影降级报告。"""
+    """正文**权威**读取（plain=__index__.md / rich=__content__.json）+ 投影降级报告。"""
 
     root = _root(directory)
     result = _load(root)

@@ -21,9 +21,9 @@ from . import ast
 
 PAGE_SCHEMA = "wiki-page/v1"
 
-#: Plain Page：正文权威是 Markdown 文本（物理上 index.md）
+#: Plain Page：正文权威是 Markdown 文本（物理上 __index__.md）
 PROFILE_PLAIN = "plain-markdown/v1"
-#: Rich Page：正文权威是 wiki-content/v1 AST（物理上 content.json）
+#: Rich Page：正文权威是 wiki-content/v1 AST（物理上 __content__.json）
 PROFILE_RICH = "rich-block/v1"
 
 CONTENT_PROFILES: tuple[str, ...] = (PROFILE_PLAIN, PROFILE_RICH)
@@ -57,7 +57,7 @@ class PageRecord:
 
         plain 的 content 用裸字符串（契约只规定「当前 Profile 的逻辑正文」，未规定
         JSON 载体；rich 用 wiki-content/v1 文档）。见偏离记录 D3。
-        `generated` 只在 True 时出现（保持既有 page.json 字节不动）。
+        `generated` 只在 True 时出现（保持既有 __page__.json 字节不动）。
         """
 
         if self.content_profile == PROFILE_RICH and isinstance(self.content, ast.Document):

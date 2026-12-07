@@ -26,7 +26,7 @@ cycle / WorkPackage 是上层 `study-arca`（`sa`）的事。
 | tool | `study-arca-wiki` |
 | tool_version | `1.2.0` |
 | protocol_version | `1` |
-| commands_sha256 | `683108a57a6db1ae91a7779b8dc3388ddeb75531e10264f79df57cd24707e12c` |
+| commands_sha256 | `f8a90f4b74a315f29ec4229c92a90aa7d8a61cbc1be7bdd2b296f9b14c352d55` |
 
 ## 1. 适用范围
 
@@ -59,7 +59,7 @@ cycle / WorkPackage 是上层 `study-arca`（`sa`）的事。
 | 命令 | 说明 | 参数 |
 |---|---|---|
 | `aw capabilities` | 能力声明（forge 协议握手入口；含 skill 同源握手块）。 | — |
-| `aw content read` | 正文**权威**读取（plain=index.md / rich=content.json）+ 投影降级报告。 | `directory`: 必需，str<br>`--page`: 必需，str |
+| `aw content read` | 正文**权威**读取（plain=__index__.md / rich=__content__.json）+ 投影降级报告。 | `directory`: 必需，str<br>`--page`: 必需，str |
 | `aw file copy-out` | 按 manifest 定位一份文件，把权威字节复制到目标（对象区优先，物化视图回退）。 1.3.0：Space 单池 CAS 退役，`--digest` 不再唯一；改为 `--page` + `--file`。 | `directory`: 必需，str<br>`--page`: 必需，str<br>`--file`: 必需，str<br>`--out`: 必需，str |
 | `aw file list` | 列出文件（清单事实 + 当前物理路径）；可按 owner / media_type / schema 过滤。 | `directory`: 必需，str<br>`--page`: str<br>`--media-type`: str<br>`--schema`: str |
 | `aw page get` | 单页元信息（含物理绑定、附属文件、别名；rich 页附 block 锚点清单）。 | `directory`: 必需，str<br>`--page`: 必需，str |

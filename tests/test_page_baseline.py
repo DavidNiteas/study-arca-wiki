@@ -4,7 +4,7 @@
 
 - 基线**只由受管写背书**：load 永远不创建/刷新它（否则「读一次就把篡改吸收掉」）；
 - 篡改 plain 页正文（含 mtime 不变的极端情形）→ load 出 `page_body_drift`；
-  rich 页进摘要的是 AST（`content.json`），Markdown 投影仍由 `projection_drift` 管；
+  rich 页进摘要的是 AST（`__content__.json`），Markdown 投影仍由 `projection_drift` 管；
 - 手改是允许的编辑方式：下一次受管写把当前态背书为新基线，回执给 `drifted_before`；
 - 基线缺失/损坏不阻断读取，下一次受管写重建；CRLF 归一不算篡改。
 """
@@ -85,7 +85,7 @@ def test_tampered_plain_body_is_detected_with_mtime_restored(tmp_path):
     loaded = _load(root)
     B.save_space(loaded.model, str(root), page_paths=loaded.page_paths)
 
-    target = root / "alpha" / "index.md"
+    target = root / "alpha" / "__index__.md"
     stat = target.stat()
     target.write_bytes(b"X" * len(fsfix.ALPHA_BODY.encode("utf-8")))
     os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns))
@@ -106,7 +106,7 @@ def test_crlf_resave_is_not_drift(tmp_path):
     loaded = _load(root)
     B.save_space(loaded.model, str(root), page_paths=loaded.page_paths)
 
-    target = root / "alpha" / "index.md"
+    target = root / "alpha" / "__index__.md"
     target.write_bytes(target.read_bytes().replace(b"\n", b"\r\n"))
 
     result = _load(root)
@@ -122,15 +122,15 @@ def test_rich_page_digest_follows_ast_not_projection(tmp_path):
     B.save_space(loaded.model, str(root), page_paths=loaded.page_paths)
 
     # 只改 Markdown 投影：AST 未变 → 基线不报漂移（投影漂移有自己的 notice）
-    (root / "gamma" / "index.md").write_bytes(b"hand edited projection\n")
+    (root / "gamma" / "__index__.md").write_bytes(b"hand edited projection\n")
     projection_only = _load(root)
     assert projection_only.page_verify["drifted"] == 0
     assert "projection_drift" in fsfix.notice_codes(projection_only)
 
-    # 改 content.json 的语义 → 基线必须报
-    payload = json.loads((root / "gamma" / "content.json").read_text(encoding="utf-8"))
+    # 改 __content__.json 的语义 → 基线必须报
+    payload = json.loads((root / "gamma" / "__content__.json").read_text(encoding="utf-8"))
     payload["blocks"][0]["inlines"][0]["text"] = "篡改后的文字"
-    (root / "gamma" / "content.json").write_text(
+    (root / "gamma" / "__content__.json").write_text(
         json.dumps(payload, ensure_ascii=False), encoding="utf-8"
     )
     altered = _load(root)
@@ -144,7 +144,7 @@ def test_managed_write_reendorses_hand_edit(tmp_path):
     loaded = _load(root)
     B.save_space(loaded.model, str(root), page_paths=loaded.page_paths)
 
-    (root / "alpha" / "index.md").write_bytes("手改的正文\n".encode("utf-8"))
+    (root / "alpha" / "__index__.md").write_bytes("手改的正文\n".encode("utf-8"))
     drifted = _load(root)
     assert drifted.page_verify["drifted"] == 1
     hand_edited = drifted.model.pages[fsfix.ALPHA_ID].content
@@ -157,7 +157,7 @@ def test_managed_write_reendorses_hand_edit(tmp_path):
     after = _load(root)
     assert after.page_verify["drifted"] == 0
     assert after.model.pages[fsfix.ALPHA_ID].content == hand_edited
-    assert (root / "alpha" / "index.md").read_bytes() == hand_edited.encode("utf-8")
+    assert (root / "alpha" / "__index__.md").read_bytes() == hand_edited.encode("utf-8")
 
 
 def test_noop_save_does_not_rewrite_baseline(tmp_path):
@@ -196,8 +196,8 @@ def test_new_page_is_unendorsed_until_next_write(tmp_path):
     # 手工新增一个页面目录（不是受管写）：基线没登记它
     new_dir = root / "manual-page"
     new_dir.mkdir()
-    fsfix.write_json(new_dir, "page.json", fsfix.page_meta("page_manual"))
-    fsfix.write_text(new_dir, "index.md", "手写页面\n")
+    fsfix.write_json(new_dir, "__page__.json", fsfix.page_meta("page_manual"))
+    fsfix.write_text(new_dir, "__index__.md", "手写页面\n")
 
     result = _load(root)
     assert result.page_verify["unendorsed"] == 1
@@ -210,7 +210,7 @@ def test_removed_page_leaves_stale_baseline_entry(tmp_path):
     B.save_space(loaded.model, str(root), page_paths=loaded.page_paths)
 
     # 从物理树删除一页（不剪 prune）：模型少了它，基线条目变 stale
-    for name in ("page.json", "index.md"):
+    for name in ("__page__.json", "__index__.md"):
         (root / "alpha" / "beta" / name).unlink()
     (root / "alpha" / "beta").rmdir()
 

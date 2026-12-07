@@ -161,7 +161,7 @@ def test_aliases_sorted_by_scope_and_alias():
         (fx.SPACE_ID, "beta"),
         (fx.SPACE_ID, "zeta"),
     ]
-    # page.json 里的别名与 aliases.json 里的别名合成同一张表，且不重复计数
+    # __page__.json 里的别名与 aliases.json 里的别名合成同一张表，且不重复计数
     assert [entry["target"] for entry in doc.semantics["aliases"]].count("page:page_a") == 3
 
 
@@ -178,7 +178,7 @@ def test_page_alias_and_alias_record_are_merged_into_one_table():
 
 
 def test_double_declared_alias_space_is_rejected_before_snapshot():
-    """同一旧名被 page.json 与 aliases.json 各声明一次 = 结构冲突，快照前置拒收。"""
+    """同一旧名被 __page__.json 与 aliases.json 各声明一次 = 结构冲突，快照前置拒收。"""
 
     model = fx.space(
         [fx.page("page_root"), fx.page("page_a", "page_root", aliases=("old-a",))],
@@ -209,7 +209,7 @@ def test_physical_fields_never_enter_projection():
                 "text/markdown",
                 3,
                 fx.SHA,
-                locations=({"adapter": "fs", "path": "page_a/files/a.md"},),
+                locations=({"adapter": "fs", "path": "page_a/__files__/a.md"},),
                 revision="rev-feed",
                 source_page_id="page_root",
                 source_revision="rev-1",
@@ -219,7 +219,7 @@ def test_physical_fields_never_enter_projection():
     doc = snapfix.snap(model)
     text = doc.document_bytes.decode("utf-8")
     # 值层面：派生修订/物理路径不出现
-    for forbidden in ("rev-deadbeef", "rev-cafe", "rev-feed", "page_a/files/a.md"):
+    for forbidden in ("rev-deadbeef", "rev-cafe", "rev-feed", "page_a/__files__/a.md"):
         assert forbidden not in text, forbidden
     # 键层面：物理/派生字段整体不在投影里
     def keys(node):

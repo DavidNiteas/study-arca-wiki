@@ -93,10 +93,10 @@ def test_space_init_creates_layout_and_gitignore(tmp_path):
     assert result["space_id"] == "space_demo"
     assert result["root_page_id"] == "page_root"
     assert result["gitignore"] == "created"
-    assert "**/files/objects/" in result["gitignore_added"]
+    assert "**/__files__/objects/" in result["gitignore_added"]
     assert (root / ".wiki" / "space.json").is_file()
     gitignore = (root / ".gitignore").read_text(encoding="utf-8")
-    assert "**/files/objects/" in gitignore
+    assert "**/__files__/objects/" in gitignore
     assert ".wiki/objects/" in gitignore
     assert ".wiki/trash/" in gitignore
 
@@ -162,14 +162,14 @@ def test_space_init_rejects_existing_files_without_force(tmp_path):
 
     root = tmp_path / "precious"
     root.mkdir()
-    (root / "index.md").write_bytes(b"PRECIOUS CONTENT\n")
+    (root / "__index__.md").write_bytes(b"PRECIOUS CONTENT\n")
 
     code, receipt = _run("space", "init", str(root))
 
     assert code == 1
     assert receipt["error"]["code"] == "target_not_empty"
-    assert "index.md" in receipt["error"]["message"]
-    assert (root / "index.md").read_bytes() == b"PRECIOUS CONTENT\n"
+    assert "__index__.md" in receipt["error"]["message"]
+    assert (root / "__index__.md").read_bytes() == b"PRECIOUS CONTENT\n"
     assert not (root / ".wiki").exists()
 
 
@@ -183,8 +183,8 @@ def test_space_init_force_writes_space_files_and_keeps_user_files(tmp_path):
     assert code == 0 and receipt["status"] == "committed"
     assert receipt["result"]["forced"] is True
     assert (root / ".wiki" / "space.json").is_file()
-    assert (root / "page.json").is_file()
-    assert (root / "index.md").read_bytes() == b""
+    assert (root / "__page__.json").is_file()
+    assert (root / "__index__.md").read_bytes() == b""
     assert (root / "notes.md").read_bytes() == b"USER NOTES\n"
     # 强制初始化后，Space 必须立刻可读
     code, listed = _run("page", "list", str(root))
@@ -219,8 +219,8 @@ def test_space_inspect_flags_invalid_space_id(tmp_path):
     root = tmp_path / "bad-space"
     root.mkdir()
     fsfix.write_json(root, ".wiki/space.json", fsfix.space_meta(space_id="bad id"))
-    fsfix.write_json(root, "page.json", fsfix.page_meta(fsfix.ROOT_ID))
-    fsfix.write_text(root, "index.md", "根\n")
+    fsfix.write_json(root, "__page__.json", fsfix.page_meta(fsfix.ROOT_ID))
+    fsfix.write_text(root, "__index__.md", "根\n")
 
     code, receipt = _run("space", "inspect", str(root))
 
@@ -306,7 +306,7 @@ def test_content_read_plain_returns_authority_text_and_degradations(tmp_path):
 
     assert code == 0
     result = receipt["result"]
-    assert result["authority"] == "index.md"
+    assert result["authority"] == "__index__.md"
     assert result["text"] == fsfix.ALPHA_BODY
     assert result["content"]["blocks"]
     assert result["degradations"] == []
@@ -319,7 +319,7 @@ def test_content_read_rich_uses_content_json_authority(tmp_path):
 
     assert code == 0
     result = receipt["result"]
-    assert result["authority"] == "content.json"
+    assert result["authority"] == "__content__.json"
     assert result["content"]["blocks"][0]["id"] == "b_c1"
     assert "见" in result["text"]
 
@@ -334,7 +334,7 @@ def test_file_list_only_returns_owned_files(tmp_path):
     entry = result["files"][0]
     assert entry["file_id"] == fsfix.FILE_ID
     assert entry["sha256"] == fsfix.REPORT_SHA
-    assert entry["path"] == "alpha/files/report.md"
+    assert entry["path"] == "alpha/__files__/report.md"
 
     code, receipt = _run("file", "list", str(root), "--page", fsfix.GAMMA_ID)
     assert code == 0 and receipt["result"]["count"] == 0
@@ -384,9 +384,9 @@ def test_file_copy_out_prefers_page_object_store(tmp_path):
         "size": len(fsfix.REPORT_BYTES),
         "storage": "objects",
     }
-    fsfix.write_json(root, "alpha/files/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V2))
+    fsfix.write_json(root, "alpha/__files__/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V2))
     fsfix.write_bytes(root, O.object_rel("alpha", fsfix.REPORT_SHA), fsfix.REPORT_BYTES)
-    fsfix.write_bytes(root, "alpha/files/report.md", b"stale materialised view\n")
+    fsfix.write_bytes(root, "alpha/__files__/report.md", b"stale materialised view\n")
     target = tmp_path / "exports" / "report.md"
     target.parent.mkdir()
 
@@ -447,7 +447,7 @@ def test_verify_clean_space_is_ok(tmp_path):
 
 def test_verify_broken_body_is_invalid_exit_4(tmp_path):
     root = _space(tmp_path)
-    (root / "alpha" / "index.md").unlink()
+    (root / "alpha" / "__index__.md").unlink()
 
     code, receipt = _run("verify", str(root))
 
@@ -461,7 +461,7 @@ def test_verify_reports_breadcrumb_separately(tmp_path):
     fsfix.write_json(
         root,
         ".wiki/.incomplete-publish.json",
-        {"schema": "wiki-publish-breadcrumb/v1", "failed_at": "gamma/page.json", "published": []},
+        {"schema": "wiki-publish-breadcrumb/v1", "failed_at": "gamma/__page__.json", "published": []},
     )
 
     code, receipt = _run("verify", str(root))
@@ -481,7 +481,7 @@ def test_verify_lists_placeholders_for_unreadable_bytes(tmp_path, monkeypatch):
     real = fsops_mod.read_guarded
 
     def guarded(directory, value, **kwargs):
-        if str(value).endswith(("alpha/index.md", "alpha/files/report.md")):
+        if str(value).endswith(("alpha/__index__.md", "alpha/__files__/report.md")):
             raise fsops_mod.PathGuardError(
                 fsops_mod.E_OFFLINE_PLACEHOLDER, "模拟云占位", str(value)
             )
@@ -544,7 +544,7 @@ def _objects_page(root):
         "size": len(fsfix.REPORT_BYTES),
         "storage": "objects",
     }
-    fsfix.write_json(root, "alpha/files/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V2))
+    fsfix.write_json(root, "alpha/__files__/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V2))
     fsfix.write_bytes(root, O.object_rel("alpha", fsfix.REPORT_SHA), fsfix.REPORT_BYTES)
     return O
 
@@ -575,7 +575,7 @@ def test_verify_integrity_broken_lists_incomplete_detail(tmp_path):
     O = _objects_page(root)
     # 对象与物化视图都删掉 → 字节缺失
     (root / O.object_rel("alpha", fsfix.REPORT_SHA)).unlink()
-    (root / "alpha" / "files" / "report.md").unlink()
+    (root / "alpha" / "__files__" / "report.md").unlink()
 
     code, receipt = _run("verify", str(root))
 
@@ -601,7 +601,7 @@ def test_verify_malformed_sha256_is_invalid_not_indeterminate(tmp_path):
         "size": len(fsfix.REPORT_BYTES),
         "storage": "objects",
     }
-    fsfix.write_json(root, "alpha/files/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V2))
+    fsfix.write_json(root, "alpha/__files__/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V2))
 
     code, receipt = _run("verify", str(root))
 

@@ -1,4 +1,4 @@
-"""Page 级 `generated` 标记（物理 page.json / PageRecord / 快照口径）。"""
+"""Page 级 `generated` 标记（物理 __page__.json / PageRecord / 快照口径）。"""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ def test_generated_must_be_bool():
 def test_save_space_writes_generated_flag_and_load_reads_it(tmp_path):
     root = tmp_path / "space"
     backend.save_space(_generated_space(True), str(root))
-    meta = json.loads((root / "page.json").read_text(encoding="utf-8"))
+    meta = json.loads((root / "__page__.json").read_text(encoding="utf-8"))
     assert meta["generated"] is True
 
     result = backend.load_space(str(root))
@@ -60,7 +60,7 @@ def test_save_space_writes_generated_flag_and_load_reads_it(tmp_path):
 def test_plain_page_json_without_generated_defaults_false(tmp_path):
     root = tmp_path / "space"
     backend.save_space(_generated_space(False), str(root))
-    assert "generated" not in json.loads((root / "page.json").read_text(encoding="utf-8"))
+    assert "generated" not in json.loads((root / "__page__.json").read_text(encoding="utf-8"))
     result = backend.load_space(str(root))
     assert result.model.pages["page_root"].generated is False
     assert "generated_pages" not in {item.code for item in result.notices}
@@ -71,9 +71,9 @@ def test_hand_edit_of_generated_flag_changes_page_revision(tmp_path):
     backend.save_space(_generated_space(False), str(root))
     before = backend.load_space(str(root)).model.pages["page_root"].revision
 
-    meta = json.loads((root / "page.json").read_text(encoding="utf-8"))
+    meta = json.loads((root / "__page__.json").read_text(encoding="utf-8"))
     meta["generated"] = True
-    (root / "page.json").write_bytes(layout.dump_json(meta))
+    (root / "__page__.json").write_bytes(layout.dump_json(meta))
 
     result = backend.load_space(str(root))
     after = result.model.pages["page_root"].revision
@@ -84,9 +84,9 @@ def test_hand_edit_of_generated_flag_changes_page_revision(tmp_path):
 def test_non_bool_generated_in_page_json_is_structure_error(tmp_path):
     root = tmp_path / "space"
     backend.save_space(_generated_space(False), str(root))
-    meta = json.loads((root / "page.json").read_text(encoding="utf-8"))
+    meta = json.loads((root / "__page__.json").read_text(encoding="utf-8"))
     meta["generated"] = "yes"
-    (root / "page.json").write_bytes(layout.dump_json(meta))
+    (root / "__page__.json").write_bytes(layout.dump_json(meta))
     result = backend.load_space(str(root))
     assert "invalid_page_meta" in fsfix.violation_codes(result)
 

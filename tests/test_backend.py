@@ -102,7 +102,7 @@ def test_load_reports_physical_binding(tmp_path):
         fsfix.BETA_ID: "alpha/beta",
         fsfix.GAMMA_ID: "gamma",
     }
-    assert result.file_paths == {fsfix.FILE_ID: "alpha/files/report.md"}
+    assert result.file_paths == {fsfix.FILE_ID: "alpha/__files__/report.md"}
 
 
 def test_load_does_not_write_anything(tmp_path):
@@ -143,8 +143,8 @@ def test_load_model_strict_entry_returns_model(tmp_path):
 
 def test_load_model_rejects_when_errors(tmp_path):
     root = _space(tmp_path)
-    os.unlink(root / "alpha" / "content.json") if (root / "alpha" / "content.json").exists() else None
-    os.unlink(root / "gamma" / "content.json")
+    os.unlink(root / "alpha" / "__content__.json") if (root / "alpha" / "__content__.json").exists() else None
+    os.unlink(root / "gamma" / "__content__.json")
     with pytest.raises(AdapterRejected) as excinfo:
         B.load_space_model(str(root))
     assert excinfo.value.code == "invalid_tree"
@@ -184,8 +184,8 @@ def test_sandwich_resave_is_idempotent(tmp_path):
 
     - JSON 键序/缩进按 `layout.dump_json` 重排；
     - 正文 CRLF/CR → LF；
-    - Rich 页的 `index.md` 投影**重新生成**（人工稿另行归档为 `index.manual.md`）；
-    - `page.json` 里的契约外字段被丢弃（load 时已报 `page_meta_extra_field`）。
+    - Rich 页的 `__index__.md` 投影**重新生成**（人工稿另行归档为 `__index__.manual.md`）；
+    - `__page__.json` 里的契约外字段被丢弃（load 时已报 `page_meta_extra_field`）。
     """
 
     root = _space(tmp_path)
@@ -220,8 +220,8 @@ def test_save_publishes_bytes_before_manifests_before_structure(tmp_path):
     #：标准夹具树已是规范字节 → 强制全量发布，才谈得上发布顺序
     save = B.save_space(result.model, str(root), page_paths=result.page_paths, force=True)
     order = list(save.published)
-    assert order.index("alpha/files/report.md") < order.index("alpha/files/manifest.json")
-    assert order.index("alpha/files/manifest.json") < order.index("alpha/page.json")
+    assert order.index("alpha/__files__/report.md") < order.index("alpha/__files__/manifest.json")
+    assert order.index("alpha/__files__/manifest.json") < order.index("alpha/__page__.json")
     assert order[-1] == ".wiki/space.json"
 
 
@@ -281,7 +281,7 @@ def test_save_refuses_conditional_write(tmp_path):
 def test_save_refuses_when_blob_bytes_unavailable(tmp_path):
     root = _space(tmp_path)
     result = B.load_space(str(root))
-    os.unlink(root / "alpha/files/report.md")
+    os.unlink(root / "alpha/__files__/report.md")
     with pytest.raises(AdapterRejected) as excinfo:
         B.save_space(result.model, str(root), page_paths=result.page_paths)
     assert excinfo.value.code == "invalid_tree"
@@ -291,7 +291,7 @@ def test_save_refuses_when_blob_bytes_unavailable(tmp_path):
 def test_save_accepts_explicit_blobs(tmp_path):
     root = _space(tmp_path)
     result = B.load_space(str(root))
-    os.unlink(root / "alpha/files/report.md")
+    os.unlink(root / "alpha/__files__/report.md")
     payload = b"new body\n"
     digest = hashlib.sha256(payload).hexdigest()
     record = result.model.files[fsfix.FILE_ID]
@@ -312,7 +312,7 @@ def test_save_accepts_explicit_blobs(tmp_path):
         page_paths=result.page_paths,
         blobs={fsfix.FILE_ID: payload},
     )
-    assert fsfix.read_bytes(root, "alpha/files/report.md") == payload
+    assert fsfix.read_bytes(root, "alpha/__files__/report.md") == payload
     # 声明与字节一致 → reload 不得报哈希不符（D3 的校验不能把正常路径也误伤）
     reloaded = B.load_space(str(root))
     assert "file_hash_mismatch" not in _codes(reloaded.violations)
@@ -362,7 +362,7 @@ def test_save_verifies_post_images(tmp_path):
 def test_postimage_mismatch_is_reported(tmp_path):
     root = _space(tmp_path)
     result = B.load_space(str(root))
-    failures = B._verify_postimages(str(root), {"alpha/index.md": b"not what is on disk\n"})
+    failures = B._verify_postimages(str(root), {"alpha/__index__.md": b"not what is on disk\n"})
     assert len(failures) == 1
     assert "字节不符" in failures[0]
 
@@ -381,7 +381,7 @@ def test_save_without_prune_reports_stale_and_keeps_file(tmp_path):
     trimmed = sm.replace_space(result.model, pages=pages)
     save = B.save_space(trimmed, str(root), page_paths=result.page_paths)
     assert "stale_managed_artifact" in _codes(save.notices)
-    assert (root / "gamma" / "page.json").exists()  # 不删
+    assert (root / "gamma" / "__page__.json").exists()  # 不删
 
 
 def test_save_with_prune_removes_stale_artifacts(tmp_path):
@@ -390,8 +390,8 @@ def test_save_with_prune_removes_stale_artifacts(tmp_path):
     pages = {key: value for key, value in result.model.pages.items() if key != fsfix.GAMMA_ID}
     trimmed = sm.replace_space(result.model, pages=pages)
     save = B.save_space(trimmed, str(root), page_paths=result.page_paths, prune=True)
-    assert "gamma/page.json" in save.removed
-    assert not (root / "gamma" / "page.json").exists()
+    assert "gamma/__page__.json" in save.removed
+    assert not (root / "gamma" / "__page__.json").exists()
 
 
 def test_save_writes_relations_and_aliases(tmp_path):
@@ -428,7 +428,7 @@ def test_init_space_creates_loadable_minimal_space(tmp_path):
 
 def test_missing_root_page_meta_is_reported(tmp_path):
     root = _space(tmp_path)
-    os.unlink(root / "page.json")
+    os.unlink(root / "__page__.json")
     result = B.load_space(str(root))
     assert "root_page_missing" in _codes(result.violations)
     assert not result.usable
@@ -436,7 +436,7 @@ def test_missing_root_page_meta_is_reported(tmp_path):
 
 def test_bad_order_in_page_json_becomes_core_violation(tmp_path):
     root = _space(tmp_path)
-    fsfix.write_json(root, "alpha/page.json", fsfix.page_meta(fsfix.ALPHA_ID, title="Alpha", order="12"))
+    fsfix.write_json(root, "alpha/__page__.json", fsfix.page_meta(fsfix.ALPHA_ID, title="Alpha", order="12"))
     result = B.load_space(str(root))
     assert "invalid_order" in _codes(result.violations)
 
@@ -444,7 +444,7 @@ def test_bad_order_in_page_json_becomes_core_violation(tmp_path):
 def test_unsupported_page_schema_is_reported(tmp_path):
     root = _space(tmp_path)
     fsfix.write_json(
-        root, "alpha/page.json", fsfix.page_meta(fsfix.ALPHA_ID, schema="wiki-page/v0")
+        root, "alpha/__page__.json", fsfix.page_meta(fsfix.ALPHA_ID, schema="wiki-page/v0")
     )
     result = B.load_space(str(root))
     assert "unsupported_schema" in _codes(result.violations)
@@ -452,7 +452,7 @@ def test_unsupported_page_schema_is_reported(tmp_path):
 
 def test_missing_content_authority_is_reported(tmp_path):
     root = _space(tmp_path)
-    os.unlink(root / "alpha" / "index.md")
+    os.unlink(root / "alpha" / "__index__.md")
     result = B.load_space(str(root))
     assert "missing_content_authority" in _codes(result.violations)
     assert not result.usable
@@ -470,7 +470,7 @@ def test_parent_not_a_page_is_reported_not_guessed(tmp_path):
 def test_alias_conflict_reported(tmp_path):
     root = _space(tmp_path)
     fsfix.write_json(
-        root, "gamma/page.json", fsfix.page_meta(fsfix.GAMMA_ID, title="Gamma", aliases=["old-alpha"])
+        root, "gamma/__page__.json", fsfix.page_meta(fsfix.GAMMA_ID, title="Gamma", aliases=["old-alpha"])
     )
     result = B.load_space(str(root))
     assert "alias_conflict" in _codes(result.violations)
@@ -535,10 +535,10 @@ def test_d1_escaping_file_location_rejected_without_residue(tmp_path):
 
 
 def test_d1_nested_files_path_still_supported(tmp_path):
-    """`files/` 内的多级正常路径是合法用法（不能被越界防护误杀）。"""
+    """`__files__/` 内的多级正常路径是合法用法（不能被越界防护误杀）。"""
 
     space = _space(tmp_path)
-    nested = "alpha/files/sub/report.md"
+    nested = "alpha/__files__/sub/report.md"
     payload = b"nested bytes\n"
     digest = hashlib.sha256(payload).hexdigest()
 
@@ -557,14 +557,14 @@ def test_d1_nested_files_path_still_supported(tmp_path):
     nested_model = sm.replace_space(result.model, files=files)
 
     # 旧位置的那份字节不再被 manifest 引用：先挪走（不靠 prune 删用户文件）
-    os.unlink(space / "alpha" / "files" / "report.md")
+    os.unlink(space / "alpha" / "__files__" / "report.md")
 
     B.save_space(nested_model, str(space), page_paths=result.page_paths, blobs={fsfix.FILE_ID: payload})
     assert fsfix.read_bytes(space, nested) == payload
     reloaded = B.load_space(str(space))
     assert reloaded.usable
     assert reloaded.file_paths[fsfix.FILE_ID] == nested
-    assert fsfix.read_json(space, "alpha/files/manifest.json")["files"][0]["path"] == "sub/report.md"
+    assert fsfix.read_json(space, "alpha/__files__/manifest.json")["files"][0]["path"] == "sub/report.md"
 
 
 def test_d1_failed_save_leaves_no_staging_residue(tmp_path, monkeypatch):
@@ -575,7 +575,7 @@ def test_d1_failed_save_leaves_no_staging_residue(tmp_path, monkeypatch):
     real_publish = P.publish_staged
 
     def exploding(staging, target):
-        if str(target).endswith("page.json"):
+        if str(target).endswith("__page__.json"):
             raise P.PathGuardError(P.E_PATH_INVALID, "模拟发布失败", str(target))
         return real_publish(staging, target)
 
@@ -619,7 +619,7 @@ def test_d2_prune_removes_empty_page_dirs_after_move(tmp_path):
     B.save_space(after, str(root), page_paths=assigned, prune=True)
 
     assert not (root / "alpha" / "beta").exists(), "旧位置的空页面目录必须被清掉"
-    assert (root / assigned[fsfix.BETA_ID] / "page.json").is_file()
+    assert (root / assigned[fsfix.BETA_ID] / "__page__.json").is_file()
 
 
 def test_d2_move_then_prune_reload_is_usable_and_unique(tmp_path):
@@ -658,7 +658,7 @@ def test_d2_prune_false_keeps_old_location_and_reports_duplicate_id(tmp_path):
     save = B.save_space(after, str(root), page_paths=assigned, prune=False)
 
     assert "stale_managed_artifact" in _codes(save.notices)
-    assert (root / "alpha" / "beta" / "page.json").is_file()  # 不删
+    assert (root / "alpha" / "beta" / "__page__.json").is_file()  # 不删
 
     reloaded = B.load_space(str(root))
     assert reloaded.model is None
@@ -710,7 +710,7 @@ def test_d5_breadcrumb_documents_its_own_limits(tmp_path, monkeypatch):
     real_publish = P.publish_staged
 
     def exploding(staging, target):
-        if str(target).endswith("gamma" + os.sep + "page.json"):
+        if str(target).endswith("gamma" + os.sep + "__page__.json"):
             raise P.PathGuardError(P.E_PATH_INVALID, "模拟发布失败", str(target))
         return real_publish(staging, target)
 
@@ -720,7 +720,7 @@ def test_d5_breadcrumb_documents_its_own_limits(tmp_path, monkeypatch):
 
     payload = fsfix.read_json(root, ".wiki/.incomplete-publish.json")
     assert payload["schema"] == "wiki-publish-breadcrumb/v1"
-    assert payload["failed_at"] == "gamma/page.json"
+    assert payload["failed_at"] == "gamma/__page__.json"
     assert payload["published"]
     assert "不是恢复日志" in payload["note"]
 
@@ -734,18 +734,18 @@ def _tree_bytes(root) -> dict[str, bytes]:
 
 
 def test_d4_manual_archive_is_not_scanned_and_survives_prune(tmp_path):
-    """`index.manual.md` 是纯人工存档：不报未登记条目、不被 prune 删、不被读回。"""
+    """`__index__.manual.md` 是纯人工存档：不报未登记条目、不被 prune 删、不被读回。"""
 
     root = _space(tmp_path)
-    fsfix.write_text(root, "gamma/index.md", "人工稿\n")
+    fsfix.write_text(root, "gamma/__index__.md", "人工稿\n")
     result = B.load_space(str(root))
     B.save_space(result.model, str(root), page_paths=result.page_paths, prune=True)
 
-    assert (root / "gamma" / "index.manual.md").is_file()
+    assert (root / "gamma" / "__index__.manual.md").is_file()
     reloaded = B.load_space(str(root))
     assert "page_dir_unexpected_entry" not in _codes(reloaded.notices)
     assert reloaded.usable
-    # 人工存档不参与内容判定：正文仍是 content.json 的 AST
+    # 人工存档不参与内容判定：正文仍是 __content__.json 的 AST
     assert isinstance(reloaded.model.pages[fsfix.GAMMA_ID].content, ast.Document)
 
 
@@ -817,26 +817,26 @@ def test_d3_blob_size_mismatch_rejected(tmp_path):
 def test_d4_projection_drift_archives_manual_draft(tmp_path):
     root = _space(tmp_path)
     draft = "人工稿：另一个版本\n"
-    fsfix.write_text(root, "gamma/index.md", draft)
+    fsfix.write_text(root, "gamma/__index__.md", draft)
     result = B.load_space(str(root))
     assert "projection_drift" in _codes(result.notices)
 
     save = B.save_space(result.model, str(root), page_paths=result.page_paths)
 
     assert "projection_drift" in _codes(save.notices)
-    assert fsfix.read_text(root, "gamma/index.manual.md") == draft  # 人工稿完整保留
+    assert fsfix.read_text(root, "gamma/__index__.manual.md") == draft  # 人工稿完整保留
     projection = ast.to_markdown(result.model.pages[fsfix.GAMMA_ID].content).text
-    assert fsfix.read_text(root, "gamma/index.md").strip() == projection.strip()
+    assert fsfix.read_text(root, "gamma/__index__.md").strip() == projection.strip()
 
 
 def test_d4_no_manual_archive_when_projection_matches(tmp_path):
     root = _space(tmp_path)
     result = B.load_space(str(root))
-    assert (root / "gamma" / "index.md").is_file()
+    assert (root / "gamma" / "__index__.md").is_file()
 
     B.save_space(result.model, str(root), page_paths=result.page_paths)
 
-    assert not (root / "gamma" / "index.manual.md").exists()
+    assert not (root / "gamma" / "__index__.manual.md").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -850,7 +850,7 @@ def test_n1_crlf_only_projection_is_not_drift_on_save(tmp_path):
     root = _space(tmp_path)
     result = B.load_space(str(root))
     projection = ast.to_markdown(result.model.pages[fsfix.GAMMA_ID].content).text
-    fsfix.write_bytes(root, "gamma/index.md", (projection + "\r\n").encode("utf-8"))
+    fsfix.write_bytes(root, "gamma/__index__.md", (projection + "\r\n").encode("utf-8"))
 
     loaded = B.load_space(str(root))
     assert "projection_drift" not in _codes(loaded.notices)  # load 侧既有口径
@@ -859,7 +859,7 @@ def test_n1_crlf_only_projection_is_not_drift_on_save(tmp_path):
     save = B.save_space(loaded.model, str(root), page_paths=loaded.page_paths)
 
     assert "projection_drift" not in _codes(save.notices), "save 不得用第二份比较口径"
-    assert not (root / "gamma" / "index.manual.md").exists()
+    assert not (root / "gamma" / "__index__.manual.md").exists()
 
 
 def test_n1_real_content_difference_still_reports_drift_and_archives(tmp_path):
@@ -867,7 +867,7 @@ def test_n1_real_content_difference_still_reports_drift_and_archives(tmp_path):
 
     root = _space(tmp_path)
     draft = "人工稿：完全不同的文字\n"
-    fsfix.write_text(root, "gamma/index.md", draft)
+    fsfix.write_text(root, "gamma/__index__.md", draft)
 
     loaded = B.load_space(str(root))
     assert "projection_drift" in _codes(loaded.notices)
@@ -875,7 +875,7 @@ def test_n1_real_content_difference_still_reports_drift_and_archives(tmp_path):
     save = B.save_space(loaded.model, str(root), page_paths=loaded.page_paths)
 
     assert "projection_drift" in _codes(save.notices)
-    assert fsfix.read_text(root, "gamma/index.manual.md") == draft
+    assert fsfix.read_text(root, "gamma/__index__.manual.md") == draft
 
 
 # ---------------------------------------------------------------------------
@@ -887,10 +887,10 @@ def test_d5_publish_failure_reports_indeterminate_with_published_prefix(tmp_path
     root = _space(tmp_path)
     result = B.load_space(str(root))
     real_publish = P.publish_staged
-    failing = "gamma/page.json"
+    failing = "gamma/__page__.json"
 
     def exploding(staging, target):
-        if str(target).endswith("gamma" + os.sep + "page.json"):
+        if str(target).endswith("gamma" + os.sep + "__page__.json"):
             raise P.PathGuardError(P.E_PATH_INVALID, "模拟发布失败", str(target))
         return real_publish(staging, target)
 
@@ -919,7 +919,7 @@ def test_d5_reload_after_partial_publish_reports_mixed_state(tmp_path, monkeypat
     real_publish = P.publish_staged
 
     def exploding(staging, target):
-        if str(target).endswith("gamma" + os.sep + "page.json"):
+        if str(target).endswith("gamma" + os.sep + "__page__.json"):
             raise P.PathGuardError(P.E_PATH_INVALID, "模拟发布失败", str(target))
         return real_publish(staging, target)
 
@@ -988,7 +988,7 @@ def _placeholder_on(monkeypatch, suffix: str) -> None:
 
 def test_d7_cloud_placeholder_body_reports_bytes_unavailable(tmp_path, monkeypatch):
     root = _space(tmp_path)
-    _placeholder_on(monkeypatch, "alpha/index.md")
+    _placeholder_on(monkeypatch, "alpha/__index__.md")
 
     result = B.load_space(str(root))
 
@@ -1040,8 +1040,8 @@ def _write_breadcrumb(root) -> None:
         ".wiki/.incomplete-publish.json",
         {
             "schema": B.BREADCRUMB_SCHEMA,
-            "failed_at": "gamma/page.json",
-            "published": ["alpha/index.md"],
+            "failed_at": "gamma/__page__.json",
+            "published": ["alpha/__index__.md"],
             "note": "模拟上次受管写入中途失败",
         },
     )
@@ -1087,7 +1087,7 @@ def test_d10_init_space_writes_gitignore(tmp_path):
         line.strip()
         for line in (root / ".gitignore").read_text(encoding="utf-8").splitlines()
     }
-    assert "**/files/objects/" in lines
+    assert "**/__files__/objects/" in lines
     # 存量护栏（M4 迁移完成后删除）：旧 Space 单池对象/trash 迁移期可能仍有真字节
     assert ".wiki/objects/" in lines
     assert ".wiki/trash/" in lines
@@ -1100,7 +1100,7 @@ def test_d10_save_space_merges_gitignore_only_when_needed(tmp_path):
     assert not (fresh / ".gitignore").exists()
     result = B.load_space(str(fresh))
     B.save_space(result.model, str(fresh), page_paths=result.page_paths)
-    assert "**/files/objects/" in (fresh / ".gitignore").read_text(encoding="utf-8")
+    assert "**/__files__/objects/" in (fresh / ".gitignore").read_text(encoding="utf-8")
 
     existing = _space(tmp_path / "existing")
     (existing / ".gitignore").write_text("drafts/\n", encoding="utf-8", newline="\n")
@@ -1108,13 +1108,13 @@ def test_d10_save_space_merges_gitignore_only_when_needed(tmp_path):
     B.save_space(loaded.model, str(existing), page_paths=loaded.page_paths)
     text = (existing / ".gitignore").read_text(encoding="utf-8")
     assert text.startswith("drafts/\n"), "既有用户规则保留且顺序不变"
-    for rule in ("**/files/objects/", ".wiki/objects/", ".wiki/trash/"):
+    for rule in ("**/__files__/objects/", ".wiki/objects/", ".wiki/trash/"):
         assert rule in text.splitlines()
 
 
 def test_d7_body_usable_again_when_placeholder_resolved(tmp_path, monkeypatch):
     root = _space(tmp_path)
-    _placeholder_on(monkeypatch, "alpha/index.md")
+    _placeholder_on(monkeypatch, "alpha/__index__.md")
     assert not B.load_space(str(root)).usable
 
     monkeypatch.undo()
@@ -1128,7 +1128,7 @@ def test_d7_unreadable_manifest_reports_bytes_unavailable(tmp_path, monkeypatch)
     """与正文字节对称：manifest 不可读也走 `bytes_unavailable`，不吞成「没有文件」。"""
 
     root = _space(tmp_path)
-    _placeholder_on(monkeypatch, "alpha/files/manifest.json")
+    _placeholder_on(monkeypatch, "alpha/__files__/manifest.json")
 
     result = B.load_space(str(root))
 

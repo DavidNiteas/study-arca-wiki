@@ -4,8 +4,8 @@
 
 1. **v1 字节不动**：文本-only 条目序列化时不写 `storage`/`ref`，schema 仍是 `wiki-files/v1`。
 2. **v1/v2 都能读**：v1 条目按 `text` 解读；v2 条目按声明读；非法形状 fail-closed。
-3. **双写**：`storage=objects` 的 File 先落 `<page>/files/objects/ab/cd/<sha256>`，
-   再物化 `<page>/files/<path>` 并写 v2 manifest；对象与物化视图字节同 sha，重复 save 幂等。
+3. **双写**：`storage=objects` 的 File 先落 `<page>/__files__/objects/ab/cd/<sha256>`，
+   再物化 `<page>/__files__/<path>` 并写 v2 manifest；对象与物化视图字节同 sha，重复 save 幂等。
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ PAYLOAD_SHA = hashlib.sha256(PAYLOAD).hexdigest()
 
 
 def _text_space(tmp_path):
-    """标准树（alpha/files/report.md 是 text 域）。"""
+    """标准树（alpha/__files__/report.md 是 text 域）。"""
 
     return fsfix.make_space(tmp_path)
 
@@ -45,7 +45,7 @@ def _structure_code(callable_) -> str:
 def _objects_model(tmp_path):
     """标准树 + 把 alpha 的 report 改成 storage=objects（字节与声明保持一致）。
 
-    M2 起 objects 条目不再有物化副本；这里把夹具里的 `files/report.md` 删掉，
+    M2 起 objects 条目不再有物化副本；这里把夹具里的 `__files__/report.md` 删掉，
     模拟「只有对象区权威字节」的真实状态。
     """
 
@@ -56,13 +56,13 @@ def _objects_model(tmp_path):
     files = dict(loaded.model.files)
     files[fsfix.FILE_ID] = patched
     model = sm.replace_space(loaded.model, files=files)
-    os.unlink(root / "alpha" / "files" / "report.md")
+    os.unlink(root / "alpha" / "__files__" / "report.md")
     return root, loaded.page_paths, model
 
 
 def _manifest(root, page_rel="alpha") -> dict:
-    return fsfix.read_json(root, f"{page_rel}/files/manifest.json") if page_rel else fsfix.read_json(
-        root, "files/manifest.json"
+    return fsfix.read_json(root, f"{page_rel}/__files__/manifest.json") if page_rel else fsfix.read_json(
+        root, "__files__/manifest.json"
     )
 
 
@@ -128,7 +128,7 @@ def test_read_v2_manifest_reads_storage_and_ref(tmp_path):
         "storage": "objects",
         "ref": ref,
     }
-    fsfix.write_json(root, "alpha/files/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V2))
+    fsfix.write_json(root, "alpha/__files__/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V2))
     entries, _ = L.read_manifest(str(root), "alpha")
     assert entries[0].storage == STORAGE_OBJECTS
     assert entries[0].ref == ref
@@ -144,7 +144,7 @@ def test_read_manifest_unknown_storage_rejected(tmp_path):
         "size": 1,
         "storage": "cloud",
     }
-    fsfix.write_json(root, "alpha/files/manifest.json", fsfix.manifest([entry]))
+    fsfix.write_json(root, "alpha/__files__/manifest.json", fsfix.manifest([entry]))
     assert _structure_code(lambda: L.read_manifest(str(root), "alpha")) == "invalid_files_manifest"
 
 
@@ -178,7 +178,7 @@ def test_read_manifest_bad_ref_rejected(tmp_path, bad_ref):
         "storage": "objects",
         "ref": bad_ref,
     }
-    fsfix.write_json(root, "alpha/files/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V2))
+    fsfix.write_json(root, "alpha/__files__/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V2))
     assert _structure_code(lambda: L.read_manifest(str(root), "alpha")) == "invalid_files_manifest"
 
 
@@ -204,7 +204,7 @@ def test_v1_manifest_with_v2_fields_rejected(tmp_path, v2_fields):
         "size": 1,
         **v2_fields,
     }
-    fsfix.write_json(root, "alpha/files/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V1))
+    fsfix.write_json(root, "alpha/__files__/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V1))
     assert _structure_code(lambda: L.read_manifest(str(root), "alpha")) == "invalid_files_manifest"
 
 
@@ -221,7 +221,7 @@ def test_v1_manifest_with_explicit_text_storage_is_tolerated(tmp_path):
         "storage": "text",
         "ref": None,
     }
-    fsfix.write_json(root, "alpha/files/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V1))
+    fsfix.write_json(root, "alpha/__files__/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V1))
     entries, _ = L.read_manifest(str(root), "alpha")
     assert entries[0].storage == STORAGE_TEXT
     assert entries[0].ref is None
@@ -241,7 +241,7 @@ def test_render_keeps_v1_for_text_only_page(tmp_path):
     root = _text_space(tmp_path)
     loaded = B.load_space(str(root))
     outputs = _render(loaded.model)
-    manifest = json.loads(outputs["alpha/files/manifest.json"].decode("utf-8"))
+    manifest = json.loads(outputs["alpha/__files__/manifest.json"].decode("utf-8"))
     assert manifest["schema"] == L.FILES_SCHEMA_V1
     assert "storage" not in manifest["files"][0]
     assert "ref" not in manifest["files"][0]
@@ -250,7 +250,7 @@ def test_render_keeps_v1_for_text_only_page(tmp_path):
 def test_render_emits_v2_for_objects_page(tmp_path):
     _root, _paths, model = _objects_model(tmp_path)
     outputs = _render(model)
-    manifest = json.loads(outputs["alpha/files/manifest.json"].decode("utf-8"))
+    manifest = json.loads(outputs["alpha/__files__/manifest.json"].decode("utf-8"))
     assert manifest["schema"] == L.FILES_SCHEMA_V2
     assert manifest["files"][0]["storage"] == "objects"
 
@@ -265,9 +265,9 @@ def test_save_writes_objects_only_without_materialised_copy(tmp_path):
     save = B.save_space(model, str(root), page_paths=page_paths, blobs={fsfix.FILE_ID: fsfix.REPORT_BYTES})
 
     object_path = root / O.object_rel("alpha", fsfix.REPORT_SHA).replace("/", os.sep)
-    materialised = root / "alpha" / "files" / "report.md"
+    materialised = root / "alpha" / "__files__" / "report.md"
     assert object_path.is_file()
-    assert not materialised.exists(), "M2：objects 条目不再写 files/<path> 物化副本"
+    assert not materialised.exists(), "M2：objects 条目不再写 __files__/<path> 物化副本"
     assert object_path.read_bytes() == fsfix.REPORT_BYTES
     assert hashlib.sha256(object_path.read_bytes()).hexdigest() == fsfix.REPORT_SHA
     assert len(O.inventory(str(root), "alpha")) == 1
@@ -287,7 +287,7 @@ def test_save_second_time_is_idempotent_for_objects(tmp_path):
     listed = O.inventory(str(root), "alpha")
     assert len(listed) == 1
     assert O.verify(str(root), "alpha", fsfix.REPORT_SHA).ok is True
-    assert not (root / "alpha" / "files" / "report.md").exists()
+    assert not (root / "alpha" / "__files__" / "report.md").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -316,7 +316,7 @@ def test_save_rejects_hardlinked_object(tmp_path):
     assert "E_HARDLINK_TARGET" in str(excinfo.value)
     # 没有把硬链接当「已就位」吞掉；也没有写任何物化副本
     assert target.read_bytes() == b"elsewhere"
-    assert not (root / "alpha" / "files" / "report.md").exists()
+    assert not (root / "alpha" / "__files__" / "report.md").exists()
 
 
 def test_save_heals_tampered_object(tmp_path):
@@ -335,7 +335,7 @@ def test_save_heals_tampered_object(tmp_path):
     assert healed.file_verify["objects"] == {"files": 1, "written": 1, "present": 0}
     assert target.read_bytes() == fsfix.REPORT_BYTES
     assert O.verify(str(root), "alpha", fsfix.REPORT_SHA).ok is True
-    assert not (root / "alpha" / "files" / "report.md").exists()
+    assert not (root / "alpha" / "__files__" / "report.md").exists()
 
 
 def test_save_rejects_object_path_occupied_by_directory(tmp_path):
@@ -361,14 +361,14 @@ def test_save_heals_missing_object_from_supplied_bytes(tmp_path):
     B.save_space(model, str(root), page_paths=page_paths, blobs={fsfix.FILE_ID: fsfix.REPORT_BYTES})
     object_path = root / O.object_rel("alpha", fsfix.REPORT_SHA).replace("/", os.sep)
     object_path.unlink()
-    assert not (root / "alpha" / "files" / "report.md").exists()
+    assert not (root / "alpha" / "__files__" / "report.md").exists()
 
     healed = B.save_space(
         model, str(root), page_paths=page_paths, blobs={fsfix.FILE_ID: fsfix.REPORT_BYTES}
     )
     assert healed.file_verify["objects"] == {"files": 1, "written": 1, "present": 0}
     assert object_path.read_bytes() == fsfix.REPORT_BYTES
-    assert not (root / "alpha" / "files" / "report.md").exists()
+    assert not (root / "alpha" / "__files__" / "report.md").exists()
 
 
 def test_load_objects_locations_and_file_paths_point_to_object(tmp_path):
@@ -386,7 +386,7 @@ def test_load_objects_locations_and_file_paths_point_to_object(tmp_path):
 def test_load_save_round_trip_preserves_objects_storage(tmp_path):
     root, page_paths, model = _objects_model(tmp_path)
     B.save_space(model, str(root), page_paths=page_paths, blobs={fsfix.FILE_ID: fsfix.REPORT_BYTES})
-    assert not (root / "alpha" / "files" / "report.md").exists()
+    assert not (root / "alpha" / "__files__" / "report.md").exists()
 
     reloaded = B.load_space(str(root))
     assert reloaded.usable
@@ -395,7 +395,7 @@ def test_load_save_round_trip_preserves_objects_storage(tmp_path):
 
     B.save_space(reloaded.model, str(root), page_paths=reloaded.page_paths)
     assert _manifest(root)["schema"] == L.FILES_SCHEMA_V2
-    assert not (root / "alpha" / "files" / "report.md").exists()
+    assert not (root / "alpha" / "__files__" / "report.md").exists()
 
 
 def test_save_text_only_space_still_writes_v1(tmp_path):
@@ -406,7 +406,7 @@ def test_save_text_only_space_still_writes_v1(tmp_path):
     assert manifest["schema"] == L.FILES_SCHEMA_V1
     assert "storage" not in manifest["files"][0]
     # 没有对象区目录（文本域不产生字节池）
-    assert not (root / "alpha" / "files" / "objects").exists()
+    assert not (root / "alpha" / "__files__" / "objects").exists()
     assert loaded.model.files[fsfix.FILE_ID].storage == STORAGE_TEXT
 
 

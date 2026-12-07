@@ -76,7 +76,7 @@ def test_page_meta_round_trip(tmp_path):
 
 
 def test_page_meta_has_no_parent_field(tmp_path):
-    """parent_id 由物理父目录派生，page.json 不得再写（契约 §4）。"""
+    """parent_id 由物理父目录派生，__page__.json 不得再写（契约 §4）。"""
 
     root = _space(tmp_path)
     assert "parent_id" not in L.read_page_meta(str(root), "alpha").to_dict()
@@ -86,7 +86,7 @@ def test_page_meta_extra_field_is_reported_not_silent(tmp_path):
     root = _space(tmp_path)
     payload = fsfix.page_meta(fsfix.ALPHA_ID, title="Alpha")
     payload["color"] = "red"
-    fsfix.write_json(root, "alpha/page.json", payload)
+    fsfix.write_json(root, "alpha/__page__.json", payload)
     assert L.read_page_meta(str(root), "alpha").extras == ("color",)
 
 
@@ -103,13 +103,13 @@ def test_page_meta_missing(tmp_path):
 def test_plain_body_round_trip(tmp_path):
     root = _space(tmp_path)
     body = L.read_body(str(root), "alpha", "plain-markdown/v1", page_id=fsfix.ALPHA_ID)
-    assert body.authority == "index.md"
+    assert body.authority == "__index__.md"
     assert body.content == fsfix.ALPHA_BODY
 
 
 def test_plain_crlf_is_normalized_with_notice(tmp_path):
     root = _space(tmp_path)
-    fsfix.write_bytes(root, "alpha/index.md", b"line1\r\nline2\r\n")
+    fsfix.write_bytes(root, "alpha/__index__.md", b"line1\r\nline2\r\n")
     body = L.read_body(str(root), "alpha", "plain-markdown/v1")
     assert body.content == "line1\nline2\n"
     assert "line_ending_normalized" in {item.code for item in body.notices}
@@ -117,17 +117,17 @@ def test_plain_crlf_is_normalized_with_notice(tmp_path):
 
 def test_plain_missing_authority_is_structure_error(tmp_path):
     root = _space(tmp_path)
-    os.unlink(root / "alpha" / "index.md")
+    os.unlink(root / "alpha" / "__index__.md")
     assert _structure_code(lambda: L.read_body(str(root), "alpha", "plain-markdown/v1")) == (
         "missing_content_authority"
     )
 
 
 def test_plain_with_second_authority_is_structure_error(tmp_path):
-    """Plain 页多出 `content.json`：一个 Page 只能有一个正文权威。"""
+    """Plain 页多出 `__content__.json`：一个 Page 只能有一个正文权威。"""
 
     root = _space(tmp_path)
-    fsfix.write_json(root, "alpha/content.json", fsfix.rich_document())
+    fsfix.write_json(root, "alpha/__content__.json", fsfix.rich_document())
     assert _structure_code(lambda: L.read_body(str(root), "alpha", "plain-markdown/v1")) == (
         "multiple_content_authority"
     )
@@ -135,23 +135,23 @@ def test_plain_with_second_authority_is_structure_error(tmp_path):
 
 def test_empty_plain_body_is_legal_authority(tmp_path):
     root = _space(tmp_path)
-    fsfix.write_bytes(root, "alpha/index.md", b"")
+    fsfix.write_bytes(root, "alpha/__index__.md", b"")
     body = L.read_body(str(root), "alpha", "plain-markdown/v1")
     assert body.content == ""
-    assert body.authority == "index.md"
+    assert body.authority == "__index__.md"
 
 
 def test_rich_body_uses_content_json(tmp_path):
     root = _space(tmp_path)
     body = L.read_body(str(root), "gamma", "rich-block/v1", page_id=fsfix.GAMMA_ID)
-    assert body.authority == "content.json"
+    assert body.authority == "__content__.json"
     assert isinstance(body.content, ast.Document)
     assert ast.link_targets(body.content) == ("page:page_b",)
 
 
 def test_rich_missing_authority_is_structure_error(tmp_path):
     root = _space(tmp_path)
-    os.unlink(root / "gamma" / "content.json")
+    os.unlink(root / "gamma" / "__content__.json")
     assert _structure_code(lambda: L.read_body(str(root), "gamma", "rich-block/v1")) == (
         "missing_content_authority"
     )
@@ -165,23 +165,23 @@ def test_rich_projection_matching_has_no_drift_notice(tmp_path):
 
 def test_rich_projection_drift_reported_but_ast_untouched(tmp_path):
     root = _space(tmp_path)
-    fsfix.write_text(root, "gamma/index.md", "人工稿：完全不同的文字\n")
+    fsfix.write_text(root, "gamma/__index__.md", "人工稿：完全不同的文字\n")
     body = L.read_body(str(root), "gamma", "rich-block/v1")
     assert "projection_drift" in {item.code for item in body.notices}
     assert ast.link_targets(body.content) == ("page:page_b",)
-    assert fsfix.read_text(root, "gamma/index.md") == "人工稿：完全不同的文字\n"  # 读取面不改字节
+    assert fsfix.read_text(root, "gamma/__index__.md") == "人工稿：完全不同的文字\n"  # 读取面不改字节
 
 
 def test_rich_empty_blocks_is_legal_authority(tmp_path):
     root = _space(tmp_path)
-    fsfix.write_json(root, "gamma/content.json", {"schema": "wiki-content/v1", "blocks": []})
+    fsfix.write_json(root, "gamma/__content__.json", {"schema": "wiki-content/v1", "blocks": []})
     body = L.read_body(str(root), "gamma", "rich-block/v1")
     assert body.content == ast.Document(blocks=())
 
 
 def test_rich_invalid_content_json_reports_code(tmp_path):
     root = _space(tmp_path)
-    fsfix.write_json(root, "gamma/content.json", {"schema": "wiki-content/v1", "blocks": [{"type": "nope"}]})
+    fsfix.write_json(root, "gamma/__content__.json", {"schema": "wiki-content/v1", "blocks": [{"type": "nope"}]})
     assert _structure_code(lambda: L.read_body(str(root), "gamma", "rich-block/v1")) == "invalid_content_json"
 
 
@@ -192,7 +192,7 @@ def test_unknown_profile_is_structure_error(tmp_path):
 
 def test_invalid_utf8_reports_code(tmp_path):
     root = _space(tmp_path)
-    fsfix.write_bytes(root, "alpha/index.md", b"\xff\xfe\x00bad")
+    fsfix.write_bytes(root, "alpha/__index__.md", b"\xff\xfe\x00bad")
     assert _structure_code(lambda: L.read_body(str(root), "alpha", "plain-markdown/v1")) == "invalid_utf8"
 
 
@@ -203,7 +203,7 @@ def test_invalid_utf8_reports_code(tmp_path):
 
 def test_plain_declared_out_of_subset_syntax_is_reported(tmp_path):
     root = _space(tmp_path)
-    fsfix.write_text(root, "alpha/index.md", "<div>raw html</div>\n\n$x^2$\n")
+    fsfix.write_text(root, "alpha/__index__.md", "<div>raw html</div>\n\n$x^2$\n")
     body = L.read_body(str(root), "alpha", "plain-markdown/v1", page_id=fsfix.ALPHA_ID)
     degraded = [item for item in body.notices if item.code == "degraded_syntax"]
     assert len(degraded) >= 2
@@ -216,7 +216,7 @@ def test_legacy_marker_comment_is_exempt_but_other_html_is_not(tmp_path):
     root = _space(tmp_path)
     fsfix.write_text(
         root,
-        "alpha/index.md",
+        "alpha/__index__.md",
         "<!-- legacy:ledger:g-0001 -->\n\n- `r-1` 标题 <!-- legacy:cycle:r-0001 -->\n\n<!-- keep me -->\n",
     )
     body = L.read_body(str(root), "alpha", "plain-markdown/v1", page_id=fsfix.ALPHA_ID)
@@ -228,17 +228,17 @@ def test_legacy_marker_comment_is_exempt_but_other_html_is_not(tmp_path):
 
 def test_plain_local_link_resolved_to_logical_id(tmp_path):
     root = _space(tmp_path)
-    fsfix.write_text(root, "alpha/index.md", "见 [B](beta/index.md)\n")
+    fsfix.write_text(root, "alpha/__index__.md", "见 [B](beta/__index__.md)\n")
     body = L.read_body(str(root), "alpha", "plain-markdown/v1", page_id=fsfix.ALPHA_ID)
-    assert ("beta/index.md", "wiki://page/page_b") in body.link_resolutions
+    assert ("beta/__index__.md", "wiki://page/page_b") in body.link_resolutions
 
 
 def test_plain_broken_local_link_reported_and_kept(tmp_path):
     root = _space(tmp_path)
-    fsfix.write_text(root, "alpha/index.md", "见 [X](../nowhere/index.md)\n")
+    fsfix.write_text(root, "alpha/__index__.md", "见 [X](../nowhere/__index__.md)\n")
     body = L.read_body(str(root), "alpha", "plain-markdown/v1")
     assert "unresolved_local_link" in {item.code for item in body.notices}
-    assert body.content == "见 [X](../nowhere/index.md)\n"
+    assert body.content == "见 [X](../nowhere/__index__.md)\n"
 
 
 def test_canonical_reference_forms():
@@ -291,13 +291,13 @@ def test_resolve_link_relative_page_dir(tmp_path):
 
 def test_resolve_link_relative_with_dotdot(tmp_path):
     index = {"": "page_root", "alpha": "page_a", "alpha/beta": "page_b"}
-    resolution = L.resolve_link("../alpha/beta/index.md", from_page="gamma", page_index=index, file_index={})
+    resolution = L.resolve_link("../alpha/beta/__index__.md", from_page="gamma", page_index=index, file_index={})
     assert resolution.canonical == "wiki://page/page_b"
 
 
 def test_resolve_link_relative_file(tmp_path):
     files = {("alpha", "report.md"): "file_report"}
-    resolution = L.resolve_link("files/report.md", from_page="alpha", page_index={}, file_index=files)
+    resolution = L.resolve_link("__files__/report.md", from_page="alpha", page_index={}, file_index=files)
     assert resolution.kind == "file"
     assert resolution.canonical == "wiki://file/file_report"
 
@@ -342,7 +342,7 @@ def test_manifest_path_escape_rejected(tmp_path):
     root = _space(tmp_path)
     fsfix.write_json(
         root,
-        "alpha/files/manifest.json",
+        "alpha/__files__/manifest.json",
         fsfix.manifest([{"file_id": "f", "path": "../x.md", "sha256": fsfix.REPORT_SHA, "size": 1}]),
     )
     assert _structure_code(lambda: L.read_manifest(str(root), "alpha")) == "file_path_escape"
@@ -352,7 +352,7 @@ def test_manifest_absolute_path_rejected(tmp_path):
     root = _space(tmp_path)
     fsfix.write_json(
         root,
-        "alpha/files/manifest.json",
+        "alpha/__files__/manifest.json",
         fsfix.manifest([{"file_id": "f", "path": "C:/x.md", "sha256": fsfix.REPORT_SHA, "size": 1}]),
     )
     assert _structure_code(lambda: L.read_manifest(str(root), "alpha")) == "file_path_escape"
@@ -361,13 +361,13 @@ def test_manifest_absolute_path_rejected(tmp_path):
 def test_manifest_duplicate_file_id_rejected(tmp_path):
     root = _space(tmp_path)
     entry = {"file_id": "f", "path": "a.md", "sha256": fsfix.REPORT_SHA, "size": 1}
-    fsfix.write_json(root, "alpha/files/manifest.json", fsfix.manifest([entry, dict(entry, path="b.md")]))
+    fsfix.write_json(root, "alpha/__files__/manifest.json", fsfix.manifest([entry, dict(entry, path="b.md")]))
     assert _structure_code(lambda: L.read_manifest(str(root), "alpha")) == "duplicate_file_id"
 
 
 def test_manifest_schema_checked(tmp_path):
     root = _space(tmp_path)
-    fsfix.write_json(root, "alpha/files/manifest.json", fsfix.manifest([], schema="wiki-files/v0"))
+    fsfix.write_json(root, "alpha/__files__/manifest.json", fsfix.manifest([], schema="wiki-files/v0"))
     assert _structure_code(lambda: L.read_manifest(str(root), "alpha")) == "unsupported_schema"
 
 
@@ -410,9 +410,11 @@ def test_aliases_absent(tmp_path):
 
 def test_scan_lists_page_dirs_and_skips_files_and_wiki(tmp_path):
     root = _space(tmp_path)
+    fsfix.write_text(root, "__weird__/x", "x")
     scan = L.scan_page_dirs(str(root))
     assert [item.relative for item in scan.page_dirs] == ["", "alpha", "alpha/beta", "gamma"]
-    assert all("files" not in item.relative for item in scan.page_dirs)
+    # 零特例：页面根下任意 `__xxx__` 目录都是固有结构，不当作 Page
+    assert all(not item.relative.startswith("__") for item in scan.page_dirs)
 
 
 def test_scan_skips_cache_and_temp_dirs(tmp_path):
@@ -449,8 +451,8 @@ def test_scan_reports_unexpected_entries(tmp_path):
 
 def test_scan_reports_non_conforming_slug(tmp_path):
     root = _space(tmp_path)
-    fsfix.write_json(root, "Alpha2/page.json", fsfix.page_meta("page_upper", title="Upper"))
-    fsfix.write_text(root, "Alpha2/index.md", "x")
+    fsfix.write_json(root, "Alpha2/__page__.json", fsfix.page_meta("page_upper", title="Upper"))
+    fsfix.write_text(root, "Alpha2/__index__.md", "x")
     scan = L.scan_page_dirs(str(root))
     assert "slug_not_conforming" in {item.code for item in scan.notices}
 
@@ -458,8 +460,8 @@ def test_scan_reports_non_conforming_slug(tmp_path):
 def test_scan_reports_unicode_normalization_conflict(tmp_path):
     root = _space(tmp_path)
     for name, page_id in (("caf\u00e9", "page_nfc"), ("cafe\u0301", "page_nfd")):
-        fsfix.write_json(root, f"{name}/page.json", fsfix.page_meta(page_id, title=page_id))
-        fsfix.write_text(root, f"{name}/index.md", "x")
+        fsfix.write_json(root, f"{name}/__page__.json", fsfix.page_meta(page_id, title=page_id))
+        fsfix.write_text(root, f"{name}/__index__.md", "x")
     scan = L.scan_page_dirs(str(root))
     assert "unicode_normalization_conflict" in {item.code for item in scan.notices}
 
@@ -551,10 +553,10 @@ def test_render_space_lays_out_expected_paths():
     model = _model()
     outputs, notices = L.render_space(model)
     assert ".wiki/space.json" in outputs
-    assert "page.json" in outputs
-    assert "index.md" in outputs
-    assert "alpha/page.json" in outputs
-    assert "alpha/index.md" in outputs
+    assert "__page__.json" in outputs
+    assert "__index__.md" in outputs
+    assert "alpha/__page__.json" in outputs
+    assert "alpha/__index__.md" in outputs
     assert notices == ()
 
 
@@ -568,7 +570,7 @@ def test_render_space_omits_relations_and_aliases_when_empty():
 def test_render_space_uses_given_page_paths():
     model = _model()
     outputs, _ = L.render_space(model, page_paths={"page_a": "custom"})
-    assert "custom/page.json" in outputs
+    assert "custom/__page__.json" in outputs
 
 
 def test_ensure_trailing_newline_helper():
@@ -582,11 +584,11 @@ def test_ensure_trailing_newline_helper():
 
 
 def _objects_rule_covers(relative: str) -> bool:
-    """按 gitignore 规则 `**/files/objects/` 的语义判定：`**/` = 任意深度（含 0 层）。
+    """按 gitignore 规则 `**/__files__/objects/` 的语义判定：`**/` = 任意深度（含 0 层）。
 
-    这里不依赖外部 git：`**/files/objects/` 在 gitignore 里表示「任意目录下名为
-    files/objects 的目录」，等价于「路径中出现连续的 `files/objects` 段」。用该等价
-    判据做行为断言（根 Page 的 `files/objects/` 命中 0 层、子 Page 命中更深层）。
+    这里不依赖外部 git：`**/__files__/objects/` 在 gitignore 里表示「任意目录下名为
+    __files__/objects 的目录」，等价于「路径中出现连续的 `__files__/objects` 段」。用该等价
+    判据做行为断言（根 Page 的 `__files__/objects/` 命中 0 层、子 Page 命中更深层）。
     """
 
     parts = relative.replace("\\", "/").split("/")
@@ -603,19 +605,19 @@ def test_space_gitignore_template_contains_byte_domain_and_legacy_guards():
         for line in text.splitlines()
         if line.strip() and not line.startswith("#")
     }
-    assert "**/files/objects/" in rules
+    assert "**/__files__/objects/" in rules
     # 存量护栏（M4 迁移完成后删除）：旧 Space 单池对象/trash 迁移期可能仍有真字节
     assert ".wiki/objects/" in rules
     assert ".wiki/trash/" in rules
 
-    # 根 Page：`<space>/files/objects/...`
-    assert _objects_rule_covers("files/objects/ab/cd/" + "0" * 64)
-    # 子 Page：`<page>/files/objects/...`
-    assert _objects_rule_covers("alpha/files/objects/ab/cd/" + "0" * 64)
+    # 根 Page：`<space>/__files__/objects/...`
+    assert _objects_rule_covers("__files__/objects/ab/cd/" + "0" * 64)
+    # 子 Page：`<page>/__files__/objects/...`
+    assert _objects_rule_covers("alpha/__files__/objects/ab/cd/" + "0" * 64)
     # 深层子 Page + 对象区暂存残片
-    assert _objects_rule_covers("alpha/beta/files/objects/.stage-xyz")
+    assert _objects_rule_covers("alpha/beta/__files__/objects/.stage-xyz")
     # 非对象区不得被误忽略
-    assert not _objects_rule_covers("files/report.md")
+    assert not _objects_rule_covers("__files__/report.md")
     assert not _objects_rule_covers("objects/")
 
 
@@ -626,7 +628,7 @@ def test_ensure_space_gitignore_creates_full_template(tmp_path):
     report = L.ensure_space_gitignore(str(root))
 
     assert report.status == L.GITIGNORE_CREATED
-    assert "**/files/objects/" in report.added
+    assert "**/__files__/objects/" in report.added
     assert ".wiki/objects/" in report.added
     assert L.SPACE_GITIGNORE_BYTES.decode("utf-8") == (
         root / ".gitignore"
@@ -634,7 +636,7 @@ def test_ensure_space_gitignore_creates_full_template(tmp_path):
 
 
 def test_ensure_space_gitignore_backfills_old_template_and_preserves_user_lines(tmp_path):
-    """早于 M1-B 的 Space：旧 `.gitignore` 缺 `**/files/objects/`，必须被补上且不动用户行。"""
+    """早于 M1-B 的 Space：旧 `.gitignore` 缺 `**/__files__/objects/`，必须被补上且不动用户行。"""
 
     root = tmp_path / "space"
     root.mkdir()
@@ -647,7 +649,9 @@ def test_ensure_space_gitignore_backfills_old_template_and_preserves_user_lines(
     assert report.added == (
         ".wiki/objects/",
         ".wiki/trash/",
-        "**/files/objects/",
+        "**/__files__/objects/",
+        "**/__cache__/",
+        "**/__temp__/",
         ".wiki/.stage-*",
     )
     text = (root / ".gitignore").read_text(encoding="utf-8")
@@ -683,7 +687,7 @@ def test_ensure_space_gitignore_preserves_crlf_on_append(tmp_path):
     for index, byte in enumerate(raw):
         if byte == 0x0A:  # 每个 LF 都必须紧跟 CR，不能混入裸 LF
             assert index > 0 and raw[index - 1] == 0x0D, raw
-    assert b"**/files/objects/\r\n" in raw
+    assert b"**/__files__/objects/\r\n" in raw
     assert b".wiki/objects/\r\n" in raw
 
 
@@ -714,9 +718,9 @@ def test_gitignore_rules_apply_under_real_git(tmp_path):
     sha = "a" * 64
     assert ignored(f".wiki/objects/ab/cd/{sha}"), "存量护栏：旧对象池不得进 git"
     assert ignored(".wiki/trash/old.bin"), "存量护栏：旧 trash 不得进 git"
-    assert ignored(f"alpha/files/objects/ab/cd/{sha}"), "Page 自持对象不得进 git"
+    assert ignored(f"alpha/__files__/objects/ab/cd/{sha}"), "Page 自持对象不得进 git"
     assert not ignored(".wiki/space.json"), "文本域必须进 git"
-    assert not ignored("alpha/files/report.md"), "物化视图是文本域，必须进 git"
+    assert not ignored("alpha/__files__/report.md"), "物化视图是文本域，必须进 git"
 
 
 # ---------------------------------------------------------------------------
@@ -730,7 +734,7 @@ def test_manifest_rejects_malformed_sha256(tmp_path, schema, bad):
     root = _space(tmp_path)
     fsfix.write_json(
         root,
-        "alpha/files/manifest.json",
+        "alpha/__files__/manifest.json",
         fsfix.manifest([{"file_id": "f", "path": "a.md", "sha256": bad, "size": 1}], schema=schema),
     )
     assert _structure_code(lambda: L.read_manifest(str(root), "alpha")) == "invalid_files_manifest"

@@ -250,8 +250,8 @@ def inspect(space_ref: str) -> AdapterCapability:
             "readable 是契约 §1 的接口面；readable_implemented / readable_planned 才是实际可用性",
             "Plain 页的块锚点不承诺跨编辑稳定（core 契约 §1），Rich 页的 block.id 才是持久锚点",
             "当前只开放全量物化写入；逐命令 apply 与 operation_id/恢复日志后续落地",
-            "Page 自持对象区（files/objects/ab/cd/<sha256>）由 save_space 对 storage=objects 的 "
-            "File 双写；本轮读路径仍按 files/<path> 物化视图（按 storage 切换读取来源在 M1-B）",
+            "Page 自持对象区（__files__/objects/ab/cd/<sha256>）由 save_space 对 storage=objects 的 "
+            "File 双写；本轮读路径仍按 __files__/<path> 物化视图（按 storage 切换读取来源在 M1-B）",
             "对象区零跨页去重、不进 git；同 Page 同 sha 写入幂等（已在位即 no-op）",
             "云占位文件（OneDrive 等）读取前拒绝，不隐式触发下载",
             "Windows 不 fsync 目录（打不开目录句柄），崩溃语义依赖 NTFS 元数据日志",
@@ -383,7 +383,7 @@ def load_space(
         integrity_payload, integrity_violations = _integrity_report(space_ref, result, outcomes)
     violations_out: list[Violation] = list(result.violations) + integrity_violations
     if integrity_payload is not None:
-        # history-only（字节已折叠，见 files/folds.json）不是损坏：verify 不应把对应的
+        # history-only（字节已折叠，见 __files__/folds.json）不是损坏：verify 不应把对应的
         # `file_missing` 当作 error 洗回来。broken/missing（无 fold 背书）保持原样。
         history_ids = {
             item["file_id"]
@@ -474,7 +474,7 @@ def list_files(
     - `media_type`：manifest 的 `media_type` 精确匹配或 `type/*` 通配（大小写敏感，
       与 manifest 声明同口径）；
     - `schema`：读取 JSON 载体（`application/json` / `*+json`）的**顶层 `schema` 字段**并
-      比对（卡文件如 `files/session.json` 的 `arca.session/1`）；非 JSON 文件不参与；
+      比对（卡文件如 `__files__/session.json` 的 `arca.session/1`）；非 JSON 文件不参与；
       候选文件不可读 / JSON 非法即 `AdapterRejected`（lint 不接受「读不出就当没有」）；
     - `owner_page_id`：只列某页拥有的文件（与 `file list --page` 同口径）。
     """
@@ -565,7 +565,7 @@ def _load(
     notices.extend(scan.notices)
     notices.extend(_breadcrumb_notices(space_ref))
 
-    # --- 1. page.json（身份与元信息）--------------------------------------
+    # --- 1. __page__.json（身份与元信息）--------------------------------------
     metas: dict[str, layout.PageMeta] = {}
     for page_dir in scan.page_dirs:
         try:
@@ -659,7 +659,7 @@ def _load(
     for page_dir in scan.page_dirs:
         page_meta = metas.get(page_dir.relative)
         if page_meta is None:
-            continue  # page.json 非法已在上面报过
+            continue  # __page__.json 非法已在上面报过
         parent_rel = page_dir.parent_relative
         if parent_rel is None:
             parent_id = None
@@ -670,7 +670,7 @@ def _load(
             violations.append(
                 violation(
                     "page_parent_not_page",
-                    f"页面目录的父目录不是页面目录（缺 page.json）：{parent_rel!r}；"
+                    f"页面目录的父目录不是页面目录（缺 __page__.json）：{parent_rel!r}；"
                     "父链断裂，该页按无父处理（不猜父）",
                     page_meta.page_id,
                 )
@@ -712,7 +712,7 @@ def _load(
             notices.append(
                 notice(
                     "page_meta_extra_field",
-                    f"page.json 有契约外字段 {extra!r}：core 记录无对应位，下次 save 不会保留",
+                    f"__page__.json 有契约外字段 {extra!r}：core 记录无对应位，下次 save 不会保留",
                     page_meta.page_id,
                 )
             )
@@ -1024,7 +1024,7 @@ def _build_file_records(
             )
         )
 
-    # files/ 里没被 manifest 登记的实际字节 → 报告（不推断归属）
+    # __files__/ 里没被 manifest 登记的实际字节 → 报告（不推断归属）
     files_dir = layout.files_dir_rel(page_rel)
     if _dir_exists(space_ref, files_dir):
         try:
@@ -1060,7 +1060,7 @@ def _verify_text_entry(
     dir_cache: dict[str, str] | None = None,
     outcomes: dict[str, "integrity_mod.ProbeOutcome"] | None = None,
 ) -> tuple[str, int]:
-    """`storage=text`：物化视图 `<page>/files/<path>` 即权威字节（v1 语义，行为不变）。"""
+    """`storage=text`：物化视图 `<page>/__files__/<path>` 即权威字节（v1 语义，行为不变）。"""
 
     actual_sha = entry.sha256
     actual_size = entry.size
@@ -1382,7 +1382,7 @@ def _dir_exists(root: str, relative: str) -> bool:
 def _page_revision(
     page_meta: layout.PageMeta, content: Any, space_ref: str, page_rel: str
 ) -> str:
-    """Page 修订 = page.json + 正文权威 + files manifest 的规范摘要（契约 §9）。
+    """Page 修订 = __page__.json + 正文权威 + files manifest 的规范摘要（契约 §9）。
 
     用**逻辑内容**而不是磁盘字节：CRLF 归一与 mtime 都不该改变逻辑修订（§9「mtime 只用于
     缓存，不作为逻辑版本」）。
@@ -1654,7 +1654,7 @@ def save_space(
                 f"{len(conflicts)} 个目标的前像 sha256 与期望不符（拒绝写半套）：{conflicts[:3]}",
                 hints=("重新 load 取得当前字节摘要后再提交（单写者乐观锁）",),
             )
-    # 投影漂移 → 旧人工稿另存（不覆盖、不丢弃），新投影照常写 index.md
+    # 投影漂移 → 旧人工稿另存（不覆盖、不丢弃），新投影照常写 __index__.md
     outputs.update(_manual_projection_archives(space_ref, model, paths_map, outputs, notices))
 
     # 只给「需要写」的 File 取字节（其余不读 790MB）：源落点==目标落点即已就位
@@ -1690,7 +1690,7 @@ def save_space(
     object_stats: dict[str, int] = {"files": 0, "written": 0, "present": 0}
     try:
         # --- Page 自持对象双写（version-chain M1-A）----------------------------
-        # 顺序：**先落对象字节，再物化 files/<path> 并写 manifest**。M1-A 只做写入面，
+        # 顺序：**先落对象字节，再物化 __files__/<path> 并写 manifest**。M1-A 只做写入面，
         # 读路径仍按既有逻辑（M1-B 才按 storage 切换读取来源）。对象是内容寻址的，
         # 中途失败留下的最坏后果是一份「暂时没人引用」的对象（GC 面在 M1-D）。
         object_stats = _write_objects(space_ref, model, paths_map, blobs, resolved)
@@ -1901,9 +1901,9 @@ def _manual_projection_archives(
     outputs: Mapping[str, bytes],
     notices: list[Notice],
 ) -> dict[str, bytes]:
-    """Rich 页的 `index.md` 若与**将要写入**的投影不一致，把旧稿另存为 `index.manual.md`。
+    """Rich 页的 `__index__.md` 若与**将要写入**的投影不一致，把旧稿另存为 `__index__.manual.md`。
 
-    契约 §12.1 第 4 行：「Rich 页仅改 index.md 是投影偏离，原 AST 不变；报告并允许另存差异，
+    契约 §12.1 第 4 行：「Rich 页仅改 __index__.md 是投影偏离，原 AST 不变；报告并允许另存差异，
     不自动覆盖人工稿」。load 已经只报告不动字节；save 是显式写入动作，所以在这里
     既写新投影、也**保留**人工稿（原字节照存，不重新编码）。
     """
@@ -1946,7 +1946,7 @@ def _manual_projection_archives(
             notice(
                 "projection_drift",
                 f"Rich 页 {page_id} 的 {layout.PLAIN_BODY_NAME} 与将写投影不一致："
-                f"人工稿已另存 {archive_rel}（不覆盖、不丢弃），index.md 按 AST 重新投影",
+                f"人工稿已另存 {archive_rel}（不覆盖、不丢弃），__index__.md 按 AST 重新投影",
                 page_id,
             )
         )
@@ -2430,16 +2430,16 @@ def init_space(
     force: bool = False,
     gitignore_report: dict[str, Any] | None = None,
 ) -> layout.SpaceMeta:
-    """初始化一个空 Space（只写 `.wiki/space.json` 与根 `page.json`/空 `index.md`）。
+    """初始化一个空 Space（只写 `.wiki/space.json` 与根 `__page__.json`/空 `__index__.md`）。
 
-        契约 §2：空正文也要有权威表示（空 `index.md`），根目录同时是挂载点与根 Page。
+        契约 §2：空正文也要有权威表示（空 `__index__.md`），根目录同时是挂载点与根 Page。
 
         **不改既有内容**：
 
         - 默认：目标目录含任何非隐藏既有条目 → 拒绝 `target_not_empty`（消息列出冲突项），
           一个字节都不写；
         - `force=True`：显式承担「把该目录当 Space 根」的风险。此时**只写 Space 必需文件**
-          （`.wiki/space.json`、根 `page.json`、根 `index.md`、`.gitignore`），
+          （`.wiki/space.json`、根 `__page__.json`、根 `__index__.md`、`.gitignore`），
           其它非 Space 文件/目录一律不动；已存在 Space 的 `space_id` **不允许被改写**。
 
         `.gitignore` 走**增量合并**（缺的受管规则追加、用户行保留）；`gitignore_report`

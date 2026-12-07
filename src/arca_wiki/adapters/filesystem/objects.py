@@ -1,8 +1,8 @@
-"""Page 自持对象存储（version-chain 01 §2.3 / §3）：`<page>/files/objects/ab/cd/<sha256>`。
+"""Page 自持对象存储（version-chain 01 §2.3 / §3）：`<page>/__files__/objects/ab/cd/<sha256>`。
 
 三条锁定语义（工单 01 §2，用户已拍板）：
 
-1. **单一所有者**：对象只属于一个 Page，路径就挂在它自己的 `files/objects/` 下；
+1. **单一所有者**：对象只属于一个 Page，路径就挂在它自己的 `__files__/objects/` 下；
    不存在 Space 级共享池，因此**零跨页去重**（同 sha 出现在两个 Page 就是两份字节）。
 2. **不进 git**：这里是字节域；git 只收文本域（manifest 声明 `storage/objects`）。
 3. **内容是地址**：文件名就是裸 64 位小写 sha256，两级分片取前 2/后 2 位。
@@ -113,7 +113,7 @@ def check_sha256(value: object) -> str:
 
 
 def objects_rel(page_rel: str) -> str:
-    """某 Page 的对象区相对路径（`<page>/files/objects`）。"""
+    """某 Page 的对象区相对路径（`<page>/__files__/objects`）。"""
 
     return layout.objects_dir_rel(page_rel)
 
@@ -169,7 +169,7 @@ def _stream_sha256(root: str, relative: str, chunk: int = DEFAULT_CHUNK) -> tupl
 
 
 def object_rel(page_rel: str, sha256: str) -> str:
-    """某 Page 内一份对象相对路径：`<page>/files/objects/ab/cd/<sha256>`。"""
+    """某 Page 内一份对象相对路径：`<page>/__files__/objects/ab/cd/<sha256>`。"""
 
     check_sha256(sha256)
     return fsops.join_relative(

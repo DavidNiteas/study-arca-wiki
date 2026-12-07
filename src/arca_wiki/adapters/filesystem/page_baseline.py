@@ -1,7 +1,7 @@
 """页面正文基线（1.0.1 维护批）：`.wiki/page-baseline.json` 的读取、比对、背书。
 
 **它是什么**：每个 Page 一行 `{page_id, path, body_sha256, endorsed_at}`，`body_sha256`
-是**逻辑正文**的摘要（plain 页 = 解码后的 `index.md` 文本；rich 页 = AST 的规范 JSON）。
+是**逻辑正文**的摘要（plain 页 = 解码后的 `__index__.md` 文本；rich 页 = AST 的规范 JSON）。
 它与 `.wiki/catalog.json` 的根本区别是**写的时机**：
 
 - catalog 是**观测缓存**：任何读路径都会刷新它（「磁盘现在是什么」），因此读一次就能把
@@ -12,7 +12,7 @@
 **检出语义（诚实口径，铁律 6）**：
 
 - load 时把模型里每页的逻辑正文摘要与基线比对；不一致 → `page_body_drift`（Notice，
-  不升级成 `Violation`）。**手改是产品允许的编辑方式**（plain 页的 `index.md` 就是正文
+  不升级成 `Violation`）。**手改是产品允许的编辑方式**（plain 页的 `__index__.md` 就是正文
   权威），所以不能把「与上次背书不同」硬判成结构错误：本层只如实报告差异。
 - 下一次受管写把当前磁盘内容（含手改）作为新基线写入，回执给 `drifted_before` 计数——
   「静默接受」由此变成「显式背书」。

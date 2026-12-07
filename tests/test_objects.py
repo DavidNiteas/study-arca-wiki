@@ -49,11 +49,11 @@ def _junction(link, target) -> bool:
 
 def test_object_path_is_two_level_shard(tmp_path):
     assert O.object_rel("alpha", PAYLOAD_SHA) == (
-        f"alpha/files/objects/{PAYLOAD_SHA[:2]}/{PAYLOAD_SHA[2:4]}/{PAYLOAD_SHA}"
+        f"alpha/__files__/objects/{PAYLOAD_SHA[:2]}/{PAYLOAD_SHA[2:4]}/{PAYLOAD_SHA}"
     )
-    # 根页（page_rel 为空串）落在 Space 根的 files/objects 下
-    assert O.object_rel("", PAYLOAD_SHA).startswith("files/objects/")
-    assert O.objects_rel("a/b") == "a/b/files/objects"
+    # 根页（page_rel 为空串）落在 Space 根的 __files__/objects 下
+    assert O.object_rel("", PAYLOAD_SHA).startswith("__files__/objects/")
+    assert O.objects_rel("a/b") == "a/b/__files__/objects"
 
 
 @pytest.mark.parametrize(
@@ -123,7 +123,7 @@ def test_put_rejects_declared_digest_mismatch(tmp_path):
     assert excinfo.value.code == O.E_OBJECT_DIGEST_MISMATCH
     # 失败不留残片：对象区里既没有对象，也没有暂存文件
     assert O.inventory(root, "alpha") == ()
-    stage = root / "alpha" / "files" / "objects"
+    stage = root / "alpha" / "__files__" / "objects"
     if stage.is_dir():
         assert list(stage.iterdir()) == []
 
@@ -257,7 +257,7 @@ def test_put_stream_declared_digest_mismatch_leaves_no_residue(tmp_path):
         O.put_stream(root, "alpha", io.BytesIO(PAYLOAD), sha256="0" * 64)
     assert excinfo.value.code == O.E_OBJECT_DIGEST_MISMATCH
     assert O.inventory(root, "alpha") == ()
-    objects_dir = root / "alpha" / "files" / "objects"
+    objects_dir = root / "alpha" / "__files__" / "objects"
     leftovers = [item.name for item in objects_dir.iterdir() if item.name.startswith(".stage")]
     assert leftovers == []
 
@@ -270,7 +270,7 @@ def test_put_stream_declared_digest_mismatch_leaves_no_residue(tmp_path):
 def test_inventory_ignores_stage_residue_and_bad_shapes(tmp_path):
     root = _space(tmp_path)
     O.put(root, "alpha", PAYLOAD)
-    objects_dir = root / "alpha" / "files" / "objects"
+    objects_dir = root / "alpha" / "__files__" / "objects"
     staged = objects_dir / ".stage-123-dead"
     staged.write_bytes(b"half")
     wrong_shard = objects_dir / "ab" / "cd" / PAYLOAD_SHA  # 分片与文件名不符
@@ -317,7 +317,7 @@ def test_objects_dir_as_junction_is_rejected_on_write(tmp_path):
     root = _space(tmp_path)
     outside = tmp_path / "outside"
     outside.mkdir()
-    objects_dir = root / "alpha" / "files" / "objects"
+    objects_dir = root / "alpha" / "__files__" / "objects"
     objects_dir.parent.mkdir(parents=True)
     if not _junction(objects_dir, outside):
         pytest.skip("无法创建 junction")

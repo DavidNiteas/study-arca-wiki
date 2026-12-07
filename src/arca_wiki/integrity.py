@@ -10,11 +10,11 @@
 
 语义（§2.8 / §3）：
 
-- `storage=objects`：权威字节在 `<page>/files/objects/ab/cd/<sha256>`；
-- `storage=text`：权威字节是物化视图 `<page>/files/<path>`；
+- `storage=objects`：权威字节在 `<page>/__files__/objects/ab/cd/<sha256>`；
+- `storage=text`：权威字节是物化视图 `<page>/__files__/<path>`；
 - `ref != None`：fork 得来的上游引用（数据不属于本 Page）→ `reference-only`，
   **不计入 broken**；
-- `folds`：`<page>/files/folds.json` 的折叠锚点。条目字节**不在位**且 sha256 命中
+- `folds`：`<page>/__files__/folds.json` 的折叠锚点。条目字节**不在位**且 sha256 命中
   可信锚点的 **`drop`** → `history-only`（附 `fold_id`）；`keep` 表示折叠时仍保留、
   应仍在位，缺失即丢失（不降级）；不可信锚点不降级。
 
@@ -101,7 +101,7 @@ class EntryIntegrity:
 
 @dataclass(frozen=True)
 class FoldAnchor:
-    """一个折叠锚点（由 backend 从 `files/folds.json` 转来；本模块只消费形状）。
+    """一个折叠锚点（由 backend 从 `__files__/folds.json` 转来；本模块只消费形状）。
 
     - `keep`：折叠时**仍在位、被保留**的对象（`scan` 据此排除孤儿）——缺失即数据丢失，
       **不享受** history-only 降级；
@@ -154,7 +154,7 @@ def normalise_folds(
     """把 `folds` 规范成 `FoldAnchor` 元组。
 
     兼容三种形态：`None` / sha256 集合或映射（视为一个 trusted、drop-only 的 legacy 锚点）
-    / `FoldAnchor` 序列（M1-D 的 `files/folds.json` 折叠锚点）。
+    / `FoldAnchor` 序列（M1-D 的 `__files__/folds.json` 折叠锚点）。
     """
 
     if folds is None:
@@ -197,7 +197,7 @@ def judge(
 
     `entries`：manifest 条目序列（读 `file_id / path / sha256 / storage / ref`）。
     `probe`：字节探针（backend 门面）；`ref` 条目**不会**触发探针。
-    `folds`：折叠锚点（M1-D 的 `files/folds.json`）。
+    `folds`：折叠锚点（M1-D 的 `__files__/folds.json`）。
 
     降级规则（M1-D）：条目字节**不在位**、且 sha256 命中任一**可信**锚点的 `drop`
     → `history-only`（附 `fold_id`）。`keep` 是「折叠时仍在位、应保留」的对象，缺失

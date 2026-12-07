@@ -5,7 +5,7 @@
 | 模块 | 职责 |
 |---|---|
 | `paths` | 四段式路径防护：逻辑校验 → 逐组件重解析点审计 → 句柄身份复核 → 同卷发布 |
-| `layout` | 契约 §2–§8 的布局：`.wiki/`、`page.json`、双 Profile 正文、`files/manifest.json`、引用形式 |
+| `layout` | 契约 §2–§8 的布局：`.wiki/`、`__page__.json`、双 Profile 正文、`__files__/manifest.json`、引用形式 |
 | `backend` | 契约 §10 操作映射 + §11 合法性检查 + §12.1 手工编辑处置（`inspect`/`load_space`/`save_space`） |
 | `consistency` | 契约 §12.3 一致性等级：`atomic` 不支持，`observed` 有条件，`mixed` 默认 |
 | `errors` | 诊断/报告/拒绝的统一形状（复用 core 的 `Violation` 与 forge 词表的 `CommandRejected`） |

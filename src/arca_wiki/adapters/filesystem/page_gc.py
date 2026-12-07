@@ -2,7 +2,7 @@
 
 范围与铁律：
 
-- **只扫本 Page**（`<page>/files/objects/`）；零去重 ⇒ 无需跨页保护，不同 Page 的同
+- **只扫本 Page**（`<page>/__files__/objects/`）；零去重 ⇒ 无需跨页保护，不同 Page 的同
   sha 字节互不影响。
 - 孤儿 = 对象区里**不被当前 manifest 引用**且**不在任何 fold 的 `keep`** 里的对象。
   已进入某个 fold `drop` 的对象仍会被 scan 列出（这样 `purge` 可以重算同一个 plan）；

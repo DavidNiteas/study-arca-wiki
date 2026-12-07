@@ -9,10 +9,10 @@
 │   ├── relations.json      # 独立 Relation 才登记（可省略）
 │   ├── aliases.json        # 独立 AliasRecord
 │   └── catalog.json        # 派生校验缓存
-├── page.json               # 根 Page 元信息（根目录既是挂载点也是根 Page）
-├── index.md                # Plain 权威 / Rich 可读投影
-├── content.json            # Rich 权威（可选）
-├── files/
+├── __page__.json               # 根 Page 元信息（根目录既是挂载点也是根 Page）
+├── __index__.md                # Plain 权威 / Rich 可读投影
+├── __content__.json            # Rich 权威（可选）
+├── __files__/
 │   └── manifest.json       # 文本域清单：wiki-files/v1（纯文本）/ v2（条目增 storage+ref）
 │   └── objects/ab/cd/<sha256>  # Page 自持对象（字节域，不进 git；manifest 声明 storage=objects）
 └── <child-slug>/…          # 子 Page 直接位于父目录下，无 children/ 层级
@@ -20,10 +20,10 @@
 
 三条铁律在本模块的执行点：
 
-1. **路径不是 ID**：`page.json` 里没有路径；`parent_id` 由物理父目录派生、不回写。
+1. **路径不是 ID**：`__page__.json` 里没有路径；`parent_id` 由物理父目录派生、不回写。
    `page_paths` 只是「当前绑定」，改名/移位不改变 PageId（契约 §1/§4）。
-2. **一个 Page 一个正文权威**：Plain 只认 `index.md`，Rich 只认 `content.json`；
-   另一个文件存在即报错（Plain 带 `content.json`）或当投影（Rich 的 `index.md`）。
+2. **一个 Page 一个正文权威**：Plain 只认 `__index__.md`，Rich 只认 `__content__.json`；
+   另一个文件存在即报错（Plain 带 `__content__.json`）或当投影（Rich 的 `__index__.md`）。
    缺权威文件是**结构错误**，绝不按空正文吞掉。
 3. **引用是逻辑 ID**：规范交换形式 `wiki://page/<id>` / `wiki://page/<id>#<anchor>` /
    `wiki://file/<id>`；core 内部用 `page:`/`file:`/`block:`，两边在此互转。
@@ -67,27 +67,30 @@ SPACE_DIR = ".wiki"
 SPACE_META_NAME = "space.json"
 RELATIONS_NAME = "relations.json"
 ALIASES_NAME = "aliases.json"
-PAGE_META_NAME = "page.json"
-PLAIN_BODY_NAME = "index.md"
-RICH_BODY_NAME = "content.json"
-FILES_DIR = "files"
+PAGE_META_NAME = "__page__.json"
+PLAIN_BODY_NAME = "__index__.md"
+RICH_BODY_NAME = "__content__.json"
+#: 项目根页的机器身份文件（由 arca 写入；wiki 只作为「允许的非 Page 条目」）。
+PROJECT_RECORD_NAME = "__record__.json"
+FILES_DIR = "__files__"
 FILES_MANIFEST_NAME = "manifest.json"
-#: 业务缓存目录（页面根，与 `files/` 并列；不进 git / manifest / 完整性判定）。
+#: 业务缓存目录（页面根，与 `__files__/` 并列；不进 git / manifest / 完整性判定）。
 CACHE_DIR = "__cache__"
-#: 临时目录（页面根，与 `files/` 并列；gitignored，按时间过期自动清理）。
+#: 临时目录（页面根，与 `__files__/` 并列；gitignored，按时间过期自动清理）。
 TEMP_DIR = "__temp__"
-#: 页面扫描显式跳过的非 Page 附属目录（附属区不参与 Page 树）。
-NON_PAGE_DIRS = frozenset({FILES_DIR, CACHE_DIR, TEMP_DIR})
-#: 折叠锚点（version-chain M1-D）：`<page>/files/folds.json`，进 git（文本域）
+#: 页面根下的固有结构统一用 `__xxx__`：扫描按前缀+后缀跳过，不再维护旁区名单。
+NON_PAGE_DIR_PREFIX = "__"
+NON_PAGE_DIR_SUFFIX = "__"
+#: 折叠锚点（version-chain M1-D）：`<page>/__files__/folds.json`，进 git（文本域）
 FOLDS_NAME = "folds.json"
 
 #: Rich 页人工稿的归档名：`save_space` 检测到投影漂移时把旧稿原字节挪到这里。
 #: **纯人工存档**：不参与任何校验、不被读回、不被 prune。
-MANUAL_ARCHIVE_NAME = "index.manual.md"
+MANUAL_ARCHIVE_NAME = "__index__.manual.md"
 
 SPACE_SCHEMA = "wiki-space/v2"
 PAGE_SCHEMA = "wiki-page/v1"
-#: v1：只有文本域的清单（每条 = files/<path> 一处物理字节）
+#: v1：只有文本域的清单（每条 = __files__/<path> 一处物理字节）
 FILES_SCHEMA_V1 = "wiki-files/v1"
 FILES_SCHEMA = FILES_SCHEMA_V1
 #: v2（version-chain M1）：条目增 `storage`（text|objects）与 `ref`（上游引用坐标）。
@@ -100,7 +103,7 @@ STORAGE_TEXT = FILE_STORAGE_TEXT
 STORAGE_OBJECTS = FILE_STORAGE_OBJECTS
 STORAGE_KINDS = FILE_STORAGE_KINDS
 
-#: Page 自持对象区（`<page>/files/objects/ab/cd/<sha256>`；不进 git，零跨页去重）
+#: Page 自持对象区（`<page>/__files__/objects/ab/cd/<sha256>`；不进 git，零跨页去重）
 OBJECTS_DIR_NAME = "objects"
 #: `relations.json` / `aliases.json` 的 schema 契约未命名，本实现自定
 RELATIONS_SCHEMA = "wiki-relations/v1"
@@ -116,6 +119,7 @@ KNOWN_PAGE_ENTRIES: frozenset[str] = frozenset(
         CACHE_DIR,
         TEMP_DIR,
         MANUAL_ARCHIVE_NAME,
+        PROJECT_RECORD_NAME,
     }
 )
 
@@ -196,7 +200,7 @@ class SpaceMeta:
 
 @dataclass(frozen=True)
 class PageMeta:
-    """`page.json`（契约 §4）。**没有** parent_id 字段：父由物理位置派生。"""
+    """`__page__.json`（契约 §4）。**没有** parent_id 字段：父由物理位置派生。"""
 
     page_id: str
     title: str = ""
@@ -221,7 +225,7 @@ class PageMeta:
         return data
 
 
-#: `page.json` 的已知字段（`extras` 判定的基准；含只在 True 时出现的 `generated`）
+#: `__page__.json` 的已知字段（`extras` 判定的基准；含只在 True 时出现的 `generated`）
 PAGE_META_KEYS: frozenset[str] = frozenset(
     {"schema", "page_id", "title", "order", "content_profile", "aliases", "generated"}
 )
@@ -230,12 +234,12 @@ PAGE_META_KEYS: frozenset[str] = frozenset(
 
 @dataclass(frozen=True)
 class ManifestEntry:
-    """`files/manifest.json` 的一条（契约 §6）。`path` 是相对 `files/` 的路径。
+    """`__files__/manifest.json` 的一条（契约 §6）。`path` 是相对 `__files__/` 的路径。
 
     v2 增两个字段（version-chain 01 §7 OP-1/OP-4）：
 
-    - `storage`：`text`（字节在 `files/<path>`，v1 语义）或 `objects`
-      （权威字节在 Page 自持对象区 `files/objects/ab/cd/<sha256>`，`files/<path>` 只是物化视图）。
+    - `storage`：`text`（字节在 `__files__/<path>`，v1 语义）或 `objects`
+      （权威字节在 Page 自持对象区 `__files__/objects/ab/cd/<sha256>`，`__files__/<path>` 只是物化视图）。
     - `ref`：`None`（自有字节）或上游引用坐标 `{project, page, sha256, commit}`
       （fork 得来的节点：数据不属于本 Page，只在 verify 里标 `reference-only`）。
 
@@ -319,7 +323,9 @@ SPACE_GITIGNORE_NAME = ".gitignore"
 _SPACE_GITIGNORE_RULES: tuple[str, ...] = (
     ".wiki/objects/",
     ".wiki/trash/",
-    "**/files/objects/",
+    "**/__files__/objects/",
+    "**/__cache__/",
+    "**/__temp__/",
     ".wiki/.stage-*",
     ".wiki/catalog.json",
 )
@@ -328,8 +334,8 @@ _SPACE_GITIGNORE_RULES: tuple[str, ...] = (
 _MANAGED_MARKER = "# --- arca-wiki managed（增量补齐；M4 迁移后清理）---"
 
 #: 新建 Space 时写入的完整规则：只忽略字节域与受管暂存；正文/清单/索引都是文本域。
-#: `**/files/objects/` 用 `**/` 前缀匹配**任意目录深度**（含 0 层），因此一条规则同时
-#: 覆盖根 Page `<space>/files/objects/` 与子 Page `<page>/files/objects/`；对象区里的
+#: `**/__files__/objects/` 用 `**/` 前缀匹配**任意目录深度**（含 0 层），因此一条规则同时
+#: 覆盖根 Page `<space>/__files__/objects/` 与子 Page `<page>/__files__/objects/`；对象区里的
 #: 暂存文件 `.stage-*` 也随目录一并忽略。
 SPACE_GITIGNORE_BYTES = (
     "# --- arca-wiki managed（01 §2.4 三级体系）---\n"
@@ -338,7 +344,10 @@ SPACE_GITIGNORE_BYTES = (
     ".wiki/trash/\n"
     "# Page 自持对象区（version-chain M1）：字节域不进 git；`**/` = 任意深度，\n"
     "# 根 Page 与子 Page 同时覆盖；对象区内暂存文件 `.stage-*` 随目录一并忽略。\n"
-    "**/files/objects/\n"
+    "**/__files__/objects/\n"
+    "# 业务缓存与临时区（页面根；无 manifest、不参与完整性）\n"
+    "**/__cache__/\n"
+    "**/__temp__/\n"
     "# 受管写入的暂存文件（同卷 os.replace 发布；崩溃后可能残留）\n"
     ".wiki/.stage-*\n"
     "# 派生校验缓存：含本机 mtime_ns，跨机器无意义；可删，全量校验自动重建\n"
@@ -451,7 +460,7 @@ def temp_dir_rel(page_rel: str) -> str:
 
 
 def objects_dir_rel(page_rel: str) -> str:
-    """Page 自持对象区的相对路径：`<page>/files/objects`（单一所有者，零跨页去重）。"""
+    """Page 自持对象区的相对路径：`<page>/__files__/objects`（单一所有者，零跨页去重）。"""
 
     return fsops.join_relative(page_rel, FILES_DIR, OBJECTS_DIR_NAME)
 
@@ -461,7 +470,7 @@ def manifest_rel(page_rel: str) -> str:
 
 
 def folds_rel(page_rel: str) -> str:
-    """折叠锚点的相对路径：`<page>/files/folds.json`（文本域，进 git）。"""
+    """折叠锚点的相对路径：`<page>/__files__/folds.json`（文本域，进 git）。"""
 
     return fsops.join_relative(page_rel, FILES_DIR, FOLDS_NAME)
 
@@ -542,7 +551,7 @@ def read_space_meta(root: str) -> SpaceMeta:
 
 
 def read_page_meta(root: str, relative: str) -> PageMeta:
-    """读一个页面目录的 `page.json`。"""
+    """读一个页面目录的 `__page__.json`。"""
 
     subject = page_meta_rel(relative)
     try:
@@ -563,25 +572,25 @@ def read_page_meta(root: str, relative: str) -> PageMeta:
         ) from exc
     data = parse_json(payload, subject=subject)
     if not isinstance(data, Mapping):
-        raise StructureError("invalid_tree", "invalid_page_meta", "page.json 必须是对象", subject=subject)
+        raise StructureError("invalid_tree", "invalid_page_meta", "__page__.json 必须是对象", subject=subject)
     schema = data.get("schema")
     if schema != PAGE_SCHEMA:
         raise StructureError(
             "invalid_tree",
             "unsupported_schema",
-            f"page.json 的 schema 必须是 {PAGE_SCHEMA}，实际 {schema!r}",
+            f"__page__.json 的 schema 必须是 {PAGE_SCHEMA}，实际 {schema!r}",
             subject=subject,
         )
     page_id = data.get("page_id")
     if not isinstance(page_id, str) or not page_id:
-        raise StructureError("invalid_tree", "invalid_page_meta", "page.json 缺 page_id", subject=subject)
+        raise StructureError("invalid_tree", "invalid_page_meta", "__page__.json 缺 page_id", subject=subject)
     title = data.get("title", "")
     order = data.get("order", "000000")
     profile = data.get("content_profile", DEFAULT_PROFILE)
     raw_aliases = data.get("aliases") or []
     if not isinstance(raw_aliases, Sequence) or isinstance(raw_aliases, (str, bytes)):
         raise StructureError(
-            "invalid_tree", "invalid_page_meta", "page.json 的 aliases 必须是字符串数组", subject=subject
+            "invalid_tree", "invalid_page_meta", "__page__.json 的 aliases 必须是字符串数组", subject=subject
         )
     aliases = tuple(str(item) for item in raw_aliases)
     raw_generated = data.get("generated", False)
@@ -589,7 +598,7 @@ def read_page_meta(root: str, relative: str) -> PageMeta:
         raise StructureError(
             "invalid_tree",
             "invalid_page_meta",
-            f"page.json 的 generated 必须是布尔值：{raw_generated!r}",
+            f"__page__.json 的 generated 必须是布尔值：{raw_generated!r}",
             subject=subject,
         )
     extras = tuple(sorted(set(data) - PAGE_META_KEYS))
@@ -631,7 +640,7 @@ def read_body(
             raise StructureError(
                 "invalid_tree",
                 "missing_content_authority",
-                f"Plain 页缺正文权威 {PLAIN_BODY_NAME}：{subject}（空正文也要有空 index.md）",
+                f"Plain 页缺正文权威 {PLAIN_BODY_NAME}：{subject}（空正文也要有空 __index__.md）",
                 subject=subject,
             )
         if rich_exists:
@@ -669,7 +678,7 @@ def read_body(
             document = ast.document_from_dict(data)
         except (ValueError, TypeError, KeyError) as exc:
             raise StructureError(
-                "invalid_tree", "invalid_content_json", f"content.json 非法：{exc}", subject=rich_rel
+                "invalid_tree", "invalid_content_json", f"__content__.json 非法：{exc}", subject=rich_rel
             ) from exc
         notices: list[Notice] = []
         extra_violations: list[Violation] = []
@@ -715,10 +724,10 @@ def projection_matches(stored: str, document: ast.Document) -> bool:
 def _check_projection(
     root: str, plain_rel: str, document: ast.Document, subject: str
 ) -> tuple[str, tuple[Notice, ...]]:
-    """Rich 页的 `index.md` 只是投影：与 AST 投影不一致就报告，**原 AST 不变**。
+    """Rich 页的 `__index__.md` 只是投影：与 AST 投影不一致就报告，**原 AST 不变**。
 
     投影读不到（云占位/权限）时转 `bytes_unavailable`——但不能因此判整页非法：
-    `index.md` 是**可选**投影，所以这里降级为「报错 + 不比较」，由 `read_body` 决定
+    `__index__.md` 是**可选**投影，所以这里降级为「报错 + 不比较」，由 `read_body` 决定
     （见 `read_body` 里对 `bytes_unavailable` 的处理）。
     """
 
@@ -740,7 +749,7 @@ def _check_projection(
         extras.append(
             notice(
                 "projection_drift",
-                f"{PLAIN_BODY_NAME} 与 content.json 的投影不一致（人工稿未覆盖，AST 仍是唯一权威）",
+                f"{PLAIN_BODY_NAME} 与 __content__.json 的投影不一致（人工稿未覆盖，AST 仍是唯一权威）",
                 subject,
             )
         )
@@ -856,7 +865,7 @@ def _parse_manifest_ref(raw: Any, subject: str, index: int) -> dict[str, str] | 
 
 
 def read_manifest(root: str, page_rel: str) -> tuple[tuple[ManifestEntry, ...], tuple[Notice, ...]]:
-    """读 `files/manifest.json`（只看声明，不验字节——验字节要读文件，由 backend 做）。
+    """读 `__files__/manifest.json`（只看声明，不验字节——验字节要读文件，由 backend 做）。
 
     **v1 与 v2 都接受**：v1 条目没有 `storage`/`ref`，按 `storage=text`、`ref=None` 解读；
     v2 条目按声明读取。**v1 条目夹带 v2 字段 → `invalid_files_manifest`（fail-closed）**：
@@ -928,14 +937,14 @@ def read_manifest(root: str, page_rel: str) -> tuple[tuple[ManifestEntry, ...], 
                 f"但 manifest schema 是 {FILES_SCHEMA_V1}；请显式写 {FILES_SCHEMA_V2}",
                 subject=relative,
             )
-        # path 是相对 files/ 的路径，不允许逃逸所属 Page（契约 §6）
+        # path 是相对 __files__/ 的路径，不允许逃逸所属 Page（契约 §6）
         try:
             fsops.logical_parts(entry.path)
         except fsops.PathGuardError as exc:
             raise StructureError(
                 "invalid_tree",
                 "file_path_escape",
-                f"manifest 的 path 非法（必须相对 files/ 且不逃逸）：{entry.path!r}（{exc.code}）",
+                f"manifest 的 path 非法（必须相对 __files__/ 且不逃逸）：{entry.path!r}（{exc.code}）",
                 subject=relative,
             ) from exc
         if ".." in entry.path.replace("\\", "/").split("/"):
@@ -1124,8 +1133,8 @@ def resolve_link(
 
     - 外部地址（http/https/mailto）原样保留。
     - 已经是逻辑形式（`page:`/`file:`/`block:`/`wiki://`）→ 规范化。
-    - 本地相对路径 → 相对**所属页面目录**解析：目录 / `index.md` / `content.json` → Page；
-      `<pagedir>/files/<name>` → File；解析不到 → `unresolved`（原文保留并报告）。
+    - 本地相对路径 → 相对**所属页面目录**解析：目录 / `__index__.md` / `__content__.json` → Page；
+      `<pagedir>/__files__/<name>` → File；解析不到 → `unresolved`（原文保留并报告）。
     """
 
     value = (target or "").strip()
@@ -1173,7 +1182,7 @@ def resolve_link(
         page_id = page_index.get(candidate)
         if page_id:
             return LinkResolution("page", canonical_page_reference(page_id, anchor or None), value)
-    # File：<page>/files/<path>
+    # File：<page>/__files__/<path>
     if f"/{FILES_DIR}/" in "/" + normalized:
         head, _, tail = ("/" + normalized).partition(f"/{FILES_DIR}/")
         page_rel = head.lstrip("/")
@@ -1192,7 +1201,7 @@ def resolve_link(
 
 
 def scan_page_dirs(root: str) -> ScanResult:
-    """自顶向下扫页面目录；不进 `files/`、`__cache__/`、`__temp__/`、`.wiki/`，不展开重解析点。"""
+    """自顶向下扫页面目录；不进 `__files__/`、`__cache__/`、`__temp__/`、`.wiki/`，不展开重解析点。"""
 
     result = ScanResult()
     base = fsops.strip_long_prefix(root)
@@ -1239,8 +1248,11 @@ def scan_page_dirs(root: str) -> ScanResult:
             child_relative = fsops.join_relative(relative, entry.name)
             if entry.name.startswith("."):
                 continue  # .wiki / .stage-* / .DS_Store 等控制与临时条目
-            if entry.name in NON_PAGE_DIRS:
-                continue  # files/ __cache__/ __temp__/ 是附属区，绝不当作 Page
+            if (
+                entry.name.startswith(NON_PAGE_DIR_PREFIX)
+                and entry.name.endswith(NON_PAGE_DIR_SUFFIX)
+            ):
+                continue  # __files__/ __cache__/ __temp__/ __src__/ … 是固有结构，绝不当作 Page
             if entry.is_dir(follow_symlinks=False):
                 tag = fsops.reparse_tag(entry.path)
                 if tag:
@@ -1405,7 +1417,7 @@ def render_space(
         backend 用它做增量写的第一遍——先只渲染文本/清单产物并**问出每个 File 的目标落点**，
         再只给「需要重写」的 File 补字节。默认 `None` = 全量嵌入（既有行为）。
 
-        M2：`storage=objects` 的条目**只写进 Page 对象区**，这里不生成 `files/<path>`
+        M2：`storage=objects` 的条目**只写进 Page 对象区**，这里不生成 `__files__/<path>`
         物化副本；`ref` 条目同理（字节不属于本 Page）。
         
     """
@@ -1471,7 +1483,7 @@ def render_space(
             if ref is not None:
                 continue
             if getattr(file_record, "storage", STORAGE_TEXT) == STORAGE_OBJECTS:
-                # M2：objects 条目只存在于 Page 对象区，**不再写** files/<path> 物化副本
+                # M2：objects 条目只存在于 Page 对象区，**不再写** __files__/<path> 物化副本
                 continue
             payload = (file_bytes or {}).get(file_id)
             target = fsops.join_relative(files_dir_rel(relative), relative_file)
@@ -1508,10 +1520,10 @@ def render_space(
 
 
 def _file_relative_name(record: FileRecord, taken: Sequence[str]) -> str:
-    """File 的物理相对名（相对 `files/`）：优先沿用上次落地的 locations，否则从显示名派生。
+    """File 的物理相对名（相对 `__files__/`）：优先沿用上次落地的 locations，否则从显示名派生。
 
-    **安全边界（D1）**：`locations.path` 是外部可编辑数据，`files/..../../../x` 这种
-    带 `..` 的尾巴必须整条拒，绝不能拼进暂存/发布路径——`files/` 内的多级正常路径
+    **安全边界（D1）**：`locations.path` 是外部可编辑数据，`__files__/..../../../x` 这种
+    带 `..` 的尾巴必须整条拒，绝不能拼进暂存/发布路径——`__files__/` 内的多级正常路径
     （`sub/report.md`）照常放行。
 
     M2：`record.path`（load 时来自 manifest）优先——对象条目**没有物化视图**，
@@ -1528,7 +1540,7 @@ def _file_relative_name(record: FileRecord, taken: Sequence[str]) -> str:
                 "invalid_tree",
                 "file_path_escape",
                 f"File {record.file_id} 的 path 非法（{exc.code}）：{explicit!r}"
-                "（必须相对 files/ 且不含 '..'，不得逃逸所属 Page）",
+                "（必须相对 __files__/ 且不含 '..'，不得逃逸所属 Page）",
                 subject=record.file_id,
             ) from exc
         return normalized
@@ -1550,7 +1562,7 @@ def _file_relative_name(record: FileRecord, taken: Sequence[str]) -> str:
                 "invalid_tree",
                 "file_path_escape",
                 f"File {record.file_id} 的 locations.path 非法（{exc.code}）：{raw!r}"
-                "（必须相对 files/ 且不含 '..'，不得逃逸所属 Page）",
+                "（必须相对 __files__/ 且不含 '..'，不得逃逸所属 Page）",
                 subject=record.file_id,
             ) from exc
         return tail

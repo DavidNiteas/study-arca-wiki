@@ -100,8 +100,17 @@ RESERVED_DEVICE_NAMES: frozenset[str] = frozenset(
     | {f"lpt{i}" for i in range(1, 10)}
 )
 
-#: 契约 §2/§4.1 的保留目录名（不能作为子 Page 的 slug）
-RESERVED_SLUGS: frozenset[str] = frozenset({"files", ".wiki"})
+
+
+def reserved_slugs() -> frozenset[str]:
+    """契约 §2/§4.1 的保留目录名（**从 layout 常量派生**，避免这里再手列一份）。
+
+    `layout` 在模块级 import 本模块，所以这里延迟到调用时导入，避免循环依赖。
+    """
+
+    from .adapters.filesystem.layout import CACHE_DIR, FILES_DIR, SPACE_DIR, TEMP_DIR
+
+    return frozenset({FILES_DIR, CACHE_DIR, TEMP_DIR, SPACE_DIR})
 
 #: 契约 §4.1 默认 slug 形态：小写 ASCII 字母数字 + 连字符
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -250,7 +259,8 @@ def check_slug(slug: str) -> str:
             f"slug 必须是 ASCII 小写字母数字与连字符（不得有下划线/点/大写）：{slug!r}",
             slug,
         )
-    if slug in RESERVED_SLUGS or slug.casefold() in RESERVED_SLUGS:
+    reserved = reserved_slugs()
+    if slug in reserved or slug.casefold() in reserved:
         raise PathGuardError(E_SLUG_INVALID, f"保留目录名不能作为子 Page slug：{slug!r}", slug)
     return slug
 

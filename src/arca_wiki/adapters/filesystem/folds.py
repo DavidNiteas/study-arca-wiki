@@ -1,4 +1,4 @@
-"""Page 折叠锚点 `<page>/files/folds.json`（version-chain M1-D，进 git 文本域）。
+"""Page 折叠锚点 `<page>/__files__/folds.json`（version-chain M1-D，进 git 文本域）。
 
 一个 fold 记录一次「把若干对象从本 commit 的可用集合里折叠出去」的决定。它是
 `history-only` 判定的**唯一凭证**：对象字节可能已被 GC 删除，但 fold 的 `drop`
@@ -259,7 +259,7 @@ def _normalise_table(entries: Iterable[Fold], subject: str) -> tuple[Fold, ...]:
 
 
 def read_folds(root: str, page_rel: str) -> Folds:
-    """读 `<page>/files/folds.json`；文件不存在 → 空。非法 shape 抛 `StructureError`。
+    """读 `<page>/__files__/folds.json`；文件不存在 → 空。非法 shape 抛 `StructureError`。
 
     `objects_digest` 不符**不抛**：该 fold 标 `trusted=False`（判定侧保守处理）。
     """

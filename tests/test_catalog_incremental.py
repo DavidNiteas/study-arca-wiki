@@ -102,7 +102,7 @@ def test_catalog_detects_tampered_blob(tmp_path):
     root = _space(tmp_path)
     B.load_space(str(root), catalog_write=True)
 
-    fsfix.write_bytes(root, "alpha/files/report.md", b"tampered!\n")
+    fsfix.write_bytes(root, "alpha/__files__/report.md", b"tampered!\n")
     result = B.load_space(str(root), catalog_write=True)
 
     assert "file_hash_mismatch" in [item.code for item in result.violations]
@@ -141,7 +141,7 @@ def test_deep_catches_tamper_with_mtime_restored(tmp_path):
 
     root = _space(tmp_path)
     B.load_space(str(root), catalog_write=True)
-    target = root / "alpha" / "files" / "report.md"
+    target = root / "alpha" / "__files__" / "report.md"
     stat = target.stat()
 
     # 同长度篡改 + mtime 还原：stat 上看不出任何差别（size/mtime 一致）
@@ -194,13 +194,13 @@ def test_save_publishes_only_the_changed_page(tmp_path):
     )
     result = B.save_space(changed, str(root), page_paths=loaded.page_paths)
 
-    assert result.published == ("alpha/index.md",)
+    assert result.published == ("alpha/__index__.md",)
     assert result.skipped
     after = _tree_state(root)
     touched = {path for path in after if after[path] != before.get(path)}
     # 派生记录会随本轮结论更新（这是它们的职责）；业务内容只动了那一页
-    assert touched - {".wiki/catalog.json", ".wiki/page-baseline.json"} == {"alpha/index.md"}
-    assert fsfix.read_text(root, "alpha/index.md") == "改过的正文\n"
+    assert touched - {".wiki/catalog.json", ".wiki/page-baseline.json"} == {"alpha/__index__.md"}
+    assert fsfix.read_text(root, "alpha/__index__.md") == "改过的正文\n"
 
 
 def test_save_missing_file_is_rewritten(tmp_path):
@@ -209,7 +209,7 @@ def test_save_missing_file_is_rewritten(tmp_path):
     root = _space(tmp_path)
     loaded = B.load_space(str(root), catalog_write=True)
     B.save_space(loaded.model, str(root), page_paths=loaded.page_paths)
-    os.unlink(root / "alpha" / "files" / "report.md")
+    os.unlink(root / "alpha" / "__files__" / "report.md")
 
     reloaded = B.load_space(str(root), catalog_write=True)
     assert "file_missing" in [item.code for item in reloaded.violations]
@@ -220,8 +220,8 @@ def test_save_missing_file_is_rewritten(tmp_path):
         page_paths=reloaded.page_paths,
         blobs={fsfix.FILE_ID: fsfix.REPORT_BYTES},
     )
-    assert "alpha/files/report.md" in result.published
-    assert fsfix.read_bytes(root, "alpha/files/report.md") == fsfix.REPORT_BYTES
+    assert "alpha/__files__/report.md" in result.published
+    assert fsfix.read_bytes(root, "alpha/__files__/report.md") == fsfix.REPORT_BYTES
 
 
 def test_save_still_refuses_tampered_blob(tmp_path):
@@ -230,7 +230,7 @@ def test_save_still_refuses_tampered_blob(tmp_path):
     root = _space(tmp_path)
     loaded = B.load_space(str(root), catalog_write=True)
     B.save_space(loaded.model, str(root), page_paths=loaded.page_paths)
-    fsfix.write_bytes(root, "alpha/files/report.md", b"tampered!\n")
+    fsfix.write_bytes(root, "alpha/__files__/report.md", b"tampered!\n")
 
     with pytest.raises(B.AdapterRejected) as excinfo:
         B.save_space(loaded.model, str(root), page_paths=loaded.page_paths)
@@ -267,9 +267,9 @@ def test_save_updates_catalog_after_write(tmp_path):
     first = B.save_space(changed, str(root), page_paths=loaded.page_paths)
     second = B.save_space(changed, str(root), page_paths=loaded.page_paths)
 
-    assert first.published == ("alpha/index.md",)
+    assert first.published == ("alpha/__index__.md",)
     assert second.published == ()
-    entry = C.load_catalog(str(root)).entries["alpha/index.md"]
+    entry = C.load_catalog(str(root)).entries["alpha/__index__.md"]
     assert entry.sha256 == __import__("hashlib").sha256("新正文\n".encode()).hexdigest()
 
 

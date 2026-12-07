@@ -41,7 +41,7 @@ def _run(*args: str) -> tuple[int, dict]:
 
 def _objects_space(tmp_path, entries):
     root = fsfix.make_space(tmp_path / "space")
-    fsfix.write_json(root, "alpha/files/manifest.json", fsfix.manifest(entries, schema=L.FILES_SCHEMA_V2))
+    fsfix.write_json(root, "alpha/__files__/manifest.json", fsfix.manifest(entries, schema=L.FILES_SCHEMA_V2))
     return root
 
 
@@ -77,7 +77,7 @@ def _fold(*, drop=(), keep=None, fold_id="fold_0011223344556677", reason="gc") -
 def test_reference_entry_roundtrips_through_save(tmp_path):
     ref_entry = _entry(sha256=fsfix.REPORT_SHA, size=len(fsfix.REPORT_BYTES), ref=REF)
     root = _objects_space(tmp_path, [ref_entry])
-    os.unlink(root / "alpha" / "files" / "report.md")  # 本 Page 没有本地字节
+    os.unlink(root / "alpha" / "__files__" / "report.md")  # 本 Page 没有本地字节
 
     loaded = B.load_space(str(root))
     assert loaded.usable
@@ -88,15 +88,15 @@ def test_reference_entry_roundtrips_through_save(tmp_path):
     assert record.locations_note
 
     saved = B.save_space(loaded.model, str(root), page_paths=loaded.page_paths)
-    assert "alpha/files/manifest.json" in (set(saved.published) | set(saved.skipped))
+    assert "alpha/__files__/manifest.json" in (set(saved.published) | set(saved.skipped))
 
-    manifest = fsfix.read_json(root, "alpha/files/manifest.json")
+    manifest = fsfix.read_json(root, "alpha/__files__/manifest.json")
     assert manifest["schema"] == L.FILES_SCHEMA_V2
     entry = manifest["files"][0]
     assert entry["ref"] == REF
     assert entry["storage"] == "objects"
     # 本 Page 不得因回存而写出对象/物化字节
-    assert not (root / "alpha" / "files" / "report.md").exists()
+    assert not (root / "alpha" / "__files__" / "report.md").exists()
     assert O.inventory(str(root), "alpha") == ()
 
     reloaded = B.load_space(str(root))
@@ -107,7 +107,7 @@ def test_reference_entry_roundtrips_through_save(tmp_path):
 def test_reference_copy_out_has_dedicated_error(tmp_path):
     ref_entry = _entry(sha256=fsfix.REPORT_SHA, size=len(fsfix.REPORT_BYTES), ref=REF)
     root = _objects_space(tmp_path, [ref_entry])
-    os.unlink(root / "alpha" / "files" / "report.md")
+    os.unlink(root / "alpha" / "__files__" / "report.md")
     target = tmp_path / "out.bin"
 
     code, receipt = _run(
@@ -140,7 +140,7 @@ def test_folds_roundtrip(tmp_path):
     assert item.keep == keep
     assert item.drop == ("b" * 64,)
     assert item.trusted is True
-    payload = fsfix.read_json(root, "alpha/files/folds.json")
+    payload = fsfix.read_json(root, "alpha/__files__/folds.json")
     assert payload["schema"] == F.FOLDS_SCHEMA
     assert payload["folds"][0]["objects_digest"] == fold.objects_digest
 
@@ -154,7 +154,7 @@ def test_folds_roundtrip(tmp_path):
 )
 def test_folds_invalid_shape_rejected(tmp_path, payload, detail):
     root = _objects_space(tmp_path, [])
-    fsfix.write_json(root, "alpha/files/folds.json", payload)
+    fsfix.write_json(root, "alpha/__files__/folds.json", payload)
 
     with pytest.raises(StructureError) as excinfo:
         F.read_folds(str(root), "alpha")
@@ -164,9 +164,9 @@ def test_folds_invalid_shape_rejected(tmp_path, payload, detail):
 def test_folds_digest_tamper_marks_untrusted(tmp_path):
     root = _objects_space(tmp_path, [])
     F.write_folds(str(root), "alpha", [_fold(drop=("b" * 64,))])
-    payload = fsfix.read_json(root, "alpha/files/folds.json")
+    payload = fsfix.read_json(root, "alpha/__files__/folds.json")
     payload["folds"][0]["objects_digest"] = "0" * 64
-    fsfix.write_json(root, "alpha/files/folds.json", payload)
+    fsfix.write_json(root, "alpha/__files__/folds.json", payload)
 
     loaded = F.read_folds(str(root), "alpha")
     assert loaded.entries[0].trusted is False
@@ -285,7 +285,7 @@ def test_gc_for_page_a_does_not_touch_page_b(tmp_path):
 def _missing_object_space(tmp_path, fold=None):
     missing_sha = "d" * 64
     root = _objects_space(tmp_path, [_entry(sha256=missing_sha, size=9)])
-    os.unlink(root / "alpha" / "files" / "report.md")  # 对象与物化视图都不在
+    os.unlink(root / "alpha" / "__files__" / "report.md")  # 对象与物化视图都不在
     if fold is not None:
         F.write_folds(str(root), "alpha", [fold])
     return root, missing_sha
@@ -316,9 +316,9 @@ def test_integrity_missing_with_trusted_fold_is_history_only(tmp_path):
 
 def test_integrity_untrusted_fold_does_not_downgrade(tmp_path):
     root, _sha = _missing_object_space(tmp_path, _fold(drop=("d" * 64,)))
-    payload = fsfix.read_json(root, "alpha/files/folds.json")
+    payload = fsfix.read_json(root, "alpha/__files__/folds.json")
     payload["folds"][0]["objects_digest"] = "0" * 64
-    fsfix.write_json(root, "alpha/files/folds.json", payload)
+    fsfix.write_json(root, "alpha/__files__/folds.json", payload)
 
     result = B.load_space(str(root), integrity=True)
 
@@ -346,7 +346,7 @@ def test_verify_receipt_lists_fold_id_for_history_only(tmp_path):
 def test_apply_rejects_invalid_reason_without_writing(tmp_path):
     root, _sha_orphan, _sha_kept = _gc_space(tmp_path)
     plan = G.scan(str(root), "alpha")
-    folds_path = root / "alpha" / "files" / "folds.json"
+    folds_path = root / "alpha" / "__files__" / "folds.json"
     before = folds_path.read_bytes()
 
     with pytest.raises(G.PageGcError) as excinfo:
@@ -371,7 +371,7 @@ def test_write_folds_rejects_invalid_fold_without_writing(tmp_path):
         F.write_folds(str(root), "alpha", [bad])
 
     assert excinfo.value.detail_code == "invalid_folds_manifest"
-    assert not (root / "alpha" / "files" / "folds.json").exists()
+    assert not (root / "alpha" / "__files__" / "folds.json").exists()
 
 
 @pytest.mark.parametrize(
@@ -395,7 +395,7 @@ def test_write_folds_rejects_each_invalid_field(tmp_path, field, value):
     with pytest.raises(StructureError) as excinfo:
         F.write_folds(str(root), "alpha", [bad])
     assert excinfo.value.detail_code == "invalid_folds_manifest"
-    assert not (root / "alpha" / "files" / "folds.json").exists()
+    assert not (root / "alpha" / "__files__" / "folds.json").exists()
 
 
 def test_write_folds_recomputes_digest(tmp_path):

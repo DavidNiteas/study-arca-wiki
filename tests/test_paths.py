@@ -589,7 +589,7 @@ def test_slug_rejects_nonconforming(slug):
     assert _code_of(lambda: P.check_slug(slug)) in (P.E_SLUG_INVALID, P.E_PATH_INVALID)
 
 
-@pytest.mark.parametrize("slug", ["files", ".wiki"])
+@pytest.mark.parametrize("slug", ["__files__", "__cache__", "__temp__", ".wiki"])
 def test_slug_reserved_names_rejected(slug):
     assert _code_of(lambda: P.check_slug(slug)) == P.E_SLUG_INVALID
 

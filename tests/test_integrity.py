@@ -197,11 +197,11 @@ def _objects_space(tmp_path, *, with_object=True, with_view=True, storage="objec
         "size": len(fsfix.REPORT_BYTES),
         "storage": storage,
     }
-    fsfix.write_json(root, "alpha/files/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V2))
+    fsfix.write_json(root, "alpha/__files__/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V2))
     if with_object:
         fsfix.write_bytes(root, O.object_rel("alpha", fsfix.REPORT_SHA), fsfix.REPORT_BYTES)
     if not with_view:
-        os.unlink(root / "alpha" / "files" / "report.md")
+        os.unlink(root / "alpha" / "__files__" / "report.md")
     return root
 
 
@@ -234,7 +234,7 @@ def test_load_falls_back_to_materialised_view_with_notice(tmp_path):
     assert "legacy_blob_location" in _notice_codes(result)
     legacy = [item for item in result.notices if item.code == "legacy_blob_location"][0]
     assert legacy.subject == fsfix.FILE_ID
-    assert "alpha/files/report.md" in legacy.message
+    assert "alpha/__files__/report.md" in legacy.message
 
 
 def test_load_reports_missing_when_object_and_view_both_absent(tmp_path):
@@ -266,9 +266,9 @@ def test_load_reports_hash_mismatch_for_corrupt_object(tmp_path):
 def test_objects_directory_is_neither_page_nor_unregistered_file(tmp_path):
     root = _objects_space(tmp_path)
     # 制造暂存残片（会被 inventory 忽略，也不能被当未登记文件）
-    fsfix.write_bytes(root, "alpha/files/objects/.stage-abcd1234", b"half-written")
-    # 再给别的页也放一份对象区，确认扫描不看 files/
-    fsfix.write_bytes(root, "alpha/beta/files/objects/ff/ee/" + "f" * 64, b"x")
+    fsfix.write_bytes(root, "alpha/__files__/objects/.stage-abcd1234", b"half-written")
+    # 再给别的页也放一份对象区，确认扫描不看 __files__/
+    fsfix.write_bytes(root, "alpha/beta/__files__/objects/ff/ee/" + "f" * 64, b"x")
 
     result = B.load_space(str(root))
 
@@ -305,7 +305,7 @@ def test_catalog_does_not_false_mismatch_after_switch_to_objects(tmp_path):
         "size": len(fsfix.REPORT_BYTES),
         "storage": "objects",
     }
-    fsfix.write_json(root, "alpha/files/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V2))
+    fsfix.write_json(root, "alpha/__files__/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V2))
     fsfix.write_bytes(root, O.object_rel("alpha", fsfix.REPORT_SHA), fsfix.REPORT_BYTES)
 
     second = B.load_space(str(root), catalog_write=True)
@@ -347,9 +347,9 @@ def test_load_reference_only_entry_is_not_broken(tmp_path):
         "storage": "objects",
         "ref": REF,
     }
-    fsfix.write_json(root, "alpha/files/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V2))
+    fsfix.write_json(root, "alpha/__files__/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V2))
     # 本地没有任何字节：引用数据不属于本 Page
-    os.unlink(root / "alpha" / "files" / "report.md")
+    os.unlink(root / "alpha" / "__files__" / "report.md")
 
     result = B.load_space(str(root), integrity=True)
 
@@ -421,7 +421,7 @@ def _malformed_sha_space(tmp_path, storage: str):
         "size": len(fsfix.REPORT_BYTES),
         "storage": storage,
     }
-    fsfix.write_json(root, "alpha/files/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V2))
+    fsfix.write_json(root, "alpha/__files__/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V2))
     return root
 
 

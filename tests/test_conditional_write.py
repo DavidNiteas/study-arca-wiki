@@ -91,30 +91,30 @@ def test_fs_save_space_rejects_stale_expected_sha(tmp_path):
     root = tmp_path / "space"
     model = _one_page_space()
     backend.save_space(model, str(root))
-    assert (root / "index.md").read_bytes() == "正文".encode("utf-8")
+    assert (root / "__index__.md").read_bytes() == "正文".encode("utf-8")
 
     with pytest.raises(Exception) as exc:
         backend.save_space(
             model,
             str(root),
-            expected_sha256={"index.md": sha(b"stale")},
+            expected_sha256={"__index__.md": sha(b"stale")},
         )
     assert getattr(exc.value, "code", "") == "revision_conflict"
 
     # 正确的前像摘要可以覆盖（：增量写只写变了的；先制造一次外部改动）
-    (root / "index.md").write_bytes("外部改\n".encode("utf-8"))
+    (root / "__index__.md").write_bytes("外部改\n".encode("utf-8"))
     result = backend.save_space(
         model,
         str(root),
-        expected_sha256={"index.md": sha("外部改\n".encode("utf-8"))},
+        expected_sha256={"__index__.md": sha("外部改\n".encode("utf-8"))},
     )
-    assert "index.md" in result.published
-    assert (root / "index.md").read_bytes() == "正文".encode("utf-8")
+    assert "__index__.md" in result.published
+    assert (root / "__index__.md").read_bytes() == "正文".encode("utf-8")
     # 字节未变时同一调用不发布任何产物（增量写语义），但仍是一次成功提交
     again = backend.save_space(
         model,
         str(root),
-        expected_sha256={"index.md": sha("正文".encode("utf-8"))},
+        expected_sha256={"__index__.md": sha("正文".encode("utf-8"))},
     )
     assert again.published == ()
-    assert "index.md" in again.skipped
+    assert "__index__.md" in again.skipped

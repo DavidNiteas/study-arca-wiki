@@ -9,14 +9,14 @@
 ```text
 <root>/            page_root  "根"   plain  "根页正文"
 ├── .wiki/space.json / relations.json
-├── page.json, index.md
+├── __page__.json, __index__.md
 ├── alpha/          page_a   "Alpha"  plain  "A 的正文"
-│  ├── page.json, index.md
-│  ├── files/{manifest.json, report.md}
+│  ├── __page__.json, __index__.md
+│  ├── __files__/{manifest.json, report.md}
 │  └── beta/         page_b   "Beta"  plain  "B 的结论：支持"
-│    └── page.json, index.md
+│    └── __page__.json, __index__.md
 └── gamma/          page_c   "Gamma"  rich  引用 page:page_b
-  ├── page.json, index.md, content.json
+  ├── __page__.json, __index__.md, __content__.json
 ```
 
 关系：`rel_nav`（page:page_root → page:page_a，navigation_entry）
@@ -30,6 +30,7 @@ import json
 import os
 from pathlib import Path
 
+from arca_wiki.adapters.filesystem import layout as L
 from arca_wiki.core.content import ast
 
 SPACE_ID = "space_test"
@@ -162,30 +163,30 @@ def make_space(root: Path | str, *, with_files: bool = True, with_relations: boo
     base = Path(root)
     base.mkdir(parents=True, exist_ok=True)
     write_json(base, ".wiki/space.json", space_meta())
-    write_json(base, "page.json", page_meta(ROOT_ID, title="根"))
-    write_text(base, "index.md", ROOT_BODY)
+    write_json(base, L.page_meta_rel(""), page_meta(ROOT_ID, title="根"))
+    write_text(base, L.plain_body_rel(""), ROOT_BODY)
 
-    write_json(base, "alpha/page.json", page_meta(ALPHA_ID, title="Alpha", aliases=["old-alpha"]))
-    write_text(base, "alpha/index.md", ALPHA_BODY)
+    write_json(base, L.page_meta_rel("alpha"), page_meta(ALPHA_ID, title="Alpha", aliases=["old-alpha"]))
+    write_text(base, L.plain_body_rel("alpha"), ALPHA_BODY)
 
     write_json(
         base,
-        "alpha/beta/page.json",
+        L.page_meta_rel("alpha/beta"),
         page_meta(BETA_ID, title="Beta", order="000010"),
     )
-    write_text(base, "alpha/beta/index.md", BETA_BODY)
+    write_text(base, L.plain_body_rel("alpha/beta"), BETA_BODY)
 
     write_json(
         base,
-        "gamma/page.json",
+        L.page_meta_rel("gamma"),
         page_meta(GAMMA_ID, title="Gamma", order="000020", profile="rich-block/v1"),
     )
-    write_json(base, "gamma/content.json", rich_document())
-    write_text(base, "gamma/index.md", "见 [B](page:page_b) 的结论。\n")
+    write_json(base, L.rich_body_rel("gamma"), rich_document())
+    write_text(base, L.plain_body_rel("gamma"), "见 [B](page:page_b) 的结论。\n")
 
     if with_files:
-        write_json(base, "alpha/files/manifest.json", manifest())
-        write_bytes(base, "alpha/files/report.md", REPORT_BYTES)
+        write_json(base, L.manifest_rel("alpha"), manifest())
+        write_bytes(base, L.space_relative_file_path("alpha", "report.md"), REPORT_BYTES)
 
     if with_relations:
         write_json(

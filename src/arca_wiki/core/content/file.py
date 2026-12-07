@@ -30,8 +30,8 @@ FILE_SCHEMA = "wiki-file/v1"
 #: 未声明类型的默认 MIME（契约 §3）
 DEFAULT_MEDIA_TYPE = "application/octet-stream"
 
-#: File 字节的存放域（version-chain M1）：`text` = 页面 files/<path>；
-#: `objects` = Page 自持对象区 `files/objects/ab/cd/<sha256>`（物化视图仍可存在）。
+#: File 字节的存放域（version-chain M1）：`text` = 页面 __files__/<path>；
+#: `objects` = Page 自持对象区 `__files__/objects/ab/cd/<sha256>`（物化视图仍可存在）。
 STORAGE_TEXT = "text"
 STORAGE_OBJECTS = "objects"
 STORAGE_KINDS = frozenset({STORAGE_TEXT, STORAGE_OBJECTS})
@@ -56,7 +56,7 @@ class FileRecord:
     仅为**布局占位**（无消费方——读/写都会先看 ref 并跳过本地字节）。M3 的
     `--deepcopy` 把上游字节纳入本 Page 时才写 `storage=objects`。
 
-    `path` 是 manifest 逻辑名（相对 `files/`）。`storage=objects` 条目**没有物化视图**，
+    `path` 是 manifest 逻辑名（相对 `__files__/`）。`storage=objects` 条目**没有物化视图**，
     靠它保住 manifest `path` 的读写往返；`None` 时由 locations/显示名派生。
     """
 
@@ -78,7 +78,7 @@ class FileRecord:
     #: 上游引用坐标（version-chain M1-D）：非 None 表示 fork 得来的节点，字节**不属于**
     #: 本 Page，只登记 `{project,page,sha256,commit}`；回存时原样写回 manifest。
     ref: Mapping[str, str] | None = None
-    #: manifest 里的逻辑相对名（相对 `files/`）。None = 由 `locations`/显示名派生。
+    #: manifest 里的逻辑相对名（相对 `__files__/`）。None = 由 `locations`/显示名派生。
     #: 对象条目不再有物化视图，靠它保住 manifest `path` 的往返保真。
     path: str | None = None
 
@@ -257,7 +257,7 @@ def validate_file(record: FileRecord) -> list[Violation]:
             found.append(
                 _violation(
                     "invalid_path",
-                    f"path 必须是相对 files/ 的路径（不含 '..'/绝对路径/盘符）：{record.path!r}",
+                    f"path 必须是相对 __files__/ 的路径（不含 '..'/绝对路径/盘符）：{record.path!r}",
                     object_id,
                 )
             )

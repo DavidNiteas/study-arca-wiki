@@ -6,8 +6,8 @@
 |---|---|---|
 | 1 页面目录改名/移位，PageId 不变 | 接纳为同页新位置；order 冲突报冲突；不按名字选赢家 | `test_scene1_*` |
 | 2 整目录复制同 ID | 拒绝形成有效快照；列出重复位置 | `test_scene2_*` |
-| 3 Plain 页 index.md 改写 | 重新解析；声明外语法报告不丢弃 | `test_scene3_*` |
-| 4 Rich 页仅改 index.md | 原 AST 不变 + 报告；不自动覆盖人工稿 | `test_scene4_*` |
+| 3 Plain 页 __index__.md 改写 | 重新解析；声明外语法报告不丢弃 | `test_scene3_*` |
+| 4 Rich 页仅改 __index__.md | 原 AST 不变 + 报告；不自动覆盖人工稿 | `test_scene4_*` |
 | 5 文件改名/替换但 manifest 未改 | 报告未登记/缺字节/哈希不符；不推断 FileId | `test_scene5_*` |
 | 6 页面/文件消失 | 报告缺失 + 列出入向引用；不传播删除 | `test_scene6_*` |
 """
@@ -81,7 +81,7 @@ def test_scene1_order_conflict_after_move_is_reported_not_resolved(tmp_path):
 
     root = _space(tmp_path)
     payload = fsfix.page_meta(fsfix.BETA_ID, title="Beta", order="000020")  # 与 gamma 撞
-    fsfix.write_json(root, "alpha/beta/page.json", payload)
+    fsfix.write_json(root, "alpha/beta/__page__.json", payload)
     shutil.move(str(root / "alpha" / "beta"), str(root / "beta"))
 
     result = _load(root)
@@ -97,13 +97,13 @@ def test_scene1_broken_relative_link_kept_and_reported(tmp_path):
     """移动后旧相对链接断裂：保留未解析项，不声称「移动无损」。"""
 
     root = _space(tmp_path)
-    fsfix.write_text(root, "alpha/index.md", "见 [B](beta/index.md)\n")
+    fsfix.write_text(root, "alpha/__index__.md", "见 [B](beta/__index__.md)\n")
     shutil.move(str(root / "alpha" / "beta"), str(root / "beta"))
 
     result = _load(root)
 
     assert "unresolved_local_link" in _codes(result.notices)
-    assert result.model.pages[fsfix.ALPHA_ID].content == "见 [B](beta/index.md)\n"
+    assert result.model.pages[fsfix.ALPHA_ID].content == "见 [B](beta/__index__.md)\n"
 
 
 def test_scene1_without_baseline_reports_only_current_state(tmp_path):
@@ -117,7 +117,7 @@ def test_scene1_without_baseline_reports_only_current_state(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 现场 2：整目录复制，两处 page.json 带同一 ID
+# 现场 2：整目录复制，两处 __page__.json 带同一 ID
 # ---------------------------------------------------------------------------
 
 
@@ -173,14 +173,14 @@ def test_scene2_after_removing_copy_load_is_usable_again(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 现场 3：Plain 页 index.md 改写
+# 现场 3：Plain 页 __index__.md 改写
 # ---------------------------------------------------------------------------
 
 
 def test_scene3_plain_rewrite_is_reread(tmp_path):
     root = _space(tmp_path)
     before = _load(root)
-    fsfix.write_text(root, "alpha/index.md", "改写后的正文\n")
+    fsfix.write_text(root, "alpha/__index__.md", "改写后的正文\n")
 
     after = _load(root)
 
@@ -191,7 +191,7 @@ def test_scene3_plain_rewrite_is_reread(tmp_path):
 def test_scene3_out_of_subset_syntax_reported_not_dropped(tmp_path):
     root = _space(tmp_path)
     source = "前言\n\n<div>raw html</div>\n\n$x^2$\n"
-    fsfix.write_text(root, "alpha/index.md", source)
+    fsfix.write_text(root, "alpha/__index__.md", source)
 
     result = _load(root)
     degraded = _notice(result, "degraded_syntax")
@@ -205,20 +205,20 @@ def test_scene3_plain_rewrite_does_not_touch_disk(tmp_path):
     """扫描默认只读：读完不能悄悄「规范化」用户的文件。"""
 
     root = _space(tmp_path)
-    fsfix.write_bytes(root, "alpha/index.md", b"A\r\nB\r\n")
+    fsfix.write_bytes(root, "alpha/__index__.md", b"A\r\nB\r\n")
     _load(root)
-    assert fsfix.read_bytes(root, "alpha/index.md") == b"A\r\nB\r\n"
+    assert fsfix.read_bytes(root, "alpha/__index__.md") == b"A\r\nB\r\n"
 
 
 # ---------------------------------------------------------------------------
-# 现场 4：Rich 页仅改 index.md（投影偏离）
+# 现场 4：Rich 页仅改 __index__.md（投影偏离）
 # ---------------------------------------------------------------------------
 
 
 def test_scene4_projection_drift_reported_and_ast_unchanged(tmp_path):
     root = _space(tmp_path)
     before = _load(root)
-    fsfix.write_text(root, "gamma/index.md", "人工稿：另一个版本\n")
+    fsfix.write_text(root, "gamma/__index__.md", "人工稿：另一个版本\n")
 
     after = _load(root)
 
@@ -230,17 +230,17 @@ def test_scene4_projection_drift_reported_and_ast_unchanged(tmp_path):
 
 def test_scene4_manual_draft_is_not_overwritten(tmp_path):
     root = _space(tmp_path)
-    fsfix.write_text(root, "gamma/index.md", "人工稿：另一个版本\n")
+    fsfix.write_text(root, "gamma/__index__.md", "人工稿：另一个版本\n")
     _load(root)
-    assert fsfix.read_text(root, "gamma/index.md") == "人工稿：另一个版本\n"
+    assert fsfix.read_text(root, "gamma/__index__.md") == "人工稿：另一个版本\n"
 
 
 def test_scene4_drift_disappears_when_projection_matches(tmp_path):
     root = _space(tmp_path)
-    fsfix.write_text(root, "gamma/index.md", "人工稿\n")
+    fsfix.write_text(root, "gamma/__index__.md", "人工稿\n")
     assert "projection_drift" in _codes(_load(root).notices)
     expected = ast.to_markdown(ast.document_from_dict(fsfix.rich_document())).text
-    fsfix.write_text(root, "gamma/index.md", expected + "\n")
+    fsfix.write_text(root, "gamma/__index__.md", expected + "\n")
     assert "projection_drift" not in _codes(_load(root).notices)
 
 
@@ -251,7 +251,7 @@ def test_scene4_drift_disappears_when_projection_matches(tmp_path):
 
 def test_scene5_renamed_file_reports_unregistered_and_missing(tmp_path):
     root = _space(tmp_path)
-    os.rename(root / "alpha/files/report.md", root / "alpha/files/report2.md")
+    os.rename(root / "alpha/__files__/report.md", root / "alpha/__files__/report2.md")
 
     result = _load(root)
 
@@ -260,12 +260,12 @@ def test_scene5_renamed_file_reports_unregistered_and_missing(tmp_path):
     assert not result.usable
     # 不按同名/大小推断 FileId：没有把 report2.md 认成 file_report
     assert result.model.files[fsfix.FILE_ID].sha256 == fsfix.REPORT_SHA
-    assert result.file_paths[fsfix.FILE_ID] == "alpha/files/report.md"
+    assert result.file_paths[fsfix.FILE_ID] == "alpha/__files__/report.md"
 
 
 def test_scene5_replaced_bytes_same_size_reports_hash_mismatch(tmp_path):
     root = _space(tmp_path)
-    fsfix.write_bytes(root, "alpha/files/report.md", b"X" * len(fsfix.REPORT_BYTES))
+    fsfix.write_bytes(root, "alpha/__files__/report.md", b"X" * len(fsfix.REPORT_BYTES))
 
     result = _load(root)
     mismatch = [v for v in result.violations if v.code == "file_hash_mismatch"]
@@ -278,7 +278,7 @@ def test_scene5_replaced_bytes_same_size_reports_hash_mismatch(tmp_path):
 
 def test_scene5_replaced_bytes_different_size_also_detected(tmp_path):
     root = _space(tmp_path)
-    fsfix.write_bytes(root, "alpha/files/report.md", b"short")
+    fsfix.write_bytes(root, "alpha/__files__/report.md", b"short")
 
     result = _load(root)
     assert "file_hash_mismatch" in _codes(result.violations)
@@ -287,7 +287,7 @@ def test_scene5_replaced_bytes_different_size_also_detected(tmp_path):
 
 def test_scene5_missing_bytes_reported_not_inferred(tmp_path):
     root = _space(tmp_path)
-    os.unlink(root / "alpha/files/report.md")
+    os.unlink(root / "alpha/__files__/report.md")
 
     result = _load(root)
     assert "file_missing" in _codes(result.violations)
@@ -322,13 +322,13 @@ def test_scene6_missing_page_does_not_propagate_deletion(tmp_path):
     # 其它页原样还在；模型里没有「删除指令」这种东西
     assert result.model.pages[fsfix.ALPHA_ID].content == fsfix.ALPHA_BODY
     assert result.model.pages[fsfix.GAMMA_ID].parent_id == fsfix.ROOT_ID
-    assert fsfix.read_text(root, "alpha/index.md") == fsfix.ALPHA_BODY
+    assert fsfix.read_text(root, "alpha/__index__.md") == fsfix.ALPHA_BODY
 
 
 def test_scene6_missing_file_reported_with_inbound_references(tmp_path):
     root = _space(tmp_path)
     baseline = B.Baseline.of(_load(root))
-    os.unlink(root / "alpha/files/report.md")
+    os.unlink(root / "alpha/__files__/report.md")
 
     result = _load(root, baseline=baseline)
     missing = [item for item in result.violations if item.code == "file_missing"]

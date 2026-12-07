@@ -107,12 +107,12 @@ def test_external_change_during_window_degrades_to_mixed(tmp_path):
     root = _space(tmp_path)
     tracker = _tracker(root, trusted=True)
     window = tracker.begin_read()
-    fsfix.write_text(root, "alpha/index.md", "外部写入\n")
+    fsfix.write_text(root, "alpha/__index__.md", "外部写入\n")
     outcome = tracker.end_read(window)
 
     assert outcome.level == C.LEVEL_MIXED
     assert "改动" in outcome.reason
-    assert any("alpha/index.md" in item for item in outcome.changed)
+    assert any("alpha/__index__.md" in item for item in outcome.changed)
 
 
 def test_managed_write_during_window_degrades_to_mixed(tmp_path):
@@ -134,7 +134,7 @@ def test_mtime_only_change_is_detected(tmp_path):
     root = _space(tmp_path)
     tracker = _tracker(root, trusted=True)
     window = tracker.begin_read()
-    target = root / "alpha" / "index.md"
+    target = root / "alpha" / "__index__.md"
     data = target.read_bytes()
     target.write_bytes(data)  # 同字节重写 → mtime 变
     outcome = tracker.end_read(window)
@@ -147,7 +147,7 @@ def test_observed_since_requires_every_window_observed(tmp_path):
     tracker.end_read(tracker.begin_read())
     assert tracker.observed_since(0) is True
     window = tracker.begin_read()
-    fsfix.write_text(root, "alpha/index.md", "改了\n")  # 落在窗口内
+    fsfix.write_text(root, "alpha/__index__.md", "改了\n")  # 落在窗口内
     tracker.end_read(window)
     assert tracker.observed_since(0) is False
     assert tracker.observed_since(1) is False
