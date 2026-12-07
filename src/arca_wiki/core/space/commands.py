@@ -118,6 +118,12 @@ class PutFile:
     #: 存放域（`text` / `objects`）。None = 沿用既有记录的 storage（新记录为 `text`）。
     #: M2 的附件闸门据此把 blob 直接落到 Page 自持对象区。
     storage: str | None = None
+    #: 上游引用坐标（version-chain M1-D/M3-B）：非 None 表示条目字节不属于本 Page，
+    #: 只登记 `{project,page,sha256,commit}`；None = 沿用既有记录的 ref（新记录无 ref）。
+    ref: Mapping[str, str] | None = None
+    #: 显式清空既有 ref（与 `ref=None` 区分：后者是「沿用」）。M3-B 的 `--deepcopy`
+    #: 把上游 ref 升级为自有副本时必须置 True，否则记录仍带 ref、字节不会被写入。
+    clear_ref: bool = False
 
 
 @dataclass(frozen=True)
@@ -664,6 +670,16 @@ def apply_command(
             projected=existing.projected if existing else False,
             # 存放域：显式声明优先（附件闸门 blob→objects）；缺省沿用既有/新记录 text
             storage=storage,
+            # 上游引用坐标：显式给出优先；`clear_ref` 显式清空；缺省沿用既有记录
+            ref=(
+                command.ref
+                if command.ref is not None
+                else (
+                    None
+                    if command.clear_ref
+                    else (existing.ref if existing is not None else None)
+                )
+            ),
             # 逻辑名沿用既有记录（对象条目无物化视图，必须靠它保住 manifest path）
             path=existing.path if existing is not None else None,
         )

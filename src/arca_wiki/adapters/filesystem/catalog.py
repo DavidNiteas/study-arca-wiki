@@ -61,6 +61,12 @@ class CatalogEntry:
         }
 
 
+def _entry_facts(entry: CatalogEntry) -> tuple[Any, ...]:
+    """语义事实（排除 `verified_at` 时间戳）。"""
+
+    return (entry.path, entry.size, entry.mtime_ns, entry.sha256)
+
+
 @dataclass
 class Catalog:
     """一份目录缓存。`status` 如实描述来源：absent / ok / unusable（损坏后退化）。"""
@@ -91,7 +97,12 @@ class Catalog:
         *,
         verified_at: str | None = None,
     ) -> bool:
-        """记一条观察事实；返回是否改变了目录内容（用于决定是否写回）。"""
+        """记一条观察事实；返回是否改变了目录内容（用于决定是否写回）。
+
+        语义比较**排除 `verified_at`**：它是「这个 sha 是什么时候算出来的」，
+        不是内容事实。no-op save 跨 UTC 秒边界时，只有时间戳变化不得把目录判脏
+        （否则只读扫描会偶发重写、造成 flake）。
+        """
 
         entry = CatalogEntry(
             path=relative,
@@ -101,7 +112,7 @@ class Catalog:
             verified_at=verified_at or _now(),
         )
         current = self.entries.get(relative)
-        if current == entry:
+        if current is not None and _entry_facts(current) == _entry_facts(entry):
             return False
         self.entries[relative] = entry
         self.dirty = True

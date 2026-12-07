@@ -299,13 +299,41 @@ def write_entries(root: str, *, space_id: str, entries: Iterable[BaselineEntry])
     return _write(root, space_id, stamped, now)
 
 
+def _semantic_payload(raw: bytes) -> Any:
+    """解析基线并剔除时间戳字段（`endorsed_at`）；不可解析返回哨兵。"""
+
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return _UNPARSABLE
+    if not isinstance(data, dict):
+        return _UNPARSABLE
+    data.pop("endorsed_at", None)
+    entries = data.get("entries")
+    if isinstance(entries, list):
+        for entry in entries:
+            if isinstance(entry, dict):
+                entry.pop("endorsed_at", None)
+    return data
+
+
+_UNPARSABLE = object()
+
+
+def _same_semantics(left: bytes, right: bytes) -> bool:
+    left_value = _semantic_payload(left)
+    if left_value is _UNPARSABLE:
+        return left == right
+    return left_value == _semantic_payload(right)
+
+
 def _write(root: str, space_id: str, entries: list[BaselineEntry], endorsed_at: str) -> str:
     payload = _to_bytes(space_id, entries, endorsed_at)
     try:
         existing = fsops.read_guarded(root, BASELINE_REL).data
     except fsops.PathGuardError:
         existing = None
-    if existing == payload:
+    if existing is not None and _same_semantics(existing, payload):
         return "unchanged"
     try:
         fsops.write_guarded(root, BASELINE_REL, payload)
