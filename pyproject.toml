@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "study-arca-wiki"
-version = "1.2.0"
+version = "1.3.0"
 description = "Study Arca wiki substrate: Space/Page/File semantics with Page-owned object storage, manifest v2, folds and integrity"
 readme = "README.md"
 license = { text = "MIT" }
