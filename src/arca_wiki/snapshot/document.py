@@ -12,14 +12,12 @@ SpaceModel ──语义投影──▶ wiki-snapshot/v2（semantics）
              ▼
         arca-wiki/snapshot/v1 信封 {schema, space_id, created_at, parent, trigger,
                       semantics, semantic_hash}
-             ▼ （CAS.put(semantic_bytes(信封))）
-        recovery_payload = {snapshot_document: <信封摘要>, objects: [<blob 摘要>…]}
+             ▼ （由调用方负责持久化：写到项目文件/对象区或外部存储）
+        恢复信息 = {snapshot_document: <信封摘要>, objects: [<blob 摘要>…]}
 ```
 
-**信封里没有 `recovery_payload` 字段**：快照载荷 `snapshot_document`
-= 「信封在 CAS 里的摘要」，把该摘要写回信封内部就是自指（先算摘要才能写字段，写字段又改变
-摘要）。所以：落盘字节 = 纯信封；`RecoveryPayload` 形状由 `SnapshotDocument.payload` 给出，
-摘要恒等于**读到字节**的哈希，可复核。`SnapshotDocument.as_view()` 给带便利字段的视图。
+**本模块只做纯语义投影与摘要**：落盘字节 = 信封；摘要恒等于**实际写入字节**的哈希，
+可复核。`SnapshotDocument.as_view()` 给带便利字段的视图；持久化方式由调用方决定。
 
 **`order` 与语义哈希**（契约 §7 末段「规范化语义哈希应使用同级的相对次序；原排序键另作
 诊断」）：文档的 page 条目按契约 §1 保存**字面 `order`**（诊断用）；`project_semantics`
@@ -916,14 +914,14 @@ def objects_of(semantics: Mapping[str, Any]) -> tuple[str, ...]:
 
 @dataclass(frozen=True)
 class SnapshotDocument:
-    """一次快照的产物（信封 + 摘要 + 可入账本的恢复载荷）。
+    """一次快照的产物（信封 + 摘要 + 可交给调用方持久化的恢复信息）。
 
   - `document`：**落盘字节**的等价映射（`ENVELOPE_KEYS`，无 `recovery_payload`）；
   - `document_bytes` / `document_digest`：`semantic_bytes(document)` 及其 SHA-256；
   - `semantic_hash`：语义投影的 `tree_hash`（与文档自身摘要**分开**，01 §2.5）；
   - `objects`：blob 摘要清单（保序去重）；
-  - `payload`：快照载荷 `{snapshot_document, objects}`，可直接喂
-   `ledger.append_snapshot(..., recovery_payload=RecoveryPayload(**payload))`。
+  - `payload`：恢复信息 `{snapshot_document, objects}`；**本库不写任何存储**，
+    由调用方决定持久化位置。
   """
 
     document: Mapping[str, Any]
