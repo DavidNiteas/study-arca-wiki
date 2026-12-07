@@ -749,6 +749,26 @@ def test_d4_manual_archive_is_not_scanned_and_survives_prune(tmp_path):
     assert isinstance(reloaded.model.pages[fsfix.GAMMA_ID].content, ast.Document)
 
 
+def test_cache_and_temp_dirs_are_not_scanned_or_pruned(tmp_path):
+    """`__cache__/`、`__temp__/` 在页面根：不增页、不报未登记、不被 prune 删。"""
+
+    root = _space(tmp_path)
+    fsfix.write_text(root, "gamma/__cache__/cache.bin", "cache")
+    fsfix.write_text(root, "gamma/__temp__/temp.bin", "temp")
+
+    before = B.load_space(str(root))
+    after = B.load_space(str(root))
+    assert set(after.model.pages) == set(before.model.pages)
+    codes = {item.code for item in list(after.notices) + list(after.violations)}
+    assert "page_dir_unexpected_entry" not in codes
+    assert "file_unregistered" not in codes
+    assert after.usable
+
+    B.save_space(after.model, str(root), page_paths=after.page_paths, prune=True)
+    assert (root / "gamma" / "__cache__" / "cache.bin").is_file()
+    assert (root / "gamma" / "__temp__" / "temp.bin").is_file()
+
+
 def test_d3_blob_hash_mismatch_rejected_before_any_write(tmp_path):
     root = _space(tmp_path)
     result = B.load_space(str(root))

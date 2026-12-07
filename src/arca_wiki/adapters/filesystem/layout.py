@@ -72,6 +72,12 @@ PLAIN_BODY_NAME = "index.md"
 RICH_BODY_NAME = "content.json"
 FILES_DIR = "files"
 FILES_MANIFEST_NAME = "manifest.json"
+#: 业务缓存目录（页面根，与 `files/` 并列；不进 git / manifest / 完整性判定）。
+CACHE_DIR = "__cache__"
+#: 临时目录（页面根，与 `files/` 并列；gitignored，按时间过期自动清理）。
+TEMP_DIR = "__temp__"
+#: 页面扫描显式跳过的非 Page 附属目录（附属区不参与 Page 树）。
+NON_PAGE_DIRS = frozenset({FILES_DIR, CACHE_DIR, TEMP_DIR})
 #: 折叠锚点（version-chain M1-D）：`<page>/files/folds.json`，进 git（文本域）
 FOLDS_NAME = "folds.json"
 
@@ -102,7 +108,15 @@ ALIASES_SCHEMA = "wiki-aliases/v1"
 
 #: 页面目录里允许出现的固定条目（其余名字要报告）
 KNOWN_PAGE_ENTRIES: frozenset[str] = frozenset(
-    {PAGE_META_NAME, PLAIN_BODY_NAME, RICH_BODY_NAME, FILES_DIR, MANUAL_ARCHIVE_NAME}
+    {
+        PAGE_META_NAME,
+        PLAIN_BODY_NAME,
+        RICH_BODY_NAME,
+        FILES_DIR,
+        CACHE_DIR,
+        TEMP_DIR,
+        MANUAL_ARCHIVE_NAME,
+    }
 )
 
 #: 默认正文 Profile（`space.json` 的 `default_content_profile` 缺省值）
@@ -422,6 +436,18 @@ def rich_body_rel(page_rel: str) -> str:
 
 def files_dir_rel(page_rel: str) -> str:
     return fsops.join_relative(page_rel, FILES_DIR)
+
+
+def cache_dir_rel(page_rel: str) -> str:
+    """业务缓存的相对路径：`<page>/__cache__`（gitignored，不进 manifest）。"""
+
+    return fsops.join_relative(page_rel, CACHE_DIR)
+
+
+def temp_dir_rel(page_rel: str) -> str:
+    """临时区的相对路径：`<page>/__temp__`（gitignored，自动过期）。"""
+
+    return fsops.join_relative(page_rel, TEMP_DIR)
 
 
 def objects_dir_rel(page_rel: str) -> str:
@@ -1166,7 +1192,7 @@ def resolve_link(
 
 
 def scan_page_dirs(root: str) -> ScanResult:
-    """自顶向下扫页面目录；不进 `files/`、`.wiki/`，不展开重解析点。"""
+    """自顶向下扫页面目录；不进 `files/`、`__cache__/`、`__temp__/`、`.wiki/`，不展开重解析点。"""
 
     result = ScanResult()
     base = fsops.strip_long_prefix(root)
@@ -1213,8 +1239,8 @@ def scan_page_dirs(root: str) -> ScanResult:
             child_relative = fsops.join_relative(relative, entry.name)
             if entry.name.startswith("."):
                 continue  # .wiki / .stage-* / .DS_Store 等控制与临时条目
-            if entry.name == FILES_DIR:
-                continue  # files/ 是附属文件区，绝不当作 Page
+            if entry.name in NON_PAGE_DIRS:
+                continue  # files/ __cache__/ __temp__/ 是附属区，绝不当作 Page
             if entry.is_dir(follow_symlinks=False):
                 tag = fsops.reparse_tag(entry.path)
                 if tag:

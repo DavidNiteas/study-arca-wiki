@@ -415,6 +415,22 @@ def test_scan_lists_page_dirs_and_skips_files_and_wiki(tmp_path):
     assert all("files" not in item.relative for item in scan.page_dirs)
 
 
+def test_scan_skips_cache_and_temp_dirs(tmp_path):
+    """`__cache__/`、`__temp__/` 是页面根附属区：不是 Page、不报未登记条目。"""
+
+    root = _space(tmp_path)
+    fsfix.write_text(root, "__cache__/root-cache.txt", "c")
+    fsfix.write_text(root, "__temp__/root-temp.txt", "t")
+    fsfix.write_text(root, "alpha/__cache__/x.txt", "c")
+    fsfix.write_text(root, "alpha/__temp__/y.txt", "t")
+
+    scan = L.scan_page_dirs(str(root))
+    relatives = [item.relative for item in scan.page_dirs]
+    assert relatives == ["", "alpha", "alpha/beta", "gamma"]
+    assert all("__cache__" not in item and "__temp__" not in item for item in relatives)
+    assert "page_dir_unexpected_entry" not in {item.code for item in scan.notices}
+
+
 def test_scan_derives_parent_from_physical_position(tmp_path):
     root = _space(tmp_path)
     scan = L.scan_page_dirs(str(root))
