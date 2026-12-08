@@ -454,6 +454,10 @@ def test_is_lfs_pointer_rejects_real_and_mid_content():
     assert O.is_lfs_pointer(
         b"version https://git-lfs.github.com/spec/v1\n" + padding + b"\noid sha256:" + b"a" * 64
     ) is False
+    # oid 尾边界：65 位及更长 hex 不是合法 oid（不能只看前 64 位）
+    assert O.is_lfs_pointer(
+        b"version https://git-lfs.github.com/spec/v1\noid sha256:" + b"a" * 65 + b"\n"
+    ) is False
 
 
 def _write_pointer(root, sha=PAYLOAD_SHA):

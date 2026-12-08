@@ -57,8 +57,9 @@ REASON_NOT_FETCHED = "not_fetched"
 LFS_POINTER_PREFIX = b"version https://git-lfs.github.com/spec/v1"
 #: 指针判读窗口（规范指针 ≤ 1 KiB；`oid` 行必须落在此窗口内）
 LFS_POINTER_PROBE_BYTES = 1024
-#: 指针的 oid 行：`oid sha256:<64 位小写 hex>`（只在判读窗口内找）
-_LFS_OID_RE = re.compile(rb"oid sha256:[0-9a-f]{64}")
+#: 指针的 oid 行：`oid sha256:<64 位小写 hex>`（只在判读窗口内找）。
+#: 尾边界 `(?![0-9a-f])`：65 位及更长的 hex 串不是合法 oid（否则前半截会误判成指针）。
+_LFS_OID_RE = re.compile(rb"oid sha256:[0-9a-f]{64}(?![0-9a-f])")
 
 #: 流式读写块大小（1 MiB，与 fsops.read_guarded 同口径）
 DEFAULT_CHUNK = 1 << 20
