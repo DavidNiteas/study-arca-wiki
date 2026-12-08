@@ -148,7 +148,7 @@ class LoadResult:
     #: 1.0.1：页面正文基线比对口径（`status` = ok/absent/unusable + checked/drifted/
     #: unendorsed/stale）。基线是**期望声明**（只由 save_space 背书），不是观测缓存。
     page_verify: dict[str, Any] | None = None
-    #: 1.3.0（M1-B）：完整性判定（`complete/history-only/broken` 按页汇总 +
+    #: 1.3.0（M1-B）：完整性判定（`complete/history-only/not_fetched/broken` 按页汇总 +
     #: 不完整明细 + reference_only 单列）。只在 `load_space(integrity=True)` 时产出；
     #: 其余读取路径保持 `None`（不额外读字节）。
     integrity: dict[str, Any] | None = None

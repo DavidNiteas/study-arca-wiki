@@ -409,3 +409,101 @@ def test_measure_reports_actual_sha_for_corrupt_object(tmp_path):
     assert present is True
     assert actual == hashlib.sha256(b"tampered").hexdigest()
     assert size == len(b"tampered")
+
+
+# ---------------------------------------------------------------------------
+# LFS 指针（blob-transport B1）：未拉取不是损坏
+# ---------------------------------------------------------------------------
+
+
+def _lfs_pointer(sha: str = "a" * 64, size: int = 123, *, newline: bytes = b"\n") -> bytes:
+    return (
+        b"version https://git-lfs.github.com/spec/v1" + newline
+        + b"oid sha256:" + sha.encode("ascii") + newline
+        + b"size " + str(size).encode("ascii") + newline
+    )
+
+
+def test_is_lfs_pointer_accepts_prefix_crlf_and_whitespace():
+    assert O.is_lfs_pointer(_lfs_pointer()) is True
+    assert O.is_lfs_pointer(_lfs_pointer(newline=b"\r\n")) is True
+    assert O.is_lfs_pointer(b"  \r\n" + _lfs_pointer()) is True
+    assert O.is_lfs_pointer(b"\xef\xbb\xbf" + _lfs_pointer()) is True
+
+
+def test_is_lfs_pointer_rejects_real_and_mid_content():
+    assert O.is_lfs_pointer(PAYLOAD) is False
+    assert O.is_lfs_pointer(b"") is False
+    assert O.is_lfs_pointer(b"x version https://git-lfs.github.com/spec/v1\n") is False
+    # 前缀不是完整首行（只近似）也不算
+    assert O.is_lfs_pointer(b"version https://git-lfs.github.com/spec/v2\noid sha256:") is False
+    # 只有 version 行、没有 oid → 不算指针（收严后的矩阵）
+    assert O.is_lfs_pointer(
+        b"version https://git-lfs.github.com/spec/v1\n"
+    ) is False
+    assert O.is_lfs_pointer(
+        b"version https://git-lfs.github.com/spec/v1\noid sha256:" + b"a" * 63 + b"\n"
+    ) is False
+    # 真实字节恰以 version 开头但没有 oid → 不算指针
+    assert O.is_lfs_pointer(
+        b"version https://git-lfs.github.com/spec/v1 is just a line in my notes\n"
+        b"no oid here\n"
+    ) is False
+    # oid 落在 1024 字节窗口之外 → 不算指针
+    padding = b"x" * (O.LFS_POINTER_PROBE_BYTES + 64)
+    assert O.is_lfs_pointer(
+        b"version https://git-lfs.github.com/spec/v1\n" + padding + b"\noid sha256:" + b"a" * 64
+    ) is False
+
+
+def _write_pointer(root, sha=PAYLOAD_SHA):
+    target = _object_path(root, "alpha", sha)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(_lfs_pointer(sha))
+
+
+def test_pointer_get_and_measure_raise_not_fetched(tmp_path):
+    root = _space(tmp_path)
+    _write_pointer(root)
+
+    with pytest.raises(fsops.PathGuardError) as get_exc:
+        O.get(root, "alpha", PAYLOAD_SHA)
+    assert get_exc.value.code == O.E_OBJECT_NOT_FETCHED
+
+    with pytest.raises(fsops.PathGuardError) as measure_exc:
+        O.measure(root, "alpha", PAYLOAD_SHA)
+    assert measure_exc.value.code == O.E_OBJECT_NOT_FETCHED
+
+    # 判读窗口与 chunk 无关：小 chunk 也能识别指针
+    with pytest.raises(fsops.PathGuardError) as small_chunk:
+        O.measure(root, "alpha", PAYLOAD_SHA, chunk=8)
+    assert small_chunk.value.code == O.E_OBJECT_NOT_FETCHED
+
+
+def test_pointer_verify_and_probe_report_not_fetched_not_corrupt(tmp_path):
+    root = _space(tmp_path)
+    _write_pointer(root)
+
+    verified = O.verify(root, "alpha", PAYLOAD_SHA)
+    assert (verified.present, verified.ok, verified.reason) == (
+        False,
+        False,
+        O.REASON_NOT_FETCHED,
+    )
+
+    probed = O.probe(root, "alpha", PAYLOAD_SHA)
+    assert (probed.present, probed.ok, probed.reason) == (
+        False,
+        False,
+        O.REASON_NOT_FETCHED,
+    )
+
+
+def test_pointer_can_be_healed_by_overwrite_put(tmp_path):
+    root = _space(tmp_path)
+    _write_pointer(root)
+    # 幂等快路径会看到「文件在位」而不重写；显式 overwrite 才落地真实字节
+    healed = O.put(root, "alpha", PAYLOAD, sha256=PAYLOAD_SHA, overwrite=True)
+    assert healed.published is True
+    assert O.get(root, "alpha", PAYLOAD_SHA) == PAYLOAD
+    assert O.verify(root, "alpha", PAYLOAD_SHA).ok is True

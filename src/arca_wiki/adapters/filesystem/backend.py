@@ -318,7 +318,7 @@ def load_space(
         声明**（只由 `save_space` 背书），本函数**永远不写它**——读路径不能把自己的观测
         升格成预期，否则「读一次就把篡改吸收掉」。`deep` 不改变本项结论（正文本来就全读）。
 
-        `integrity`：额外产出完整性判定（`complete/history-only/broken` 按页汇总 +
+        `integrity`：额外产出完整性判定（`complete/history-only/not_fetched/broken` 按页汇总 +
         不完整明细），进 `LoadResult.integrity`。复用逐文件校验已经拿到的字节观测
         （不重复读；`verify_files=False` 时不产出）。`aw verify` 用它做回执。
 
@@ -824,8 +824,9 @@ def _integrity_report(
     """把「逐条字节观测」按 Page 汇总成完整性回执（`aw verify` 的 `integrity` 段落）。
 
     复用 `_build_file_records` 已经拿到的观测（`outcomes`：file_id → ProbeOutcome），
-    **不重复读字节**。`reference-only` 单列，不计入 broken；summary 只看
-    `complete / history-only / broken` 三类。
+    **不重复读字节**。`reference-only` 单列，不计入 broken；summary 看
+    `complete / history-only / not_fetched / broken` 四类（`not_fetched` = 未拉取的 LFS 指针，
+    可恢复，不是损坏）。
 
     返回 `(payload, violations)`：`folds.json` 非法时该页判 broken 并追加 error 级诊断
     （fail-closed，不静默）。`history_only` 明细带 `fold_id`，说明因哪个锚点降级。
@@ -836,6 +837,7 @@ def _integrity_report(
     tally = {
         integrity_mod.COMPLETE: 0,
         integrity_mod.HISTORY_ONLY: 0,
+        integrity_mod.NOT_FETCHED: 0,
         integrity_mod.BROKEN: 0,
     }
     reference_only = 0
@@ -855,6 +857,7 @@ def _integrity_report(
                     "counts": {"entries": 0, **integrity_mod.empty_counts()},
                     "incomplete": [],
                     "history_only": [],
+                    "not_fetched": [],
                 }
             )
             continue
@@ -878,6 +881,7 @@ def _integrity_report(
                     "counts": {"entries": 0, **integrity_mod.empty_counts()},
                     "incomplete": [],
                     "history_only": [],
+                    "not_fetched": [],
                 }
             )
             continue
@@ -899,6 +903,9 @@ def _integrity_report(
                     for item in page_integrity.entries
                     if item.state == integrity_mod.STATE_HISTORY_ONLY
                 ],
+                "not_fetched": [
+                    item.to_dict() for item in page_integrity.not_fetched()
+                ],
             }
         )
 
@@ -906,13 +913,23 @@ def _integrity_report(
         state = integrity_mod.BROKEN
     elif tally[integrity_mod.HISTORY_ONLY]:
         state = integrity_mod.HISTORY_ONLY
+    elif tally[integrity_mod.NOT_FETCHED]:
+        state = integrity_mod.NOT_FETCHED
     else:
         state = integrity_mod.COMPLETE
 
+    not_fetched_entries = sum(len(page.get("not_fetched") or []) for page in pages)
     return {
         "state": state,
         "counts": {"pages": len(pages), **tally},
         "reference_only": reference_only,
+        "not_fetched": not_fetched_entries,
+        "hint": (
+            f"检测到 {not_fetched_entries} 个未拉取的 LFS 指针对象：在工作区执行 `git lfs pull` "
+            "拉取真实字节后重试（这不是损坏，不要删除对象路径）"
+            if not_fetched_entries
+            else ""
+        ),
         "pages": pages,
     }, violations
 
@@ -1169,6 +1186,8 @@ def _verify_object_entry(
 
     - 对象在位且 sha 对得上 → 正常；
     - 对象在位但 sha 对不上 → `file_hash_mismatch`；
+    - 对象是**未拉取的 LFS 指针** → 观测 `not_fetched`（不是损坏，不报 `file_missing`/
+      `file_hash_mismatch`，也不回退物化视图——指针是对象的权威落点形态）；
     - 对象缺失、物化视图在 → 读物化视图 + `legacy_blob_location` notice（供 M4 迁移定位）；
     - 两者都缺 → `file_missing`。
     """
@@ -1236,6 +1255,9 @@ def _verify_object_entry(
                     space_ref, page_rel, entry.sha256
                 )
             except fsops.PathGuardError as exc:
+                if exc.code == objects_mod.E_OBJECT_NOT_FETCHED:
+                    # 未拉取的 LFS 指针：本地不可用但可恢复，不是损坏，也不回退物化视图
+                    return finish(False, False, objects_mod.REASON_NOT_FETCHED)
                 code = (
                     "file_missing"
                     if exc.code == fsops.E_PATH_MISSING
@@ -1967,6 +1989,9 @@ def _resolve_blobs(
         否则「写进去的字节」与「清单声明的身份」对不上，下一次 load 立刻 `file_hash_mismatch`，
         等于受管写入自己制造损坏。校验发生在**任何写入之前**。：`only` 非空时只解析这些 FileId（增量写只给「需要写」的取字节；其余不读）。
         返回值第二项 `origins`：`file_id → 读到的既有相对路径`（来自 `blobs` 的记空串）。
+
+        `blob-transport B1`：既有位置内容若是 **LFS 指针**，不当作可用字节（继续看下一个
+        位置）；最终仍拿不到真实字节就 fail-closed 拒绝，提示 `git lfs pull`。
         
     """
 
@@ -1982,6 +2007,7 @@ def _resolve_blobs(
     origins: dict[str, str] = {}
     missing: list[str] = []
     mismatched: list[str] = []
+    not_fetched: list[str] = []
     for file_id, record in model.files.items():
         if only is not None and file_id not in only:
             continue
@@ -2003,19 +2029,28 @@ def _resolve_blobs(
         found = None
         found_sha = ""
         found_at = ""
+        pointer_at = ""
         for location in record.locations:
             raw = str(location.get("path") or "")
             if not raw:
                 continue
             try:
-                found = fsops.read_guarded(space_ref, raw).data
+                data = fsops.read_guarded(space_ref, raw).data
             except fsops.PathGuardError:
                 continue
+            if objects_mod.is_lfs_pointer(data):
+                # 未拉取的 LFS 指针不是可用字节；继续看下一个位置（如 legacy 物化视图）
+                pointer_at = raw
+                continue
+            found = data
             found_sha = hashlib.sha256(found).hexdigest()
             found_at = raw
             break
         if found is None:
-            missing.append(file_id)
+            if pointer_at:
+                not_fetched.append(f"{file_id}: {pointer_at}")
+            else:
+                missing.append(file_id)
             continue
         if found_sha != record.sha256 or len(found) != record.size:
             mismatched.append(
@@ -2031,11 +2066,24 @@ def _resolve_blobs(
             f"{len(mismatched)} 个 File 的字节与声明不符（sha256/size 不一致，拒绝写半套）：{mismatched[:3]}",
             hints=("先修正 FileRecord 的 sha256/size，或显式接纳新字节（契约 §12.1 第 4 行）",),
         )
+    if not_fetched:
+        raise AdapterRejected(
+            "invalid_tree",
+            f"{len(not_fetched)} 个 File 的字节是未拉取的 LFS 指针（本地拿不到真实字节，"
+            f"拒绝写半套）：{not_fetched[:3]}",
+            hints=(
+                "在工作区执行 `git lfs pull` 拉取真实字节后重试",
+                "或把这些 FileId 的真实字节放进 blobs（save 不会把指针当对象写回）",
+            ),
+        )
     if missing:
         raise AdapterRejected(
             "invalid_tree",
             f"{len(missing)} 个 File 没有可用字节（save 不做全量物化时不得留半套）：{sorted(missing)[:5]}",
-            hints=("把这些 FileId 的字节放进 blobs，或先把既有物理文件放回原位置",),
+            hints=(
+                "把这些 FileId 的字节放进 blobs，或先把既有物理文件放回原位置",
+                "若对象是未拉取的 LFS 指针，请先执行 `git lfs pull`",
+            ),
         )
     return resolved, origins
 
@@ -2097,7 +2145,9 @@ def _write_objects(
             present += 1
             continue
         missing.append(file_id)
-        if state.present:
+        if state.present or state.reason == objects_mod.REASON_NOT_FETCHED:
+            # 在位但坏了 → 自愈重写；未拉取的 LFS 指针 → 用本次 save 的真实字节覆盖
+            # （lfs-swap 工作树本来就该是真实字节；lfs-dedup 之后可重新 dedup）
             healed.append(file_id)
 
     if missing:

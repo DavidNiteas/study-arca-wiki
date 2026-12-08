@@ -70,6 +70,7 @@ def test_judge_all_present_is_complete():
         "ok": 1,
         "reference-only": 0,
         "history-only": 0,
+        "not_fetched": 0,
         "broken": 0,
         "missing": 0,
     }
@@ -182,6 +183,54 @@ def test_judge_unverified_probe_none_is_missing():
     assert page.entries[0].reason == "unverified"
 
 
+def test_judge_not_fetched_is_its_own_state_not_broken():
+    """未拉取的 LFS 指针 → `not_fetched`（不是 missing/broken）。"""
+
+    page = I.judge(
+        [_entry(storage="objects", sha256="b" * 64)],
+        _probe(present=False, matches=False, reason="not_fetched"),
+    )
+    assert page.entries[0].state == I.STATE_NOT_FETCHED
+    assert page.state == I.NOT_FETCHED
+    assert page.counts()["not_fetched"] == 1
+    assert page.counts()["broken"] == 0
+    assert page.incomplete() == ()
+    assert [item.file_id for item in page.not_fetched()] == ["file_report"]
+
+
+def test_judge_not_fetched_beside_broken_is_broken():
+    """聚合顺序：任一 broken/missing → broken（指针无法掩盖真损坏）。"""
+
+    entries = [
+        _entry("file_pointer", "p.bin", sha256="b" * 64, storage="objects"),
+        _entry("file_bad", "b.bin", sha256="c" * 64, storage="objects"),
+    ]
+
+    def probe(entry):
+        if entry.file_id == "file_pointer":
+            return I.ProbeOutcome(present=False, matches=False, reason="not_fetched")
+        return I.ProbeOutcome(present=True, matches=False, reason="sha_mismatch")
+
+    page = I.judge(entries, probe)
+    assert page.state == I.BROKEN
+    assert page.counts()["not_fetched"] == 1
+    assert page.counts()["broken"] == 1
+
+
+def test_judge_folded_pointer_prefers_history_only():
+    """折叠锚点优先于 not_fetched：drop 锚点命中的指针仍降级为 history-only。"""
+
+    sha = "b" * 64
+    page = I.judge(
+        [_entry(storage="objects", sha256=sha)],
+        _probe(present=False, matches=False, reason="not_fetched"),
+        folds=I.FoldAnchor(fold_id="fold_0011223344556677", drop=(sha,)),
+    )
+    assert page.entries[0].state == I.STATE_HISTORY_ONLY
+    assert page.state == I.HISTORY_ONLY
+    assert page.counts()["not_fetched"] == 0
+
+
 # ---------------------------------------------------------------------------
 # 读路径：objects 空间夹具（手写磁盘，不经被测写入面）
 # ---------------------------------------------------------------------------
@@ -256,6 +305,44 @@ def test_load_reports_hash_mismatch_for_corrupt_object(tmp_path):
     assert "file_hash_mismatch" in _violation_codes(result)
     # 对象在位但坏了：不回退物化视图（那是另一份字节），直接如实报对不上
     assert "legacy_blob_location" not in _notice_codes(result)
+
+
+# ---------------------------------------------------------------------------
+# 读路径：LFS 指针（blob-transport B1）——未拉取不是损坏
+# ---------------------------------------------------------------------------
+
+
+def _lfs_pointer(sha: str = "a" * 64, size: int = 123) -> bytes:
+    return (
+        b"version https://git-lfs.github.com/spec/v1\n"
+        b"oid sha256:" + sha.encode("ascii") + b"\n"
+        b"size " + str(size).encode("ascii") + b"\n"
+    )
+
+
+def test_load_reports_not_fetched_for_lfs_pointer(tmp_path):
+    root = _objects_space(tmp_path)
+    object_path = root / O.object_rel("alpha", fsfix.REPORT_SHA).replace("/", os.sep)
+    object_path.write_bytes(_lfs_pointer(fsfix.REPORT_SHA))
+
+    result = B.load_space(str(root), integrity=True)
+
+    assert result.usable
+    assert "file_hash_mismatch" not in _violation_codes(result)
+    assert "file_missing" not in _violation_codes(result)
+    # 指针是对象的权威形态：不回退物化视图
+    assert "legacy_blob_location" not in _notice_codes(result)
+    report = result.integrity
+    assert report["state"] == I.NOT_FETCHED
+    assert report["counts"]["not_fetched"] == 1
+    assert report["not_fetched"] == 1
+    assert "git lfs pull" in report["hint"]
+    alpha = next(p for p in report["pages"] if p["page_id"] == fsfix.ALPHA_ID)
+    assert alpha["state"] == I.NOT_FETCHED
+    assert alpha["counts"]["not_fetched"] == 1
+    assert alpha["not_fetched"][0]["file_id"] == fsfix.FILE_ID
+    assert alpha["not_fetched"][0]["sha256"] == fsfix.REPORT_SHA
+    assert alpha["incomplete"] == []
 
 
 # ---------------------------------------------------------------------------

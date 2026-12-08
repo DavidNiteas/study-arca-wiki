@@ -299,6 +299,50 @@ def _object_path(root):
     return root / O.object_rel("alpha", fsfix.REPORT_SHA).replace("/", os.sep)
 
 
+def _pointer_bytes():
+    return (
+        b"version https://git-lfs.github.com/spec/v1\n"
+        b"oid sha256:" + fsfix.REPORT_SHA.encode("ascii") + b"\n"
+        b"size " + str(len(fsfix.REPORT_BYTES)).encode("ascii") + b"\n"
+    )
+
+
+def test_save_pointer_without_bytes_fails_closed_with_lfs_pull_hint(tmp_path):
+    """对象是未拉取的 LFS 指针且调用方没给字节 → 拒绝，并提示 git lfs pull。"""
+
+    root, page_paths, model = _objects_model(tmp_path)
+    B.save_space(model, str(root), page_paths=page_paths, blobs={fsfix.FILE_ID: fsfix.REPORT_BYTES})
+    loaded = B.load_space(str(root))
+    _object_path(root).write_bytes(_pointer_bytes())
+
+    with pytest.raises(AdapterRejected) as excinfo:
+        B.save_space(loaded.model, str(root), page_paths=loaded.page_paths, blobs={})
+    assert excinfo.value.code == "invalid_tree"
+    assert any("git lfs pull" in hint for hint in excinfo.value.hints)
+    # fail-closed：指针没被当成对象字节吞掉，工作树仍是原指针
+    assert _object_path(root).read_bytes() == _pointer_bytes()
+
+
+def test_save_with_bytes_heals_pointer_object(tmp_path):
+    """本次 save 带真实字节 → 覆盖未拉取的指针（lfs-swap 工作树应持真实字节）。"""
+
+    root, page_paths, model = _objects_model(tmp_path)
+    B.save_space(model, str(root), page_paths=page_paths, blobs={fsfix.FILE_ID: fsfix.REPORT_BYTES})
+    loaded = B.load_space(str(root))
+    _object_path(root).write_bytes(_pointer_bytes())
+
+    save = B.save_space(
+        loaded.model,
+        str(root),
+        page_paths=loaded.page_paths,
+        blobs={fsfix.FILE_ID: fsfix.REPORT_BYTES},
+    )
+
+    assert _object_path(root).read_bytes() == fsfix.REPORT_BYTES
+    assert O.verify(str(root), "alpha", fsfix.REPORT_SHA).ok is True
+    assert save.file_verify["objects"]["written"] == 1
+
+
 def test_save_rejects_hardlinked_object(tmp_path):
     """对象被外部做成硬链接（nlink=2）→ save 必须报错，不得静默算作 present。"""
 

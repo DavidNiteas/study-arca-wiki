@@ -1,4 +1,4 @@
-"""Page 完整性判定（version-chain 01 §2.8）：`complete / history-only / broken`。
+"""Page 完整性判定（version-chain 01 §2.8）：`complete / history-only / not_fetched / broken`。
 
 把「Page manifest 声明的每个文件现在还能不能用」从 backend 的扫描细节里抽成一份
 **纯判定**：输入是 manifest 条目序列 + 一个「字节探针」回调，输出逐条状态与整页汇总。
@@ -17,6 +17,9 @@
 - `folds`：`<page>/__files__/folds.json` 的折叠锚点。条目字节**不在位**且 sha256 命中
   可信锚点的 **`drop`** → `history-only`（附 `fold_id`）；`keep` 表示折叠时仍保留、
   应仍在位，缺失即丢失（不降级）；不可信锚点不降级。
+- `not_fetched`：字节落点是**未拉取的 LFS 指针文本**（blob-transport B1）——本地不可用，
+  但可经 `git lfs pull` 恢复，**不是损坏**；页面聚合排在 `history-only` 之后、`broken` 之前。
+  若同一 sha 命中可信折叠锚点 `drop`，仍按 `history-only` 处理（折叠语义优先）。
 
 **深校验（是否重算 sha）由注入的探针决定**：本模块只消费 `ProbeOutcome.matches`，
 不自己做 I/O。backend 的探针复用 `load_space` 的逐文件校验（stat 目录未命中即重算 sha；
@@ -31,12 +34,14 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 #: 整页汇总状态
 COMPLETE = "complete"
 HISTORY_ONLY = "history-only"
+NOT_FETCHED = "not_fetched"
 BROKEN = "broken"
 
 #: 单条文件状态
 STATE_OK = "ok"
 STATE_REFERENCE_ONLY = "reference-only"
 STATE_HISTORY_ONLY = "history-only"
+STATE_NOT_FETCHED = "not_fetched"
 STATE_BROKEN = "broken"
 STATE_MISSING = "missing"
 
@@ -48,6 +53,7 @@ _STATE_ORDER = (
     STATE_OK,
     STATE_REFERENCE_ONLY,
     STATE_HISTORY_ONLY,
+    STATE_NOT_FETCHED,
     STATE_BROKEN,
     STATE_MISSING,
 )
@@ -59,8 +65,9 @@ class ProbeOutcome:
 
     - `present`：权威字节在位（对象区或 text 物化视图）；
     - `matches`：在位且字节 sha256 与 manifest 声明一致；
-    - `reason`：机器可判的短名（`""` / `missing` / `sha_mismatch` /
+    - `reason`：机器可判的短名（`""` / `missing` / `sha_mismatch` / `not_fetched` /
       `bytes_unavailable` / `legacy_blob_location`…），会原样进逐条报告；
+      `not_fetched` 表示落点是未拉取的 LFS 指针（`present=False`，不是损坏）；
     - `size`：实际字节大小（在位时）。
     """
 
@@ -136,6 +143,11 @@ class PageIntegrity:
 
         return tuple(item for item in self.entries if item.state in _INCOMPLETE_STATES)
 
+    def not_fetched(self) -> tuple[EntryIntegrity, ...]:
+        """未拉取的 LFS 指针条目（本地不可用、可恢复，不是损坏）。"""
+
+        return tuple(item for item in self.entries if item.state == STATE_NOT_FETCHED)
+
     def reference_only(self) -> tuple[EntryIntegrity, ...]:
         return tuple(item for item in self.entries if item.state == STATE_REFERENCE_ONLY)
 
@@ -193,7 +205,7 @@ def judge(
     *,
     folds: Iterable[str] | Mapping[str, Any] | Iterable[FoldAnchor] | FoldAnchor | None = None,
 ) -> PageIntegrity:
-    """判定一页的完整性：逐条分类 → 汇总 `complete / history-only / broken`。
+    """判定一页的完整性：逐条分类 → 汇总 `complete / history-only / not_fetched / broken`。
 
     `entries`：manifest 条目序列（读 `file_id / path / sha256 / storage / ref`）。
     `probe`：字节探针（backend 门面）；`ref` 条目**不会**触发探针。
@@ -256,12 +268,14 @@ def judge(
 
 
 def _classify(outcome: ProbeOutcome | None) -> tuple[str, str]:
-    """把一次字节观测折算成单条状态（`ok/broken/missing`）。"""
+    """把一次字节观测折算成单条状态（`ok/broken/missing/not_fetched`）。"""
 
     if outcome is None:
         return STATE_MISSING, "unverified"
     if outcome.present and outcome.matches:
         return STATE_OK, outcome.reason
+    if not outcome.present and outcome.reason == STATE_NOT_FETCHED:
+        return STATE_NOT_FETCHED, STATE_NOT_FETCHED
     if outcome.present:
         return STATE_BROKEN, outcome.reason or "sha_mismatch"
     return STATE_MISSING, outcome.reason or "missing"
@@ -274,13 +288,15 @@ def empty_counts() -> dict[str, int]:
 
 
 def summarise(entries: Sequence[EntryIntegrity]) -> str:
-    """整页汇总：任一 broken/missing → broken；否则有 history-only → history-only；否则 complete。"""
+    """整页汇总：broken/missing → broken；否则 history-only；否则 not_fetched；否则 complete。"""
 
     states = {item.state for item in entries}
     if states & _INCOMPLETE_STATES:
         return BROKEN
     if STATE_HISTORY_ONLY in states:
         return HISTORY_ONLY
+    if STATE_NOT_FETCHED in states:
+        return NOT_FETCHED
     return COMPLETE
 
 
@@ -288,6 +304,7 @@ __all__ = [
     "BROKEN",
     "COMPLETE",
     "HISTORY_ONLY",
+    "NOT_FETCHED",
     "ByteProbe",
     "EntryIntegrity",
     "FoldAnchor",
@@ -296,6 +313,7 @@ __all__ = [
     "STATE_BROKEN",
     "STATE_HISTORY_ONLY",
     "STATE_MISSING",
+    "STATE_NOT_FETCHED",
     "STATE_OK",
     "STATE_REFERENCE_ONLY",
     "empty_counts",

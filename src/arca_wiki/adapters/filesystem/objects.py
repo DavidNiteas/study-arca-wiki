@@ -15,6 +15,17 @@
 :func:`probe` / :func:`verify` 判——`probe` 报 `ok=False`（在位但坏了）时，调用方用
 `overwrite=True` 重写（自愈）。`put` 自身不做全量回读，避免每次写入都白读一遍。
 
+**LFS 指针（blob-transport B1）**：fresh clone 未 `git lfs pull` 时，对象落点上是指针文本
+（`version https://git-lfs.github.com/spec/v1…`）。它不是对象的真实字节，也**不是损坏**：
+
+- :func:`is_lfs_pointer` 只判工作树文件内容（**从不读 `.git/lfs`**）；
+- :func:`get` / :func:`measure` 遇到指针抛 :data:`E_OBJECT_NOT_FETCHED`；
+- :func:`verify` / :func:`probe` 返回专用状态 `reason="not_fetched"`（`present=False`），
+  与 `sha_mismatch`（损坏）严格区分。
+
+这样上层（integrity / `sa verify` / `sa blob status` / portal）能把「未拉取」和「本来就缺」
+「内容坏了」分开展示，并提示用户 `git lfs pull`。
+
 **读侧内存**：:func:`measure` / :func:`verify` / :func:`probe` 都走
 :func:`_stream_sha256`（逐块 `os.read` + 增量哈希），内存与对象大小无关（常量内存）。
 I/O 仍是 O(size)——M2 再考虑 catalog 式的 `size/mtime` 信任缓存，本片不加 `fast` 之类旋钮
@@ -36,6 +47,18 @@ from . import layout
 E_OBJECT_DIGEST_MISMATCH = "E_OBJECT_DIGEST_MISMATCH"
 #: 读到的对象字节与地址不符（或来源被替换）
 E_OBJECT_CORRUPT = "E_OBJECT_CORRUPT"
+#: 对象落点是 **未拉取的 LFS 指针文本**（不是真实字节，更不是损坏；提示 `git lfs pull`）
+E_OBJECT_NOT_FETCHED = "E_OBJECT_NOT_FETCHED"
+
+#: 对象未拉取的机器可判短名（integrity / probe / verify 的 `reason`）
+REASON_NOT_FETCHED = "not_fetched"
+
+#: Git LFS 指针首行（规范 v1）；只判工作树文件内容的开头，不读 `.git/lfs`
+LFS_POINTER_PREFIX = b"version https://git-lfs.github.com/spec/v1"
+#: 指针判读窗口（规范指针 ≤ 1 KiB；`oid` 行必须落在此窗口内）
+LFS_POINTER_PROBE_BYTES = 1024
+#: 指针的 oid 行：`oid sha256:<64 位小写 hex>`（只在判读窗口内找）
+_LFS_OID_RE = re.compile(rb"oid sha256:[0-9a-f]{64}")
 
 #: 流式读写块大小（1 MiB，与 fsops.read_guarded 同口径）
 DEFAULT_CHUNK = 1 << 20
@@ -45,6 +68,33 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
 
 #: 两级分片的每段长度与字符集（同样 `\Z`：分片名不得夹带尾随换行）
 _SHARD_RE = re.compile(r"^[0-9a-f]{2}\Z")
+
+#: 判指针时允许被裁掉的字节（空白 + UTF-8 BOM）；只影响**开头**
+_POINTER_TRIM = b" \t\r\n\xef\xbb\xbf"
+
+
+def is_lfs_pointer(data: bytes | bytearray | memoryview) -> bool:
+    """内容是否是 **Git LFS 指针文本**（未 `git lfs pull` 的工作树形态）。
+
+    判定口径（blob-transport 01 §3 / §4.1，B1 初审收严）：
+
+    1. 去掉开头允许的空白与 BOM 后，**首行**必须严格等于
+       ``version https://git-lfs.github.com/spec/v1``（允许行尾 CR）；
+    2. 其后 ``LFS_POINTER_PROBE_BYTES``（1024）字节内必须存在
+       ``oid sha256:<64 位小写 hex>``。
+
+    只有 version 行、没有 oid 的「疑似头」不算指针；真实字节即使恰好以 version 开头，
+    没有 oid 同样不算。只做窗口内的文本判读，**从不读 `.git/lfs`**。
+    """
+
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        return False
+    head = bytes(data).lstrip(_POINTER_TRIM)
+    newline = head.find(b"\n")
+    first_line = head if newline < 0 else head[:newline]
+    if first_line.rstrip(b"\r") != LFS_POINTER_PREFIX:
+        return False
+    return _LFS_OID_RE.search(head[:LFS_POINTER_PROBE_BYTES]) is not None
 
 
 @dataclass(frozen=True)
@@ -85,7 +135,8 @@ class ProbeResult:
     """`probe` 的结论：写路径语义下的「在位」判定。
 
     - `present`：落点存在**一份普通文件**（非目录、非重解析点、`st_nlink==1`）；
-    - `ok`：在位且**内容 sha 与地址一致**（`present=True, ok=False` = 在位但坏了，应重写）。
+    - `ok`：在位且**内容 sha 与地址一致**（`present=True, ok=False` = 在位但坏了，应重写）；
+    - `reason`：`""`（正常）/ `not_fetched`（落点是未拉取的 LFS 指针，不是损坏）。
     """
 
     page: str
@@ -93,6 +144,7 @@ class ProbeResult:
     present: bool
     ok: bool
     size: int = 0
+    reason: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -130,6 +182,8 @@ def _stream_sha256(root: str, relative: str, chunk: int = DEFAULT_CHUNK) -> tupl
     与 :func:`fsops.read_guarded` 的区别只在「不把整份字节拼进内存」：同样走
     `resolve_inside` 逐组件审计 + 打开前 `stat` 复核（云占位拒绝、TOCTOU 身份复核），
     只是把 `os.read` 的块直接喂给 `hashlib`。
+
+    首个数据块即判 LFS 指针：命中抛 :data:`E_OBJECT_NOT_FETCHED`（未拉取不是损坏）。
     """
 
     guarded = fsops.resolve_inside(root, relative)
@@ -157,10 +211,21 @@ def _stream_sha256(root: str, relative: str, chunk: int = DEFAULT_CHUNK) -> tupl
                 f"对象在防护与打开之间身份变了：{guarded.relative}",
                 guarded.path,
             )
+        first = True
         while True:
-            block = os.read(fd, chunk)
+            # 首块至少覆盖指针判读窗口（与 `chunk` 无关）：小 chunk 也要能识别 LFS 指针
+            block = os.read(fd, max(chunk, LFS_POINTER_PROBE_BYTES) if first else chunk)
             if not block:
                 break
+            if first:
+                # LFS 指针 = 未拉取，不是损坏：首个数据块就足以判首行 + oid
+                first = False
+                if is_lfs_pointer(block):
+                    raise fsops.PathGuardError(
+                        E_OBJECT_NOT_FETCHED,
+                        f"对象是未拉取的 LFS 指针（不是真实字节，执行 git lfs pull）：{guarded.relative}",
+                        guarded.path,
+                    )
             digest.update(block)
             size += len(block)
     finally:
@@ -190,10 +255,19 @@ def exists(root: str, page: str, sha256: str) -> bool:
 
 
 def get(root: str, page: str, sha256: str, *, max_bytes: int | None = None) -> bytes:
-    """读一份对象字节，并**复核内容寻址**（读到的字节 sha 必须等于地址）。"""
+    """读一份对象字节，并**复核内容寻址**（读到的字节 sha 必须等于地址）。
+
+    落点是未拉取的 LFS 指针时抛 :data:`E_OBJECT_NOT_FETCHED`（不是 :data:`E_OBJECT_CORRUPT`）。
+    """
 
     relative = object_rel(page, sha256)
     payload = fsops.read_guarded(_root_ref(root), relative, max_bytes=max_bytes)
+    if is_lfs_pointer(payload.data):
+        raise fsops.PathGuardError(
+            E_OBJECT_NOT_FETCHED,
+            f"对象是未拉取的 LFS 指针（不是真实字节，执行 git lfs pull）：{relative}",
+            relative,
+        )
     actual = hashlib.sha256(payload.data).hexdigest()
     if actual != sha256:
         raise fsops.PathGuardError(
@@ -215,6 +289,9 @@ def measure(root: str, page: str, sha256: str, *, chunk: int = DEFAULT_CHUNK) ->
     路径防护类错误（逃逸/重解析点/云占位/打开前后身份变化）**不吞**——那不是「对象不存在」，
     是环境问题。内存与对象大小无关：逐块 `os.read`（默认 1 MiB）+ 增量哈希；I/O 仍是
     O(size)（M2 再考虑 `size/mtime` 信任缓存来省读）。
+
+    落点是未拉取的 LFS 指针时抛 :data:`E_OBJECT_NOT_FETCHED`（专用状态，不是损坏）；
+    调用方若要「不抛」的形态请用 :func:`verify` / :func:`probe`。
     """
 
     check_sha256(sha256)
@@ -231,12 +308,24 @@ def measure(root: str, page: str, sha256: str, *, chunk: int = DEFAULT_CHUNK) ->
 def verify(root: str, page: str, sha256: str) -> VerifyResult:
     """完整性判定：`present`（在位否）与 `ok`（字节 sha 对得上否）。
 
-    `reason`：`""`（正常）/ `missing`（不在位）/ `sha_mismatch`（在位但内容不符）。
+    `reason`：`""`（正常）/ `missing`（不在位）/ `sha_mismatch`（在位但内容不符）/
+    `not_fetched`（落点是未拉取的 LFS 指针——**不是损坏**，执行 `git lfs pull` 可恢复）。
     路径防护类错误（逃逸/重解析点/云占位）**不吞**——那不是「对象不存在」，是环境问题。
     读字节走 :func:`measure`（流式、常量内存）。
     """
 
-    present, actual, size = measure(root, page, sha256)
+    try:
+        present, actual, size = measure(root, page, sha256)
+    except fsops.PathGuardError as exc:
+        if exc.code == E_OBJECT_NOT_FETCHED:
+            return VerifyResult(
+                page=page,
+                sha256=sha256,
+                present=False,
+                ok=False,
+                reason=REASON_NOT_FETCHED,
+            )
+        raise
     if not present:
         return VerifyResult(page=page, sha256=sha256, present=False, ok=False, reason="missing")
     if actual != sha256:
@@ -258,6 +347,9 @@ def probe(root: str, page: str, sha256: str) -> ProbeResult:
 
     P3-1：旧实现 `get` 全量读回再算 sha（大 blob 每次 save 全量入内存）；现在改为流式
     读 + 增量哈希，I/O 次数不变（仍是 O(size) 读，M2 再考虑 catalog 式信任缓存）。
+
+    落点是未拉取的 LFS 指针时返回 `present=False, ok=False, reason="not_fetched"`
+    （`present=False` 表示「不是可用字节」；与目录/硬链接等写路径拒绝不同，指针不抛）。
     """
 
     check_sha256(sha256)
@@ -268,7 +360,18 @@ def probe(root: str, page: str, sha256: str) -> ProbeResult:
     )
     if guard.stat is None:
         return ProbeResult(page=page, sha256=sha256, present=False, ok=False)
-    present, actual, size = measure(root, page, sha256)
+    try:
+        present, actual, size = measure(root, page, sha256)
+    except fsops.PathGuardError as exc:
+        if exc.code == E_OBJECT_NOT_FETCHED:
+            return ProbeResult(
+                page=page,
+                sha256=sha256,
+                present=False,
+                ok=False,
+                reason=REASON_NOT_FETCHED,
+            )
+        raise
     if not present:  # pragma: no cover - 刚审计过在位，极端并发删除
         return ProbeResult(page=page, sha256=sha256, present=False, ok=False)
     return ProbeResult(page=page, sha256=sha256, present=True, ok=(actual == sha256), size=size)
@@ -503,15 +606,20 @@ __all__ = [
     "DEFAULT_CHUNK",
     "E_OBJECT_CORRUPT",
     "E_OBJECT_DIGEST_MISMATCH",
+    "E_OBJECT_NOT_FETCHED",
+    "LFS_POINTER_PREFIX",
+    "LFS_POINTER_PROBE_BYTES",
     "ObjectRef",
     "ProbeResult",
     "PutResult",
+    "REASON_NOT_FETCHED",
     "VerifyResult",
     "check_sha256",
     "copy_out",
     "exists",
     "get",
     "inventory",
+    "is_lfs_pointer",
     "measure",
     "object_rel",
     "objects_rel",

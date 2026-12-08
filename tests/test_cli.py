@@ -407,6 +407,49 @@ def test_file_copy_out_prefers_page_object_store(tmp_path):
     assert target.read_bytes() == fsfix.REPORT_BYTES
 
 
+def test_file_copy_out_pointer_has_dedicated_error(tmp_path):
+    """对象是未拉取的 LFS 指针 → 专用错误码 object_not_fetched（不泛化为 io_error）。"""
+
+    from arca_wiki.adapters.filesystem import layout as L
+    from arca_wiki.adapters.filesystem import objects as O
+
+    root = _space(tmp_path)
+    entry = {
+        "file_id": fsfix.FILE_ID,
+        "path": "report.md",
+        "media_type": "text/markdown",
+        "sha256": fsfix.REPORT_SHA,
+        "size": len(fsfix.REPORT_BYTES),
+        "storage": "objects",
+    }
+    fsfix.write_json(root, "alpha/__files__/manifest.json", fsfix.manifest([entry], schema=L.FILES_SCHEMA_V2))
+    pointer = (
+        b"version https://git-lfs.github.com/spec/v1\n"
+        b"oid sha256:" + fsfix.REPORT_SHA.encode("ascii") + b"\n"
+        b"size " + str(len(fsfix.REPORT_BYTES)).encode("ascii") + b"\n"
+    )
+    fsfix.write_bytes(root, O.object_rel("alpha", fsfix.REPORT_SHA), pointer)
+    target = tmp_path / "exports" / "report.md"
+    target.parent.mkdir()
+
+    code, receipt = _run(
+        "file",
+        "copy-out",
+        str(root),
+        "--page",
+        fsfix.ALPHA_ID,
+        "--file",
+        fsfix.FILE_ID,
+        "--out",
+        str(target),
+    )
+
+    assert code != 0
+    assert receipt["error"]["code"] == "object_not_fetched"
+    assert "git lfs pull" in receipt["error"]["message"] + str(receipt["error"].get("details") or "")
+    assert not target.exists()
+
+
 def test_file_copy_out_unknown_file_is_rejected(tmp_path):
     root = _space(tmp_path)
 

@@ -525,11 +525,16 @@ def file_copy_out(
             code = (
                 ErrorCode.object_missing
                 if exc.code == fsops.E_PATH_MISSING
+                else "object_not_fetched"
+                if exc.code == objects.E_OBJECT_NOT_FETCHED
                 else ErrorCode.object_corrupt
                 if exc.code == objects.E_OBJECT_CORRUPT
                 else ErrorCode.io_error
             )
-            raise ForgeError(code, exc.message, {"sha256": entry.sha256}) from exc
+            details = {"sha256": entry.sha256}
+            if exc.code == objects.E_OBJECT_NOT_FETCHED:
+                details["hint"] = "对象是未拉取的 LFS 指针：在工作区执行 git lfs pull"
+            raise ForgeError(code, exc.message, details) from exc
         digest = entry.sha256
     else:
         relative = layout.space_relative_file_path(page_rel, entry.path)
@@ -596,7 +601,7 @@ def _verify_report(result: LoadResult, core: list[Any]) -> tuple[bool, dict[str,
             for item in result.violations
             if item.code in _PLACEHOLDER_CODES
         ],
-        # 1.3.0（M1-B）：完整性判定（complete/history-only/broken 按页汇总 +
+        # 1.3.0（M1-B）：完整性判定（complete/history-only/not_fetched/broken 按页汇总 +
         # 不完整明细；reference_only 单列，不计 invalid）。既有字段一个不删。
         "integrity": result.integrity,
         "notices": [item.to_dict() for item in result.notices],
