@@ -25,7 +25,7 @@ import hashlib
 import json
 import os
 from dataclasses import dataclass, replace
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from ...core.content import ast
 from ...core.content.file import FileRecord, STORAGE_OBJECTS
@@ -301,6 +301,7 @@ def load_space(
     deep: bool = False,
     catalog_write: bool = False,
     integrity: bool = False,
+    allow_hardlinks: bool | Callable[[str], bool] = False,
 ) -> LoadResult:
     """扫描整棵树 → `LoadResult`。**默认只读**（契约 §12.1：「扫描默认只读」）。
 
@@ -321,6 +322,11 @@ def load_space(
         `integrity`：额外产出完整性判定（`complete/history-only/not_fetched/broken` 按页汇总 +
         不完整明细），进 `LoadResult.integrity`。复用逐文件校验已经拿到的字节观测
         （不重复读；`verify_files=False` 时不产出）。`aw verify` 用它做回执。
+
+        `allow_hardlinks`：显式放行对象区里的字节共享形态（`st_nlink > 1`）。默认 `False` 维持
+        零去重语义（硬链接对象判 `file_hardlink_target` 违约）；可传 `bool`（全树统一）或
+        `Callable[[page_rel], bool]`（混布 Space 按页判定）。承载层不读业务配置，模式判定由
+        调用方（arca）做。
 
     """
 
@@ -346,6 +352,7 @@ def load_space(
             counters=counters,
             touched=touched,
             outcomes=outcomes,
+            allow_hardlinks=allow_hardlinks,
         )
     finally:
         outcome = tracker.end_read(window)
@@ -533,6 +540,16 @@ def _check_expected_sha256(space_ref: str, expected: Mapping[str, str]) -> list[
     return conflicts
 
 
+def _allows_hardlinks(
+    value: bool | Callable[[str], bool], page_rel: str
+) -> bool:
+    """把 `allow_hardlinks` 的两种形态统一按页求值（bool 兼容旧调用）。"""
+
+    if callable(value):
+        return bool(value(page_rel))
+    return bool(value)
+
+
 def _as_baseline(value: Baseline | LoadResult | None) -> Baseline | None:
     if value is None or isinstance(value, Baseline):
         return value
@@ -549,6 +566,7 @@ def _load(
     counters: dict[str, int] | None = None,
     touched: set[str] | None = None,
     outcomes: dict[str, "integrity_mod.ProbeOutcome"] | None = None,
+    allow_hardlinks: bool | Callable[[str], bool] = False,
 ) -> LoadResult:
     violations: list[Violation] = []
     notices: list[Notice] = []
@@ -651,6 +669,7 @@ def _load(
             touched=touched,
             dir_cache=dir_cache,
             outcomes=outcomes,
+            allow_hardlinks=_allows_hardlinks(allow_hardlinks, page_rel),
         ):
             file_records[record.file_id] = record
 
@@ -957,6 +976,7 @@ def _build_file_records(
     touched: set[str] | None = None,
     dir_cache: dict[str, str] | None = None,
     outcomes: dict[str, "integrity_mod.ProbeOutcome"] | None = None,
+    allow_hardlinks: bool = False,
 ) -> list[FileRecord]:
     """manifest 声明 vs 实际字节：不一致就报告，**不按大小/同名/同哈希推断 FileId**。：`use_catalog`（verify 且非 deep）时先 `stat`——`(size, mtime_ns)` 与目录一致
         就信任目录里的 sha256（计数 `hits`）；否则读字节重算并记回目录（计数 `hashed`）。
@@ -990,6 +1010,7 @@ def _build_file_records(
                     touched=touched,
                     dir_cache=dir_cache,
                     outcomes=outcomes,
+                    allow_hardlinks=allow_hardlinks,
                 )
             else:
                 actual_sha, actual_size = _verify_text_entry(
@@ -1178,6 +1199,7 @@ def _verify_object_entry(
     touched: set[str] | None = None,
     dir_cache: dict[str, str] | None = None,
     outcomes: dict[str, "integrity_mod.ProbeOutcome"] | None = None,
+    allow_hardlinks: bool = False,
 ) -> tuple[str, int]:
     """`storage=objects`：**先读** Page 自持对象区；缺失时回退物化视图并记 notice。
 
@@ -1188,6 +1210,8 @@ def _verify_object_entry(
     - 对象在位但 sha 对不上 → `file_hash_mismatch`；
     - 对象是**未拉取的 LFS 指针** → 观测 `not_fetched`（不是损坏，不报 `file_missing`/
       `file_hash_mismatch`，也不回退物化视图——指针是对象的权威落点形态）；
+    - 对象是**硬链接**且未放行（`allow_hardlinks=False`）→ `file_hardlink_target` 违约
+      （`lfs-dedup` 的调用方传 `True` 时不报，仍按 sha 校验字节）；
     - 对象缺失、物化视图在 → 读物化视图 + `legacy_blob_location` notice（供 M4 迁移定位）；
     - 两者都缺 → `file_missing`。
     """
@@ -1236,6 +1260,27 @@ def _verify_object_entry(
         return finish(False, False, "bytes_unavailable" if code == "file_bytes_unavailable" else "missing")
 
     if info is not None:
+        if info.st_nlink > 1 and not allow_hardlinks:
+            # 先判「未拉取的指针」再判硬链接（P3-2）：硬链接的指针应报 not_fetched 而非违约
+            try:
+                objects_mod.measure(
+                    space_ref, page_rel, entry.sha256, allow_hardlinks=False
+                )
+            except fsops.PathGuardError as exc:
+                if exc.code == objects_mod.E_OBJECT_NOT_FETCHED:
+                    return finish(False, False, objects_mod.REASON_NOT_FETCHED)
+                if exc.code == fsops.E_HARDLINK_TARGET:
+                    violations.append(
+                        violation(
+                            "file_hardlink_target",
+                            f"对象是硬链接（st_nlink={info.st_nlink}），当前模式要求每页一份"
+                            f"独立字节：{object_rel}",
+                            entry.file_id,
+                        )
+                    )
+                    return finish(True, False, "hardlink_target")
+                raise
+            # 极端竞态：stat 与 measure 之间 nlink 变了 → 继续按正常路径判定
         cached_sha = (
             catalog.lookup(object_rel, info)
             if (use_catalog and catalog is not None)
@@ -1252,12 +1297,26 @@ def _verify_object_entry(
         else:
             try:
                 ok, actual_sha, actual_size = objects_mod.measure(
-                    space_ref, page_rel, entry.sha256
+                    space_ref,
+                    page_rel,
+                    entry.sha256,
+                    allow_hardlinks=allow_hardlinks,
                 )
             except fsops.PathGuardError as exc:
                 if exc.code == objects_mod.E_OBJECT_NOT_FETCHED:
                     # 未拉取的 LFS 指针：本地不可用但可恢复，不是损坏，也不回退物化视图
                     return finish(False, False, objects_mod.REASON_NOT_FETCHED)
+                if exc.code == fsops.E_HARDLINK_TARGET:
+                    # 硬链接对象：零去重模式下违约（lfs-dedup 由调用方放行，不会走到这里）
+                    violations.append(
+                        violation(
+                            "file_hardlink_target",
+                            f"对象是硬链接（st_nlink>1），当前模式要求每页一份独立字节："
+                            f"{object_rel}",
+                            entry.file_id,
+                        )
+                    )
+                    return finish(True, False, "hardlink_target")
                 code = (
                     "file_missing"
                     if exc.code == fsops.E_PATH_MISSING
@@ -1563,6 +1622,7 @@ def save_space(
     expected_revision: str | None = None,
     expected_sha256: Mapping[str, str] | None = None,
     force: bool = False,
+    allow_hardlinks: bool | Callable[[str], bool] = False,
 ) -> SaveResult:
     """把模型物化到目录（§12.2 骨架：独占窗口 → 暂存 → 逐项发布 → 校后像）。
 
@@ -1715,7 +1775,14 @@ def save_space(
         # 顺序：**先落对象字节，再物化 __files__/<path> 并写 manifest**。M1-A 只做写入面，
         # 读路径仍按既有逻辑（M1-B 才按 storage 切换读取来源）。对象是内容寻址的，
         # 中途失败留下的最坏后果是一份「暂时没人引用」的对象（GC 面在 M1-D）。
-        object_stats = _write_objects(space_ref, model, paths_map, blobs, resolved)
+        object_stats = _write_objects(
+            space_ref,
+            model,
+            paths_map,
+            blobs,
+            resolved,
+            allow_hardlinks=allow_hardlinks,
+        )
         staged = _stage_all(space_ref, window.stage_dir, selected)
         published = _publish_all(space_ref, staged, selected)
         failures = _verify_postimages(space_ref, selected)
@@ -2094,6 +2161,8 @@ def _write_objects(
     paths_map: Mapping[str, str],
     blobs: Mapping[str, bytes] | None,
     resolved: Mapping[str, bytes],
+    *,
+    allow_hardlinks: bool | Callable[[str], bool] = False,
 ) -> dict[str, int]:
     """把 `storage=objects` 的 File 先写进各自 Page 的对象区（双写第一步）。
 
@@ -2103,6 +2172,8 @@ def _write_objects(
     - 不在位 → 写；**在位但内容不符** → `overwrite=True` 用本次 save 的字节重写（自愈）；
     - 探测/写入抛 `PathGuardError`（硬链接、重解析点、目录占位、逃逸…）→ 包装成
       `invalid_tree` 的 `AdapterRejected`，不裸逸出 `save_space`；
+    - `allow_hardlinks=True`（`lfs-dedup`）：既有的硬链接对象不再视为违约——探测按
+      sha 判在位，需要重写时 `put(overwrite=True)` 用暂存 + `os.replace` 断开链接；
     - 缺字节时按既有优先级补齐：显式 `blobs` > 既有物理位置回读 > 拒绝（不留半套）；
     - 写对象发生在**任何文本产物发布之前**：对象写入失败时，磁盘上不会出现
       「manifest 说 objects、对象区却没有」的半套状态。
@@ -2132,8 +2203,11 @@ def _write_objects(
     healed: list[str] = []
     for file_id, page_rel in sorted(targets.items()):
         record = model.files[file_id]
+        page_allows = _allows_hardlinks(allow_hardlinks, page_rel)
         try:
-            state = objects_mod.probe(space_ref, page_rel, record.sha256)
+            state = objects_mod.probe(
+                space_ref, page_rel, record.sha256, allow_hardlinks=page_allows
+            )
         except fsops.PathGuardError as exc:
             raise AdapterRejected(
                 "invalid_tree",
@@ -2167,6 +2241,9 @@ def _write_objects(
                     supplied[file_id],
                     sha256=record.sha256,
                     overwrite=file_id in healed,
+                    allow_hardlinks=_allows_hardlinks(
+                        allow_hardlinks, targets[file_id]
+                    ),
                 )
             except fsops.PathGuardError as exc:
                 raise AdapterRejected(

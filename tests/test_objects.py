@@ -511,3 +511,122 @@ def test_pointer_can_be_healed_by_overwrite_put(tmp_path):
     assert healed.published is True
     assert O.get(root, "alpha", PAYLOAD_SHA) == PAYLOAD
     assert O.verify(root, "alpha", PAYLOAD_SHA).ok is True
+
+
+# ---------------------------------------------------------------------------
+# 硬链接显式放行（blob-transport B3）：allow_hardlinks
+# ---------------------------------------------------------------------------
+
+
+def _hardlink_alias(root, tmp_path, payload=PAYLOAD):
+    """把对象落点改成指向 `tmp_path` 里一份外部文件的硬链接（nlink=2）。"""
+
+    O.put(root, "alpha", payload)
+    target = _object_path(root, "alpha", hashlib.sha256(payload).hexdigest())
+    victim = tmp_path / "victim.bin"
+    victim.write_bytes(payload)
+    target.unlink()
+    try:
+        os.link(victim, target)
+    except OSError:  # pragma: no cover - 少数文件系统不支持硬链接
+        pytest.skip("无法创建硬链接")
+    assert target.stat().st_nlink > 1
+    return target
+
+
+def test_hardlinked_object_is_rejected_by_default(tmp_path):
+    root = _space(tmp_path)
+    _hardlink_alias(root, tmp_path)
+
+    with pytest.raises(fsops.PathGuardError) as measure_exc:
+        O.measure(root, "alpha", PAYLOAD_SHA)
+    assert measure_exc.value.code == fsops.E_HARDLINK_TARGET
+
+    with pytest.raises(fsops.PathGuardError) as get_exc:
+        O.get(root, "alpha", PAYLOAD_SHA)
+    assert get_exc.value.code == fsops.E_HARDLINK_TARGET
+
+    verified = O.verify(root, "alpha", PAYLOAD_SHA)
+    assert (verified.present, verified.ok, verified.reason) == (
+        True,
+        False,
+        "hardlink_target",
+    )
+    with pytest.raises(fsops.PathGuardError) as probe_exc:
+        O.probe(root, "alpha", PAYLOAD_SHA)
+    assert probe_exc.value.code == fsops.E_HARDLINK_TARGET
+
+
+def test_allow_hardlinks_reads_and_verifies_sha(tmp_path):
+    root = _space(tmp_path)
+    _hardlink_alias(root, tmp_path)
+
+    present, actual, size = O.measure(root, "alpha", PAYLOAD_SHA, allow_hardlinks=True)
+    assert (present, actual, size) == (True, PAYLOAD_SHA, len(PAYLOAD))
+    assert O.get(root, "alpha", PAYLOAD_SHA, allow_hardlinks=True) == PAYLOAD
+    assert O.verify(root, "alpha", PAYLOAD_SHA, allow_hardlinks=True).ok is True
+    probed = O.probe(root, "alpha", PAYLOAD_SHA, allow_hardlinks=True)
+    assert (probed.present, probed.ok) == (True, True)
+
+
+def test_allow_hardlinks_still_detects_corrupt_bytes(tmp_path):
+    """放行的是 nlink 守卫，不是 sha 校验：共享 inode 被改坏仍判坏。"""
+
+    root = _space(tmp_path)
+    target = _hardlink_alias(root, tmp_path)
+    target.write_bytes(b"tampered through the link")  # 原位写穿共享 inode
+
+    present, actual, size = O.measure(root, "alpha", PAYLOAD_SHA, allow_hardlinks=True)
+    assert present is True
+    assert actual != PAYLOAD_SHA
+    verified = O.verify(root, "alpha", PAYLOAD_SHA, allow_hardlinks=True)
+    assert (verified.present, verified.ok, verified.reason) == (
+        True,
+        False,
+        "sha_mismatch",
+    )
+
+
+def test_put_overwrite_allowed_hardlink_breaks_link(tmp_path):
+    """dedup 模式的自愈写走暂存 + os.replace：断链恢复唯一份，不写穿共享 inode。"""
+
+    root = _space(tmp_path)
+    target = _hardlink_alias(root, tmp_path)
+
+    healed = O.put(
+        root,
+        "alpha",
+        PAYLOAD,
+        sha256=PAYLOAD_SHA,
+        overwrite=True,
+        allow_hardlinks=True,
+    )
+    assert healed.published is True
+    assert target.read_bytes() == PAYLOAD
+    assert target.stat().st_nlink == 1, "覆盖写应断开硬链接"
+    assert O.verify(root, "alpha", PAYLOAD_SHA).ok is True
+
+
+def test_hardlinked_pointer_reports_not_fetched_before_hardlink(tmp_path):
+    """P3-2：判定顺序先指针后硬链接——硬链接的未拉取指针应报 not_fetched。"""
+
+    root = _space(tmp_path)
+    _write_pointer(root)
+    target = _object_path(root, "alpha", PAYLOAD_SHA)
+    alias = tmp_path / "pointer-alias"
+    try:
+        os.link(target, alias)
+    except OSError:  # pragma: no cover - 少数文件系统不支持硬链接
+        pytest.skip("无法创建硬链接")
+    assert target.stat().st_nlink > 1
+
+    with pytest.raises(fsops.PathGuardError) as excinfo:
+        O.measure(root, "alpha", PAYLOAD_SHA)
+    assert excinfo.value.code == O.E_OBJECT_NOT_FETCHED
+
+    verified = O.verify(root, "alpha", PAYLOAD_SHA)
+    assert (verified.present, verified.ok, verified.reason) == (
+        False,
+        False,
+        O.REASON_NOT_FETCHED,
+    )

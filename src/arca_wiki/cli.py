@@ -96,6 +96,7 @@ def _root(directory: str) -> str:
 
 
 def _load(directory: str, **kwargs: Any) -> LoadResult:
+    kwargs.setdefault("allow_hardlinks", _ALLOW_HARDLINKS["value"])
     return backend.load_space(_root(directory), **kwargs)
 
 
@@ -141,6 +142,24 @@ app = typer.Typer(
     no_args_is_help=False,
     help="arca-wiki CLI：Space/Page/Content/File/Verify/Skill 物理操作面",
 )
+
+#: 全局开关：`aw --allow-hardlinks ...` 时放行对象区的字节共享形态（dedup 项目）。
+#: 承载层不读业务配置；是不是 dedup 由 arca 侧按模式注入，CLI 手用时显式给开关。
+_ALLOW_HARDLINKS: dict[str, bool] = {"value": False}
+
+
+@app.callback()
+def _global_options(
+    allow_hardlinks: bool = typer.Option(
+        False,
+        "--allow-hardlinks",
+        help=(
+            "放行对象区的字节共享形态（CoW 克隆 / 硬链接，nlink>1）。lfs-dedup 项目需要；"
+            "承载层不读 record.json，由调用方显式注入（仅 macOS/Linux 有 dedup）"
+        ),
+    ),
+) -> None:
+    _ALLOW_HARDLINKS["value"] = bool(allow_hardlinks)
 space_app = typer.Typer(add_completion=False, no_args_is_help=True, help="Space 生命周期")
 page_app = typer.Typer(add_completion=False, no_args_is_help=True, help="页读取")
 content_app = typer.Typer(add_completion=False, no_args_is_help=True, help="正文权威读取")
@@ -520,7 +539,12 @@ def file_copy_out(
         )
     if entry.uses_objects:
         try:
-            payload = objects.get(root, page_rel, entry.sha256)
+            payload = objects.get(
+                root,
+                page_rel,
+                entry.sha256,
+                allow_hardlinks=_ALLOW_HARDLINKS["value"],
+            )
         except fsops.PathGuardError as exc:
             code = (
                 ErrorCode.object_missing

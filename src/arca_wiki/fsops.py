@@ -350,6 +350,7 @@ def resolve_inside(
     *,
     writing: bool = False,
     allow_internal_links: bool = True,
+    allow_hardlinks: bool = False,
     expect: str = "file",
     may_be_missing: bool = False,
 ) -> GuardedPath:
@@ -358,6 +359,9 @@ def resolve_inside(
     - `writing=True`：拒绝**任何**重解析点、拒绝 `st_nlink > 1`（写穿边界）。
     - `writing=False`：允许根内链接（告警 `internal-reparse:<段>`），根外链接拒绝，
       末段是链接一律拒绝（必须指向真实文件）；硬链接只告警。
+    - `allow_hardlinks=True`：**显式**放行 `st_nlink > 1`（blob-transport `lfs-dedup`：
+      工作树对象与 `.git/lfs` 共享字节——CoW 克隆或硬链接）。放行时计入告警 `hardlink:<段>`，
+      其余防护（重解析点/越界/云占位）不变。默认关闭 = 维持零去重语义下的写穿防护。
     - `expect` ∈ {file, dir, any}：末段类型要求。
     - `may_be_missing`：末段允许不存在（新建目录/文件时用）。
     """
@@ -440,12 +444,16 @@ def resolve_inside(
             final_info = info
             if info.st_nlink > 1:
                 if writing:
-                    raise PathGuardError(
-                        E_HARDLINK_TARGET,
-                        f"目标有 {info.st_nlink} 个硬链接，写入会穿透边界：{part!r}",
-                        candidate,
-                    )
-                warnings.append(f"hardlink:{part}")
+                    if allow_hardlinks:
+                        warnings.append(f"hardlink:{part}")
+                    else:
+                        raise PathGuardError(
+                            E_HARDLINK_TARGET,
+                            f"目标有 {info.st_nlink} 个硬链接，写入会穿透边界：{part!r}",
+                            candidate,
+                        )
+                else:
+                    warnings.append(f"hardlink:{part}")
 
     if tail:
         current = os.path.join(current, *tail)

@@ -30,6 +30,18 @@
 :func:`_stream_sha256`（逐块 `os.read` + 增量哈希），内存与对象大小无关（常量内存）。
 I/O 仍是 O(size)——M2 再考虑 catalog 式的 `size/mtime` 信任缓存，本片不加 `fast` 之类旋钮
 （"save 时校验"是唯一默认）。
+
+**显式放行字节共享（blob-transport B3）**：`lfs-dedup` 模式下工作树对象与 `.git/lfs`
+**共享字节**——现代 git-lfs 是 CoW 克隆（`st_nlink == 1`），旧式/手工形态是硬链接
+（`st_nlink > 1`）。本模块所有带 `st_nlink` 守卫的入口（`probe` / `put` / `put_stream` /
+`measure` / `verify` / `get` / `remove`）都接受**显式参数** `allow_hardlinks: bool = False`：
+
+- 默认 `False` = 维持零去重语义（`st_nlink > 1` 判违约）；
+- `True` = 放行 nlink 守卫，但仍按 sha 校验字节（坏字节照样被检出）；`put` 的自愈重写走
+  暂存 + `os.replace`，会断开硬链接、恢复唯一份。
+
+本模块**不读** `__record__.json` / `blob_transport`（承载层不读业务配置）：模式判定在 arca
+侧，此处只接受布尔参数。
 """
 
 from __future__ import annotations
@@ -177,7 +189,13 @@ def _root_ref(root: str | os.PathLike[str]) -> str:
     return fsops.strip_long_prefix(str(root))
 
 
-def _stream_sha256(root: str, relative: str, chunk: int = DEFAULT_CHUNK) -> tuple[str, int]:
+def _stream_sha256(
+    root: str,
+    relative: str,
+    chunk: int = DEFAULT_CHUNK,
+    *,
+    allow_hardlinks: bool = False,
+) -> tuple[str, int]:
     """流式读一份受管文件并增量算 sha256（**常量内存**）。
 
     与 :func:`fsops.read_guarded` 的区别只在「不把整份字节拼进内存」：同样走
@@ -185,6 +203,10 @@ def _stream_sha256(root: str, relative: str, chunk: int = DEFAULT_CHUNK) -> tupl
     只是把 `os.read` 的块直接喂给 `hashlib`。
 
     首个数据块即判 LFS 指针：命中抛 :data:`E_OBJECT_NOT_FETCHED`（未拉取不是损坏）。
+
+    `allow_hardlinks=False`（默认）时，`st_nlink > 1` 抛 `E_HARDLINK_TARGET`（写穿边界）；
+    判定顺序是**先指针、后硬链接**：硬链接的未拉取指针应报 `not_fetched`（可恢复），
+    而不是硬链接违约。`True` 时放行硬链接（`lfs-dedup` 正常工作形态），字节照常按 sha 校验。
     """
 
     guarded = fsops.resolve_inside(root, relative)
@@ -201,6 +223,7 @@ def _stream_sha256(root: str, relative: str, chunk: int = DEFAULT_CHUNK) -> tupl
             f"云占位对象未在本机（不隐式下载）：{guarded.relative}",
             guarded.path,
         )
+    hardlink_violation = before.st_nlink > 1 and not allow_hardlinks
     fd = os.open(api, os.O_RDONLY | getattr(os, "O_BINARY", 0))
     digest = hashlib.sha256()
     size = 0
@@ -227,8 +250,22 @@ def _stream_sha256(root: str, relative: str, chunk: int = DEFAULT_CHUNK) -> tupl
                         f"对象是未拉取的 LFS 指针（不是真实字节，执行 git lfs pull）：{guarded.relative}",
                         guarded.path,
                     )
+                if hardlink_violation:
+                    raise fsops.PathGuardError(
+                        fsops.E_HARDLINK_TARGET,
+                        f"对象有 {before.st_nlink} 个硬链接（当前模式要求对象为唯一一份；"
+                        f"lfs-dedup 请以 allow_hardlinks=True 调用）：{guarded.relative}",
+                        guarded.path,
+                    )
             digest.update(block)
             size += len(block)
+        if first and hardlink_violation:  # 空文件：没有首块可判指针，直接按硬链接违约
+            raise fsops.PathGuardError(
+                fsops.E_HARDLINK_TARGET,
+                f"对象有 {before.st_nlink} 个硬链接（当前模式要求对象为唯一一份；"
+                f"lfs-dedup 请以 allow_hardlinks=True 调用）：{guarded.relative}",
+                guarded.path,
+            )
     finally:
         os.close(fd)
     return digest.hexdigest(), size
@@ -255,14 +292,25 @@ def exists(root: str, page: str, sha256: str) -> bool:
     return info is not None
 
 
-def get(root: str, page: str, sha256: str, *, max_bytes: int | None = None) -> bytes:
+def get(
+    root: str,
+    page: str,
+    sha256: str,
+    *,
+    max_bytes: int | None = None,
+    allow_hardlinks: bool = False,
+) -> bytes:
     """读一份对象字节，并**复核内容寻址**（读到的字节 sha 必须等于地址）。
 
     落点是未拉取的 LFS 指针时抛 :data:`E_OBJECT_NOT_FETCHED`（不是 :data:`E_OBJECT_CORRUPT`）。
+    `allow_hardlinks=False`（默认）时硬链接对象抛 `E_HARDLINK_TARGET`；`True` 放行
+    （`lfs-dedup` 下工作树对象就是硬链接），字节仍按 sha 校验。
     """
 
     relative = object_rel(page, sha256)
-    payload = fsops.read_guarded(_root_ref(root), relative, max_bytes=max_bytes)
+    root_ref = _root_ref(root)
+    _reject_hardlink(root_ref, relative, allow_hardlinks)
+    payload = fsops.read_guarded(root_ref, relative, max_bytes=max_bytes)
     if is_lfs_pointer(payload.data):
         raise fsops.PathGuardError(
             E_OBJECT_NOT_FETCHED,
@@ -279,7 +327,14 @@ def get(root: str, page: str, sha256: str, *, max_bytes: int | None = None) -> b
     return payload.data
 
 
-def measure(root: str, page: str, sha256: str, *, chunk: int = DEFAULT_CHUNK) -> tuple[bool, str, int]:
+def measure(
+    root: str,
+    page: str,
+    sha256: str,
+    *,
+    chunk: int = DEFAULT_CHUNK,
+    allow_hardlinks: bool = False,
+) -> tuple[bool, str, int]:
     """**读路径**测量：流式读一份对象并增量算 sha（常量内存）。
 
     返回 `(present, actual_sha256, size)`：
@@ -293,12 +348,16 @@ def measure(root: str, page: str, sha256: str, *, chunk: int = DEFAULT_CHUNK) ->
 
     落点是未拉取的 LFS 指针时抛 :data:`E_OBJECT_NOT_FETCHED`（专用状态，不是损坏）；
     调用方若要「不抛」的形态请用 :func:`verify` / :func:`probe`。
+    `allow_hardlinks=False`（默认）时硬链接对象抛 `E_HARDLINK_TARGET`；`True` 放行
+    （`lfs-dedup`），字节仍按 sha 校验。
     """
 
     check_sha256(sha256)
     relative = object_rel(page, sha256)
     try:
-        actual, size = _stream_sha256(_root_ref(root), relative, chunk)
+        actual, size = _stream_sha256(
+            _root_ref(root), relative, chunk, allow_hardlinks=allow_hardlinks
+        )
     except fsops.PathGuardError as exc:
         if exc.code == fsops.E_PATH_MISSING:
             return False, "", 0
@@ -306,17 +365,22 @@ def measure(root: str, page: str, sha256: str, *, chunk: int = DEFAULT_CHUNK) ->
     return True, actual, size
 
 
-def verify(root: str, page: str, sha256: str) -> VerifyResult:
+def verify(
+    root: str, page: str, sha256: str, *, allow_hardlinks: bool = False
+) -> VerifyResult:
     """完整性判定：`present`（在位否）与 `ok`（字节 sha 对得上否）。
 
     `reason`：`""`（正常）/ `missing`（不在位）/ `sha_mismatch`（在位但内容不符）/
-    `not_fetched`（落点是未拉取的 LFS 指针——**不是损坏**，执行 `git lfs pull` 可恢复）。
+    `not_fetched`（落点是未拉取的 LFS 指针——**不是损坏**，执行 `git lfs pull` 可恢复）/
+    `hardlink_target`（对象是硬链接，且本次调用未放行——零去重模式下的违约）。
     路径防护类错误（逃逸/重解析点/云占位）**不吞**——那不是「对象不存在」，是环境问题。
     读字节走 :func:`measure`（流式、常量内存）。
     """
 
     try:
-        present, actual, size = measure(root, page, sha256)
+        present, actual, size = measure(
+            root, page, sha256, allow_hardlinks=allow_hardlinks
+        )
     except fsops.PathGuardError as exc:
         if exc.code == E_OBJECT_NOT_FETCHED:
             return VerifyResult(
@@ -325,6 +389,14 @@ def verify(root: str, page: str, sha256: str) -> VerifyResult:
                 present=False,
                 ok=False,
                 reason=REASON_NOT_FETCHED,
+            )
+        if exc.code == fsops.E_HARDLINK_TARGET:
+            return VerifyResult(
+                page=page,
+                sha256=sha256,
+                present=True,
+                ok=False,
+                reason="hardlink_target",
             )
         raise
     if not present:
@@ -336,13 +408,16 @@ def verify(root: str, page: str, sha256: str) -> VerifyResult:
     return VerifyResult(page=page, sha256=sha256, present=True, ok=True, size=size)
 
 
-def probe(root: str, page: str, sha256: str) -> ProbeResult:
+def probe(
+    root: str, page: str, sha256: str, *, allow_hardlinks: bool = False
+) -> ProbeResult:
     """**写路径语义**的「对象在位」探测（`save_space` 双写的 no-op 判定）。
 
     与 :func:`exists`（读路径 `stat_guarded`）的差别就是本函数存在的理由：
 
     - 末段必须是**普通文件**、非重解析点、`st_nlink == 1`（否则抛 `PathGuardError`，
       与 `put` 的写路径审计同口径——硬链接 = 字节被共享，重解析点 = 可能写穿边界）；
+      `allow_hardlinks=True`（`lfs-dedup`）时放行 `st_nlink > 1`，其余审计不变；
     - 在位还必须**内容对得上**：:func:`measure` **流式**读并重算 sha（常量内存），
       `ok=False` 表示「在位但坏了」，调用方应带 `overwrite=True` 重写（自愈）。
 
@@ -357,12 +432,19 @@ def probe(root: str, page: str, sha256: str) -> ProbeResult:
     root = _root_ref(root)
     relative = object_rel(page, sha256)
     guard = fsops.resolve_inside(
-        root, relative, writing=True, expect="file", may_be_missing=True
+        root,
+        relative,
+        writing=True,
+        allow_hardlinks=allow_hardlinks,
+        expect="file",
+        may_be_missing=True,
     )
     if guard.stat is None:
         return ProbeResult(page=page, sha256=sha256, present=False, ok=False)
     try:
-        present, actual, size = measure(root, page, sha256)
+        present, actual, size = measure(
+            root, page, sha256, allow_hardlinks=allow_hardlinks
+        )
     except fsops.PathGuardError as exc:
         if exc.code == E_OBJECT_NOT_FETCHED:
             return ProbeResult(
@@ -428,15 +510,25 @@ def put(
     *,
     sha256: str | None = None,
     overwrite: bool = False,
+    allow_hardlinks: bool = False,
 ) -> PutResult:
     """写入一段字节。`sha256` 给定时用于**校验**（不符即拒写、不留残片）。
 
     `overwrite=True`：跳过幂等快路径，**总是重写**（自愈「在位但内容不符」的对象）；
-    目标落点仍走写路径审计（硬链接/重解析点照样拒）。
+    目标落点仍走写路径审计（硬链接/重解析点照样拒，除非 `allow_hardlinks=True`）。
+    `allow_hardlinks=True`（`lfs-dedup`）放行既有的硬链接落点：`overwrite` 用暂存 +
+    `os.replace` 发布，会断开硬链接、恢复唯一份。
     """
 
     payload = bytes(data)
-    return _put_blocks(root, page, [payload], sha256=sha256, overwrite=overwrite)
+    return _put_blocks(
+        root,
+        page,
+        [payload],
+        sha256=sha256,
+        overwrite=overwrite,
+        allow_hardlinks=allow_hardlinks,
+    )
 
 
 def put_stream(
@@ -447,6 +539,7 @@ def put_stream(
     sha256: str | None = None,
     chunk: int = DEFAULT_CHUNK,
     overwrite: bool = False,
+    allow_hardlinks: bool = False,
 ) -> PutResult:
     """流式写入（边读边算 sha）——大文件不经内存整块。
 
@@ -461,7 +554,14 @@ def put_stream(
                 return
             yield block
 
-    return _put_blocks(root, page, blocks(), sha256=sha256, overwrite=overwrite)
+    return _put_blocks(
+        root,
+        page,
+        blocks(),
+        sha256=sha256,
+        overwrite=overwrite,
+        allow_hardlinks=allow_hardlinks,
+    )
 
 
 def _put_blocks(
@@ -471,6 +571,7 @@ def _put_blocks(
     *,
     sha256: str | None = None,
     overwrite: bool = False,
+    allow_hardlinks: bool = False,
 ) -> PutResult:
     """`put` / `put_stream` 的共同实现：逐块写暂存 + 边算 sha + 幂等 + 原子发布。"""
 
@@ -478,7 +579,9 @@ def _put_blocks(
     root = _root_ref(root)
     if expected is not None:
         # 写路径审计（硬链接/重解析点/目录占位在这里就拒），顺带做幂等快路径
-        info = _audit_target(root, object_rel(page, expected))
+        info = _audit_target(
+            root, object_rel(page, expected), allow_hardlinks=allow_hardlinks
+        )
         if info is not None and not overwrite:
             return PutResult(
                 page=page,
@@ -516,32 +619,44 @@ def _put_blocks(
 
     relative = object_rel(page, actual)
     try:
-        if not overwrite and _audit_target(root, relative) is not None:
+        if not overwrite and (
+            _audit_target(root, relative, allow_hardlinks=allow_hardlinks) is not None
+        ):
             fsops.remove_file(staging)  # 幂等命中：已有一模一样的字节
             return PutResult(page=page, sha256=actual, size=size, relative=relative, published=False)
-        _publish_object(root, relative, staging)
+        _publish_object(root, relative, staging, allow_hardlinks=allow_hardlinks)
     except BaseException:
         fsops.remove_file(staging)
         raise
     return PutResult(page=page, sha256=actual, size=size, relative=relative, published=True)
 
 
-def copy_out(root: str, page: str, sha256: str, destination: str | os.PathLike[str]) -> str:
+def copy_out(
+    root: str,
+    page: str,
+    sha256: str,
+    destination: str | os.PathLike[str],
+    *,
+    allow_hardlinks: bool = False,
+) -> str:
     """把一份对象字节**原样**导出到对象区之外（导出先校验内容寻址）。"""
 
-    data = get(root, page, sha256)
+    data = get(root, page, sha256, allow_hardlinks=allow_hardlinks)
     target = str(destination)
     fsops.atomic_write(target, data)
     return target
 
 
-def remove(root: str, page: str, sha256: str) -> bool:
+def remove(
+    root: str, page: str, sha256: str, *, allow_hardlinks: bool = False
+) -> bool:
     """删除一份对象字节（Page GC 的 purge 用）。不在位返回 `False`（幂等）。
 
     **写路径审计**（与 `put` / `probe` 同口径）：末段必须是普通文件、非重解析点、
     `st_nlink == 1`——硬链接对象的字节被共享，删除它会穿透到另一个拥有者
     （`E_HARDLINK_TARGET`）；目录/重解析点同样 fail-closed，不把「删不掉」伪装成
-    「本来就不在」。
+    「本来就不在」。`allow_hardlinks=True`（`lfs-dedup`）放行硬链接：只 unlink 工作树
+    这一条目录项，`.git/lfs` 缓存里的另一条链接保留。
     """
 
     check_sha256(sha256)
@@ -552,7 +667,12 @@ def remove(root: str, page: str, sha256: str) -> bool:
         return False
     # 写路径审计：硬链接/重解析点/目录占位一律 fail-closed（与 put/probe 同口径）
     guard = fsops.resolve_inside(
-        root_ref, relative, writing=True, expect="file", may_be_missing=True
+        root_ref,
+        relative,
+        writing=True,
+        allow_hardlinks=allow_hardlinks,
+        expect="file",
+        may_be_missing=True,
     )
     if guard.stat is None:  # pragma: no cover - 两次审计之间被删
         return False
@@ -565,15 +685,42 @@ def remove(root: str, page: str, sha256: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _audit_target(root: str, relative: str) -> "os.stat_result | None":
+def _reject_hardlink(root: str, relative: str, allow_hardlinks: bool) -> None:
+    """读路径入口的硬链接守卫（`get` 用）：默认拒绝 `st_nlink > 1`，放行时 no-op。
+
+    不存在 → no-op（真正缺失由随后的读报 `E_PATH_MISSING`）；防护类错误（逃逸/重解析点/
+    云占位）照常抛出，不在这里吞。
+    """
+
+    if allow_hardlinks:
+        return
+    info = fsops.stat_guarded(root, relative)
+    if info is not None and info.st_nlink > 1:
+        raise fsops.PathGuardError(
+            fsops.E_HARDLINK_TARGET,
+            f"对象有 {info.st_nlink} 个硬链接（当前模式要求对象为唯一一份；"
+            f"lfs-dedup 请以 allow_hardlinks=True 调用）：{relative}",
+            relative,
+        )
+
+
+def _audit_target(
+    root: str, relative: str, *, allow_hardlinks: bool = False
+) -> "os.stat_result | None":
     """**写路径**审计对象落点：返回 stat（不存在为 None）。
 
     与 `stat_guarded`（读路径）的差别：硬链接、重解析点一律拒绝——对象的字节必须
-    单一所有者，硬链接等于把字节共享出去（去重/写穿都是违约）。
+    单一所有者，硬链接等于把字节共享出去（去重/写穿都是违约）。`allow_hardlinks=True`
+    （`lfs-dedup`）放行硬链接，其余（重解析点/越界）不变。
     """
 
     guard = fsops.resolve_inside(
-        root, relative, writing=True, expect="any", may_be_missing=True
+        root,
+        relative,
+        writing=True,
+        allow_hardlinks=allow_hardlinks,
+        expect="any",
+        may_be_missing=True,
     )
     return guard.stat
 
@@ -588,10 +735,19 @@ def _ensure_objects_root(root: str, page: str) -> str:
     return guard.path
 
 
-def _publish_object(root: str, relative: str, staging: str) -> None:
+def _publish_object(
+    root: str, relative: str, staging: str, *, allow_hardlinks: bool = False
+) -> None:
     """把暂存文件发布到对象的最终落点（建分片父目录 → 再审计 → 同卷 `os.replace`）。"""
 
-    guard = fsops.resolve_inside(root, relative, writing=True, expect="any", may_be_missing=True)
+    guard = fsops.resolve_inside(
+        root,
+        relative,
+        writing=True,
+        allow_hardlinks=allow_hardlinks,
+        expect="any",
+        may_be_missing=True,
+    )
     parent = os.path.dirname(guard.path) or "."
     try:
         os.makedirs(fsops.to_api_path(parent), exist_ok=True)
@@ -599,7 +755,14 @@ def _publish_object(root: str, relative: str, staging: str) -> None:
         raise fsops.PathGuardError(
             fsops.E_PATH_INVALID, f"对象分片目录不可建：{parent}（{exc}）", parent
         ) from exc
-    guard = fsops.resolve_inside(root, relative, writing=True, expect="any", may_be_missing=True)
+    guard = fsops.resolve_inside(
+        root,
+        relative,
+        writing=True,
+        allow_hardlinks=allow_hardlinks,
+        expect="any",
+        may_be_missing=True,
+    )
     fsops.publish_staged(staging, guard.path)
 
 
