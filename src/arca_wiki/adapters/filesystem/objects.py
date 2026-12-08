@@ -305,6 +305,8 @@ def get(
     落点是未拉取的 LFS 指针时抛 :data:`E_OBJECT_NOT_FETCHED`（不是 :data:`E_OBJECT_CORRUPT`）。
     `allow_hardlinks=False`（默认）时硬链接对象抛 `E_HARDLINK_TARGET`；`True` 放行
     （`lfs-dedup` 下工作树对象就是硬链接），字节仍按 sha 校验。
+    **判序先指针、后硬链接**（与 `measure` / `verify` 一致）：硬链接的未拉取指针报
+    `E_OBJECT_NOT_FETCHED`，不误报成硬链接违约。
     """
 
     relative = object_rel(page, sha256)
@@ -688,6 +690,10 @@ def remove(
 def _reject_hardlink(root: str, relative: str, allow_hardlinks: bool) -> None:
     """读路径入口的硬链接守卫（`get` 用）：默认拒绝 `st_nlink > 1`，放行时 no-op。
 
+    判序**先指针、后硬链接**（与 :func:`measure` / :func:`verify` 对齐）：落点若是
+    未拉取的 LFS 指针（指针文件很小，≤ 1 KiB），抛 :data:`E_OBJECT_NOT_FETCHED`
+    （可恢复，提示 `git lfs pull`），而不是把「硬链接的未拉取指针」报成 hardlink 违约。
+
     不存在 → no-op（真正缺失由随后的读报 `E_PATH_MISSING`）；防护类错误（逃逸/重解析点/
     云占位）照常抛出，不在这里吞。
     """
@@ -696,12 +702,28 @@ def _reject_hardlink(root: str, relative: str, allow_hardlinks: bool) -> None:
         return
     info = fsops.stat_guarded(root, relative)
     if info is not None and info.st_nlink > 1:
+        if _is_pointer_head(root, relative):
+            raise fsops.PathGuardError(
+                E_OBJECT_NOT_FETCHED,
+                f"对象是未拉取的 LFS 指针（不是真实字节，执行 git lfs pull）：{relative}",
+                relative,
+            )
         raise fsops.PathGuardError(
             fsops.E_HARDLINK_TARGET,
             f"对象有 {info.st_nlink} 个硬链接（当前模式要求对象为唯一一份；"
             f"lfs-dedup 请以 allow_hardlinks=True 调用）：{relative}",
             relative,
         )
+
+
+def _is_pointer_head(root: str, relative: str) -> bool:
+    """只在指针判读窗口内读开头，判断落点是否 LFS 指针（读不到/超窗口 → False）。"""
+
+    try:
+        head = fsops.read_guarded(root, relative, max_bytes=LFS_POINTER_PROBE_BYTES)
+    except fsops.PathGuardError:
+        return False
+    return is_lfs_pointer(head.data)
 
 
 def _audit_target(

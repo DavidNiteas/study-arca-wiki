@@ -24,7 +24,7 @@ cycle / WorkPackage 是上层 `study-arca`（`sa`）的事。
 | 戳 | 值 |
 |---|---|
 | tool | `study-arca-wiki` |
-| tool_version | `1.3.0` |
+| tool_version | `1.4.0` |
 | protocol_version | `1` |
 | commands_sha256 | `f8a90f4b74a315f29ec4229c92a90aa7d8a61cbc1be7bdd2b296f9b14c352d55` |
 

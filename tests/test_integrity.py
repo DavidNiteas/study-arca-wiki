@@ -345,6 +345,36 @@ def test_load_reports_not_fetched_for_lfs_pointer(tmp_path):
     assert alpha["incomplete"] == []
 
 
+def test_path_guard_error_in_hardlink_probe_becomes_violation(tmp_path, monkeypatch):
+    """P3-2：「先指针后硬链接」分支里的其它 PathGuardError 不得逸出 `load_space`。
+
+    硬链接对象（nlink>1）会先走指针探测分支；探测抛 `E_PATH_CHANGED`（或云占位等）时，
+    旧实现直接 `raise` 会把整次扫描炸掉。要求与正常分支同口径：降级成 violation，扫描继续。
+    """
+
+    root = _objects_space(tmp_path)
+    object_path = root / O.object_rel("alpha", fsfix.REPORT_SHA).replace("/", os.sep)
+    alias = tmp_path / "object-alias"
+    try:
+        os.link(object_path, alias)
+    except OSError:  # pragma: no cover - 少数文件系统不支持硬链接
+        pytest.skip("无法创建硬链接")
+    assert object_path.stat().st_nlink > 1
+
+    from arca_wiki import fsops
+
+    def boom(*_args, **_kwargs):
+        raise fsops.PathGuardError(fsops.E_PATH_CHANGED, "身份在探测中变化", "alpha/obj")
+
+    monkeypatch.setattr(B.objects_mod, "measure", boom)
+
+    result = B.load_space(str(root))  # 不抛
+
+    codes = _violation_codes(result)
+    assert "file_bytes_unavailable" in codes
+    assert "file_hardlink_target" not in codes
+
+
 # ---------------------------------------------------------------------------
 # 读路径：objects/ 不被当 Page / 未登记文件
 # ---------------------------------------------------------------------------

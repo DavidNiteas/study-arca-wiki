@@ -630,3 +630,36 @@ def test_hardlinked_pointer_reports_not_fetched_before_hardlink(tmp_path):
         False,
         O.REASON_NOT_FETCHED,
     )
+
+
+def test_hardlinked_pointer_get_reports_not_fetched(tmp_path):
+    """P3-3：`get` 也先指针后硬链接——硬链接的指针不报 hardlink 而是 not_fetched。"""
+
+    root = _space(tmp_path)
+    _write_pointer(root)
+    target = _object_path(root, "alpha", PAYLOAD_SHA)
+    alias = tmp_path / "pointer-alias-get"
+    try:
+        os.link(target, alias)
+    except OSError:  # pragma: no cover - 少数文件系统不支持硬链接
+        pytest.skip("无法创建硬链接")
+    assert target.stat().st_nlink > 1
+
+    with pytest.raises(fsops.PathGuardError) as excinfo:
+        O.get(root, "alpha", PAYLOAD_SHA)
+    assert excinfo.value.code == O.E_OBJECT_NOT_FETCHED
+
+    # 真实字节的硬链接仍按违约（回归：不是所有硬链接都被放行）
+    real_parent = tmp_path / "real"
+    real_parent.mkdir()
+    real = _space(real_parent)
+    O.put(real, "alpha", PAYLOAD)
+    real_target = _object_path(real, "alpha", PAYLOAD_SHA)
+    real_alias = tmp_path / "real-alias"
+    try:
+        os.link(real_target, real_alias)
+    except OSError:  # pragma: no cover
+        pytest.skip("无法创建硬链接")
+    with pytest.raises(fsops.PathGuardError) as hard_exc:
+        O.get(real, "alpha", PAYLOAD_SHA)
+    assert hard_exc.value.code == fsops.E_HARDLINK_TARGET

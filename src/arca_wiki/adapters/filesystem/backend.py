@@ -1279,7 +1279,23 @@ def _verify_object_entry(
                         )
                     )
                     return finish(True, False, "hardlink_target")
-                raise
+                # 其它路径防护错误（如 E_PATH_CHANGED / E_OFFLINE_PLACEHOLDER）不从这里
+                # 逸出 `load_space`：与下方「正常 measure」分支同口径降级为 violation。
+                code = (
+                    "file_missing"
+                    if exc.code == fsops.E_PATH_MISSING
+                    else "file_bytes_unavailable"
+                )
+                violations.append(
+                    violation(
+                        code,
+                        f"manifest 登记的对象字节不可用（{exc.code}）：{object_rel}",
+                        entry.file_id,
+                    )
+                )
+                return finish(
+                    False, False, "bytes_unavailable" if code == "file_bytes_unavailable" else "missing"
+                )
             # 极端竞态：stat 与 measure 之间 nlink 变了 → 继续按正常路径判定
         cached_sha = (
             catalog.lookup(object_rel, info)
