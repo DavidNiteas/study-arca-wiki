@@ -45,6 +45,17 @@ ROOT_PAGE_ID = "page_root"
 #: forge 词表全集（用于判断域内码是否需要替换成词表内码以得到正确退出码）
 _KNOWN_FORGE_CODES = frozenset(code.value for code in ErrorCode)
 
+#: `aw file copy-out` 的「未拉取 LFS 指针」专用码：适配器码（`E_*`）不在 forge 词表内，
+#: 这里做**唯一映射**到对外 JSON 码；值已被测试锁定（`test_file_copy_out_pointer_*`），改动需同步。
+CLI_CODE_OBJECT_NOT_FETCHED = "object_not_fetched"
+
+#: 适配器错误码 → CLI 对外错误码（一处登记，命令体只查表）。
+_ADAPTER_ERROR_CODES: dict[str, str] = {
+    fsops.E_PATH_MISSING: ErrorCode.object_missing.value,
+    objects.E_OBJECT_NOT_FETCHED: CLI_CODE_OBJECT_NOT_FETCHED,
+    objects.E_OBJECT_CORRUPT: ErrorCode.object_corrupt.value,
+}
+
 
 # ---------------------------------------------------------------------------
 # 域内异常 → forge 错误码（唯一映射点）
@@ -546,15 +557,7 @@ def file_copy_out(
                 allow_hardlinks=_ALLOW_HARDLINKS["value"],
             )
         except fsops.PathGuardError as exc:
-            code = (
-                ErrorCode.object_missing
-                if exc.code == fsops.E_PATH_MISSING
-                else "object_not_fetched"
-                if exc.code == objects.E_OBJECT_NOT_FETCHED
-                else ErrorCode.object_corrupt
-                if exc.code == objects.E_OBJECT_CORRUPT
-                else ErrorCode.io_error
-            )
+            code = _ADAPTER_ERROR_CODES.get(exc.code, ErrorCode.io_error)
             details = {"sha256": entry.sha256}
             if exc.code == objects.E_OBJECT_NOT_FETCHED:
                 details["hint"] = "对象是未拉取的 LFS 指针：在工作区执行 git lfs pull"

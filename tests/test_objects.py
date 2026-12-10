@@ -37,7 +37,7 @@ def _junction(link, target) -> bool:
     result = subprocess.run(
         ["cmd", "/c", "mklink", "/J", str(link), str(target)],
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8", errors="replace",
     )
     return result.returncode == 0
 

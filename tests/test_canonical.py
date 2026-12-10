@@ -354,7 +354,7 @@ def test_x3_digest_is_deterministic_across_hash_seeds():
     for seed in ("0", "1", "2"):
         env = dict(os.environ, PYTHONHASHSEED=seed, PYTHONPATH=str(ROOT / "src"))
         out = subprocess.run(
-            [sys.executable, "-c", code], capture_output=True, check=True, env=env, text=True
+            [sys.executable, "-c", code], capture_output=True, check=True, env=env, text=True, encoding="utf-8", errors="replace"
         )
         seen.add(out.stdout.strip())
     assert len(seen) == 1, seen

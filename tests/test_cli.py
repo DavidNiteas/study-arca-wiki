@@ -445,7 +445,10 @@ def test_file_copy_out_pointer_has_dedicated_error(tmp_path):
     )
 
     assert code != 0
-    assert receipt["error"]["code"] == "object_not_fetched"
+    from arca_wiki import cli as cli_mod
+
+    assert receipt["error"]["code"] == cli_mod.CLI_CODE_OBJECT_NOT_FETCHED
+    assert cli_mod.CLI_CODE_OBJECT_NOT_FETCHED == "object_not_fetched"
     assert "git lfs pull" in receipt["error"]["message"] + str(receipt["error"].get("details") or "")
     assert not target.exists()
 
