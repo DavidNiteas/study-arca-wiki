@@ -472,6 +472,131 @@ def test_file_copy_out_unknown_file_is_rejected(tmp_path):
     assert receipt["error"]["code"] == "file_not_found"
 
 
+def _object_entry():
+    """`alpha` 页的一条 `storage: objects` 清单条目（对象按 REPORT_SHA 内容寻址）。"""
+
+    return {
+        "file_id": fsfix.FILE_ID,
+        "path": "report.md",
+        "media_type": "text/markdown",
+        "sha256": fsfix.REPORT_SHA,
+        "size": len(fsfix.REPORT_BYTES),
+        "storage": "objects",
+    }
+
+
+def _space_with_object_entry(tmp_path):
+    from arca_wiki.adapters.filesystem import layout as L
+
+    root = _space(tmp_path)
+    fsfix.write_json(
+        root, "alpha/__files__/manifest.json", fsfix.manifest([_object_entry()], schema=L.FILES_SCHEMA_V2)
+    )
+    target = tmp_path / "exports" / "report.md"
+    target.parent.mkdir()
+    return root, target
+
+
+def test_file_copy_out_missing_object_maps_to_object_missing(tmp_path):
+    """SF-17：对象落点不存在（`E_PATH_MISSING`）→ CLI 码 `object_missing`。"""
+
+    root, target = _space_with_object_entry(tmp_path)
+
+    code, receipt = _run(
+        "file",
+        "copy-out",
+        str(root),
+        "--page",
+        fsfix.ALPHA_ID,
+        "--file",
+        fsfix.FILE_ID,
+        "--out",
+        str(target),
+    )
+
+    assert code == 4
+    assert receipt["error"]["code"] == "object_missing"
+    assert not target.exists()
+
+
+def test_file_copy_out_corrupt_object_is_caught_by_load_not_by_code_table(tmp_path):
+    """SF-17：`object_corrupt` 在 CLI 层**不可达**——坏字节先在 `load_space` 判成
+    `file_hash_mismatch` 结构错误（`invalid_tree`，退 1），轮不到 copy-out 的码表。
+
+    所以这里锁「实际可达的那一层」；码表里 `E_OBJECT_CORRUPT → object_corrupt` 的登记
+    由 `test_copy_out_adapter_code_table_is_explicit` 覆盖（不假装能端到端触发）。
+    """
+
+    from arca_wiki.adapters.filesystem import objects as O
+
+    root, target = _space_with_object_entry(tmp_path)
+    fsfix.write_bytes(root, O.object_rel("alpha", fsfix.REPORT_SHA), b"not the real bytes\n")
+
+    code, receipt = _run(
+        "file",
+        "copy-out",
+        str(root),
+        "--page",
+        fsfix.ALPHA_ID,
+        "--file",
+        fsfix.FILE_ID,
+        "--out",
+        str(target),
+    )
+
+    assert code == 1
+    assert receipt["error"]["code"] == "invalid_tree"
+    assert "file_hash_mismatch" in receipt["error"]["message"]
+    assert not target.exists()
+
+
+def test_file_copy_out_unknown_adapter_code_falls_back_to_io_error(tmp_path, monkeypatch):
+    """SF-17：适配器抛出未登记码 → 回落 `io_error`（不透传未知码，回执可读）。"""
+
+    from arca_wiki import cli as cli_mod
+    from arca_wiki import fsops
+
+    root, target = _space_with_object_entry(tmp_path)
+
+    def _boom(*_args, **_kwargs):
+        raise fsops.PathGuardError("E_FUTURE_CODE", "适配器以后才会有的码", "alpha/__files__/objects/x")
+
+    monkeypatch.setattr(cli_mod.objects, "get", _boom)
+
+    code, receipt = _run(
+        "file",
+        "copy-out",
+        str(root),
+        "--page",
+        fsfix.ALPHA_ID,
+        "--file",
+        fsfix.FILE_ID,
+        "--out",
+        str(target),
+    )
+
+    assert code == 4
+    assert receipt["error"]["code"] == "io_error"
+    assert receipt["error"]["message"] == "适配器以后才会有的码"
+    assert "detail_code" not in (receipt["error"].get("details") or {})
+    assert not target.exists()
+
+
+def test_copy_out_adapter_code_table_is_explicit():
+    """SF-17：码表逐项锁定（`object_corrupt` 端到端不可达，这里守住它的登记不丢）。"""
+
+    from arca_wiki import cli as cli_mod
+    from arca_wiki import fsops
+    from arca_wiki.adapters.filesystem import objects as O
+
+    assert cli_mod._ADAPTER_ERROR_CODES == {
+        fsops.E_PATH_MISSING: "object_missing",
+        O.E_OBJECT_NOT_FETCHED: "object_not_fetched",
+        O.E_OBJECT_CORRUPT: "object_corrupt",
+    }
+
+
+
 # ---------------------------------------------------------------------------
 # verify
 # ---------------------------------------------------------------------------
